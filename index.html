@@ -32,6 +32,15 @@
   const $=id=>document.getElementById(id);
   let ready=false, token=null, inflight=false;
   function status(msg){$('status').textContent=msg;}
+  function notifyOpener(value){
+    // The opener is untrusted: send only status, never access tokens, filenames or IDs.
+    try {
+      if (!window.opener) return;
+      var ref=new URL(document.referrer);
+      if (ref.origin!=='https://gqc2.top' && ref.origin!=='https://www.gqc2.top') return;
+      window.opener.postMessage({type:'vtb-drive-test-status',status:value},ref.origin);
+    } catch (_) {}
+  }
   function update(){
     $('connect').disabled=!ready||inflight||location.origin!==EXPECTED_ORIGIN;
     $('create').disabled=!token||inflight;
@@ -48,7 +57,7 @@
         callback:function(response){
           if(!response||response.error||!response.access_token){fail('Google 授权未完成：'+(response&&response.error||'请重试'));return;}
           if(!google.accounts.oauth2.hasGrantedAllScopes(response,SCOPE)){fail('未授予文件权限，请重新授权。');return;}
-          token=response.access_token;inflight=false;status('Google 账号已授权。你可以点击按钮创建一个空的测试文件。');update();
+          token=response.access_token;inflight=false;status('Google 账号已授权。你可以点击按钮创建一个空的测试文件。');notifyOpener('authorized');update();
         },error_callback:function(error){fail('授权窗口未完成：'+(error&&error.type||'请检查浏览器弹窗设置'));}});
       status('请在 Google 窗口中选择账号并授权。');client.requestAccessToken({prompt:''});
     }catch(_){fail('无法启动授权，请检查 OAuth 客户端 ID 和授权来源。');}
@@ -69,10 +78,10 @@
     }catch(error){status('测试未完成：'+(error&&error.message||'请检查网络'));}
     finally{inflight=false;update();}
   });
-  $('disconnect').addEventListener('click',function(){token=null;$('file').hidden=true;$('file-name').textContent='';$('file-id').textContent='';$('file-link').removeAttribute('href');status('已清除本页面内存中的令牌；Google 授权需要在账号设置中另外撤销。');update();});
+  $('disconnect').addEventListener('click',function(){token=null;$('file').hidden=true;$('file-name').textContent='';$('file-id').textContent='';$('file-link').removeAttribute('href');status('已清除本页面内存中的令牌；Google 授权需要在账号设置中另外撤销。');notifyOpener('cleared');update();});
   update();
 })();
 </script>
 <script async defer src="https://accounts.google.com/gsi/client" onload="vtbGisLoaded()" onerror="vtbGoogleLoadFailed()"></script>
-<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64ae82bae80fdbe',t:'MTc5NjM4ODMxMg=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64ae82bae80fdbe',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body></html>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a64b1204e83a5cec',t:'MTc5NjM5MDAyNw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a64b1204e83a5cec',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+</body></html>
