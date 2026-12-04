@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.5.0
+// @version      3.5.1
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
@@ -563,7 +563,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.5.0';
+  var VTB_VERSION = '3.5.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -5497,7 +5497,7 @@ return IndexedLedger;
       win.addEventListener('scroll', function () { if (!nearEnd() && !paused) autoChain = 0; }, {passive:true});
       cfg();
     }
-    VTB_PAGER = {status:status, load:function () { load(true); }, canLoad:function () { return !!(on() && eligible && list && list.isConnected && next && !busy && !ended); }, configure:cfg};
+    VTB_PAGER = {supported:eligible, status:status, load:function () { load(true); }, canLoad:function () { return !!(on() && eligible && list && list.isConnected && next && !busy && !ended); }, configure:cfg};
     document.addEventListener('__vtb_pager_cfg__', cfg);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
@@ -5690,6 +5690,8 @@ return IndexedLedger;
         '#vtb-drawer .vtb-app-icon{width:48px;height:48px;display:grid;place-items:center;border-radius:15px;font-size:24px;font-weight:600;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 5px 12px rgba(0,0,0,.15);}',
         '#vtb-drawer .vtb-app-name{margin-top:7px;font-size:11px;font-weight:700;white-space:nowrap;color:#e7f2f0;}',
         '#vtb-drawer .vtb-app-hint{margin-top:3px;font-size:10px;line-height:1;color:#829a9d;}',
+        '#vtb-drawer .vtb-app.vtb-app-unavailable .vtb-app-icon{color:#aab3b5;background:linear-gradient(145deg,#50595b,#353d3f);border-color:rgba(200,210,210,.15);box-shadow:none;}',
+        '#vtb-drawer .vtb-app.vtb-app-unavailable .vtb-app-name,#vtb-drawer .vtb-app.vtb-app-unavailable .vtb-app-hint{color:#9aa5a7;}',
         '#vtb-drawer .vtb-color-mint{color:#a7f7db;background:linear-gradient(145deg,#217c72,#194a55);border:1px solid rgba(172,251,223,.22);}',
         '#vtb-drawer .vtb-color-amber{color:#ffe1a0;background:linear-gradient(145deg,#937344,#514232);border:1px solid rgba(255,226,167,.2);}',
         '#vtb-drawer .vtb-color-blue{color:#c5e5ff;background:linear-gradient(145deg,#3c759a,#284861);border:1px solid rgba(182,225,255,.2);}',
@@ -5704,7 +5706,7 @@ return IndexedLedger;
         '#vtb-drawer .vtb-app-panel{margin-top:3px;}',
         '#vtb-drawer .vtb-app-panel .vtb-card-icon{font-size:19px;}',
         '#vtb-drawer .vtb-debug-sub{margin-top:8px;}',
-        '@media (max-width:330px){#vtb-drawer .vtb-app-icon{width:42px;height:42px;border-radius:13px;font-size:21px;}#vtb-drawer .vtb-app-name{font-size:10px;}#vtb-drawer .vtb-app-hint{display:none;}}',
+        '@media (max-width:330px){#vtb-drawer .vtb-app-icon{width:42px;height:42px;border-radius:13px;font-size:21px;}#vtb-drawer .vtb-app-name{font-size:10px;}#vtb-drawer .vtb-app-hint{display:none;}#vtb-drawer .vtb-app-unavailable .vtb-app-hint{display:block;font-size:9px;}}',
         '#vtb-drawer .vtb-bl-note{margin:8px 0 2px;line-height:1.65;}',
         '#vtb-drawer .vtb-bl-restore{display:flex;align-items:stretch;gap:8px;margin-top:10px;}',
         '#vtb-drawer .vtb-bl-restore input{min-width:0;flex:2;padding:7px 9px;border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.18);font:12px sans-serif;}',
@@ -5968,11 +5970,16 @@ return IndexedLedger;
     }
 
     // App 启动台：每个入口只控制对应面板，不更改任何功能状态。
-    function appTile(id, icon, name, hint, color) {
-      return '<button type="button" class="vtb-app" id="vtb-app-' + id + '" data-vtb-app="' + id + '"' +
+    function appTile(id, icon, name, hint, color, unavailable) {
+      if (unavailable) hint = '不支持此网页';
+      return '<button type="button" class="vtb-app' + (unavailable ? ' vtb-app-unavailable' : '') + '" id="vtb-app-' + id + '" data-vtb-app="' + id + '"' +
         ' aria-controls="vtb-panel-' + id + '" aria-expanded="false">' +
         '<span class="vtb-app-icon vtb-color-' + color + '" aria-hidden="true">' + icon + '</span>' +
         '<span class="vtb-app-name">' + esc(name) + '</span><span class="vtb-app-hint">' + esc(hint) + '</span></button>';
+    }
+    function unsupportedPanel(id, name, reason) {
+      return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-' + id + '" data-vtb-panel="' + id + '" aria-labelledby="vtb-app-' + id + '" hidden>' +
+        '<div class="vtb-card-title">' + esc(name) + '</div><div class="vtb-tip vtb-bl-note">不支持此网页。' + esc(reason) + '</div></section>';
     }
     function panelHead(icon, name, description, effect, color) {
       return '<div class="vtb-card-head"><span class="vtb-card-icon vtb-color-' + color + '" aria-hidden="true">' + icon + '</span>' +
@@ -5992,21 +5999,20 @@ return IndexedLedger;
         '<div class="vtb-intro"><div class="vtb-intro-title">你的工具，随心使用<span class="vtb-spark">✳</span></div>' +
         '<div class="vtb-intro-desc">点击图标，展开对应功能的开关与设置。</div></div>' +
         '<div class="vtb-app-grid" aria-label="功能列表">' +
-        appTile('fix', '◉', '破音修复', '音频', 'mint') +
+        appTile('fix', '◉', '破音修复', '音频', 'mint', isYouTubeDomain) +
         appTile('awake', '☼', '屏幕常亮', '播放', 'amber') +
         appTile('picture', '▣', '画面调整', '画面', 'blue') +
-        appTile('original', '♫', 'YT 原声', '音轨', 'purple') +
-        appTile('adblock', '✦', 'YT 去广告', '净化', 'rose') +
+        appTile('youtube', '▶', 'YouTube', '原声 · 去广告', 'purple', !isYouTube) +
         appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
-        (VTB_BLACKLIST ? appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose') : '') +
-        (VTB_BLACKLIST ? appTile('drive', '☁', '云端备份', 'Google', 'blue') : '') +
-        (VTB_PAGER ? appTile('pager', '⤓', '无限翻页', '自动加载', 'blue') : '') +
+        appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose', !VTB_BLACKLIST) +
+        appTile('drive', '☁', '云端备份', 'Google', 'blue', !VTB_BLACKLIST) +
+        appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !VTB_PAGER || !VTB_PAGER.supported) +
         appTile('interface', '◐', '界面', '外观', 'slate') +
         appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
         '<div class="vtb-app-empty" id="vtb-app-empty"><span class="vtb-empty-mark">✧</span><span>选择上方功能，查看详细设置</span></div>' +
 
-        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-fix" data-vtb-panel="fix" aria-labelledby="vtb-app-fix" hidden>' +
+        (isYouTubeDomain ? unsupportedPanel('fix', '破音修复', 'YouTube 使用原生流，无需此项。') : '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-fix" data-vtb-panel="fix" aria-labelledby="vtb-app-fix" hidden>' +
         panelHead('◉', '破音修复', '旧版 HLS 修复与站点声音守护', '刷新生效', 'mint') +
         swRow('hlsfix_off', '破音修复', '升级旧版 hls，并启用声音守护') +
         '<div class="vtb-group-label">声音守护</div>' +
@@ -6014,7 +6020,7 @@ return IndexedLedger;
         '<button class="vtb-sw" id="vtb-wdsw" aria-label="本域名守护"></button></div>' +
         '<div class="vtb-tip" id="vtb-wdlist" style="margin:2px 0"></div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" data-vtb-act="reset-hosts">恢复内置名单</button></div>' +
-        '</section>' +
+        '</section>') +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-awake" data-vtb-panel="awake" aria-labelledby="vtb-app-awake" hidden>' +
         panelHead('☼', '屏幕常亮', '播放时保持屏幕唤醒', '刷新生效', 'amber') +
@@ -6035,15 +6041,11 @@ return IndexedLedger;
         '<div class="vtb-btnrow">' + adjBtn('move-up', '↑ 上移') + adjBtn('move-down', '↓ 下移') + adjBtn('move-left', '← 左移') + adjBtn('move-right', '→ 右移') + '</div>' +
         '</section>' +
 
-        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-original" data-vtb-panel="original" aria-labelledby="vtb-app-original" hidden>' +
-        panelHead('♫', 'YT 原声', '保留创作者的原始音轨', '刷新生效', 'purple') +
-        swRow('ytorig_off', 'YT 原声', '仅在 YouTube 生效，过滤自动配音') +
-        '</section>' +
-
-        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-adblock" data-vtb-panel="adblock" aria-labelledby="vtb-app-adblock" hidden>' +
-        panelHead('✦', 'YT 去广告', 'YouTube 播放与页面净化', '刷新生效', 'rose') +
-        swRow('ytad_off', 'YT 去广告', '仅在 YouTube 生效，含 SABR 恢复') +
-        '</section>' +
+        (isYouTube ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-youtube" data-vtb-panel="youtube" aria-labelledby="vtb-app-youtube" hidden>' +
+        panelHead('▶', 'YouTube', '原声音轨与播放页面净化', '刷新生效', 'purple') +
+        swRow('ytorig_off', 'YT 原声', '过滤自动配音') +
+        swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
+        '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-scroll" data-vtb-panel="scroll" aria-labelledby="vtb-app-scroll" hidden>' +
         panelHead('↕', '自动滚屏', '让浏览随心而行', '即时生效', 'cyan') +
@@ -6070,21 +6072,21 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-bl-note" id="vtb-bl-info">名单不在工具箱中展开显示。</div>' +
         '<div class="vtb-bl-restore"><input id="vtb-bl-id" type="text" inputmode="numeric" aria-label="影片编号" placeholder="输入影片编号">' +
         '<button class="vtb-act" type="button" data-vtb-act="bl-remove">解除屏蔽</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单；可先导出副本。</div><div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button></div><div class="vtb-btnrow"><input type="file" id="vtb-bl-import" accept="application/json,.json" hidden><button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本（只增加）</button></div></section>' : '') +
+        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单；可先导出副本。</div><div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button></div><div class="vtb-btnrow"><input type="file" id="vtb-bl-import" accept="application/json,.json" hidden><button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本（只增加）</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院生效。')) +
 
         (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
         panelHead('☁', 'Google Drive', '连接自己的 Google 账号', '同步测试版', 'blue') +
         '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">未连接 Google；黑名单保存在本地</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-connect">连接 Google</button></div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">连接后会把黑名单同步到你的 Google Drive。短期令牌保存在脚本管理器中；过期后请重新连接。初次合并若遇到删除冲突，将暂停并保留本地数据。</div></section>' : '') +
+        '<div class="vtb-tip vtb-bl-note">连接后会把黑名单同步到你的 Google Drive。短期令牌保存在脚本管理器中；过期后请重新连接。初次合并若遇到删除冲突，将暂停并保留本地数据。</div></section>' : unsupportedPanel('drive', '云端备份', '仅支持共青春影院的影片黑名单。')) +
 
-        (VTB_PAGER ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
+        (VTB_PAGER && VTB_PAGER.supported ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
         panelHead('⤓', '无限翻页', '共青春影院动漫筛选列表', '即时生效', 'blue') +
         swRow('vtb_gqc_pager_off', '自动加载下一页', '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。</div></section>' : '') +
+        '<div class="vtb-tip vtb-bl-note">沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。</div></section>' : unsupportedPanel('pager', '无限翻页', '仅在共青春影院动漫筛选列表生效。')) +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-interface" data-vtb-panel="interface" aria-labelledby="vtb-app-interface" hidden>' +
         panelHead('◐', '界面', '调整工具箱按钮的外观', '即时生效', 'slate') +
