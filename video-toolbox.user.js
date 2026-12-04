@@ -1,0 +1,6486 @@
+// ==UserScript==
+// @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
+// @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
+// @namespace    arena/video-toolbox
+// @version      3.5.0
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；共青春影院影片黑名单与动漫列表自动翻页。
+// @author       Arena
+// @match        *://*/*
+// @run-at       document-start
+// @grant        unsafeWindow
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_openInTab
+// @grant        GM_xmlhttpRequest
+// @grant        window.close
+// @connect      www.googleapis.com
+// @sandbox      JavaScript
+// @require      https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js#sha256=cfc70cc9e9fc63d071919e087670abc760c8fd1bc889b88588026e4d22193bbe
+// @license      MIT
+// @grant        GM_removeValueChangeListener
+// ==/UserScript==
+(function(){
+'use strict';
+const CORE=(function(){
+/* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
+
+const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1;
+function validate(op){
+  if(!op || typeof op!=='object' || Array.isArray(op) || Object.keys(op).sort().join(',')!=='actor,clock,id,kind,title') throw Error('Invalid operation shape');
+  if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id');
+  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
+  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
+  if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
+  if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title');
+  return {actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+}
+function merge(...logs){
+  const map=new Map();let count=0;
+  for(const log of logs){
+    if(!Array.isArray(log))throw Error('Invalid operation log');
+    if(log.length>LIMIT)throw Error('Operation limit exceeded');
+    for(const raw of log){
+      if(++count>LIMIT*10)throw Error('Input limit exceeded');
+      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key);
+      if(prev&&JSON.stringify(prev)!==JSON.stringify(op))throw Error('Operation identity collision');
+      map.set(key,op);
+      if(map.size>LIMIT)throw Error('Operation limit exceeded');
+    }
+  }
+  return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
+}
+function append(log,actor,id,kind,title){
+  const safe=merge(log);let max=0;
+  for(const op of safe)max=Math.max(max,op.clock);
+  if(max>=MAX_CLOCK)throw Error('Clock exhausted');
+  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200)});
+  return merge(safe,[op]);
+}
+function materialize(log){
+  const latest=new Map();
+  for(const op of merge(log))latest.set(op.id,op);
+  return [...latest.values()].filter(x=>x.kind==='add').map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id));
+}
+return {validate,merge,append,materialize};
+
+})();
+const DRIVE=(function(){
+/* Internal Drive transport prototype. No network unless a request adapter is supplied. */
+
+const MAX_FILES=500, MAX_BYTES=4*1024*1024;
+const API='https://www.googleapis.com/drive/v3/files';
+const UPLOAD='https://www.googleapis.com/upload/drive/v3/files';
+function safeId(s){if(typeof s!=='string'||!/^[a-zA-Z0-9_-]{1,256}$/.test(s))throw Error('Invalid Drive file ID');return s;}
+function validDigest(s){if(typeof s!=='string'||!/^[a-f0-9]{64}$/.test(s))throw Error('Invalid snapshot digest');return s;}
+class DriveTransport {
+  constructor(request,token){if(typeof request!=='function'||typeof token!=='string'||!token)throw Error('Invalid request adapter');this.request=request;this.token=token;}
+  async call(method,url,body,contentType){
+    const r=await this.request({method,url,headers:{Authorization:'Bearer '+this.token,...(contentType?{'Content-Type':contentType}:{})},body});
+    if(!r||!Number.isInteger(r.status))throw Error('Network request failed');
+    if(r.status===401)throw Error('Google authorization expired');
+    if(r.status<200||r.status>=300)throw Error('Drive HTTP '+r.status);
+    if(typeof r.text!=='string'||r.text.length>MAX_BYTES)throw Error('Drive response too large or invalid');
+    try{return JSON.parse(r.text)}catch(_){throw Error('Invalid Drive response');}
+  }
+  async listSnapshots(folder){
+    safeId(folder);let files=[],page=null,seen=new Set(),pages=0;
+    do{
+      if(++pages>500)throw Error('Too many listing pages; sync stopped');
+      const q="'"+folder+"' in parents and trashed = false and appProperties has { key='vtbSnapshot' and value='v1' }";
+      const args=new URLSearchParams({q,fields:'nextPageToken,files(id,name,appProperties)',pageSize:'100'});if(page)args.set('pageToken',page);
+      const data=await this.call('GET',API+'?'+args);
+      if(!Array.isArray(data.files))throw Error('Invalid Drive listing');
+      for(const file of data.files){safeId(file.id);if(seen.has(file.id))throw Error('Duplicate Drive listing');seen.add(file.id);files.push(file);if(files.length>MAX_FILES)throw Error('Too many snapshots; sync stopped');}
+      page=data.nextPageToken||null;if(page!==null && (typeof page!=='string'||page.length>1024))throw Error('Invalid page token');
+      if(page && seen.has('page:'+page))throw Error('Pagination cycle');if(page)seen.add('page:'+page);
+    }while(page);
+    return files;
+  }
+  async readSnapshot(fileId){safeId(fileId);return this.call('GET',API+'/'+encodeURIComponent(fileId)+'?alt=media');}
+  async readAll(folder,validate){
+    if(typeof validate!=='function')throw Error('Missing snapshot validator');
+    const files=await this.listSnapshots(folder),values=[];
+    for(const file of files)values.push(validate(await this.readSnapshot(file.id)));
+    return values;
+  }
+  async createSnapshot(folder,snapshot,digest){
+    safeId(folder);validDigest(digest);const data=JSON.stringify(snapshot);if(data.length>MAX_BYTES-2048)throw Error('Snapshot too large');
+    // Content-derived idempotency key; concurrent creates can duplicate but cannot overwrite.
+    const meta={name:'视频工具箱备份-'+digest.slice(0,12)+'.json',mimeType:'application/json',parents:[folder],appProperties:{vtbSnapshot:'v1',vtbDigest:digest}};
+    const boundary='vtb_'+digest;const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(meta)+'\r\n--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+data+'\r\n--'+boundary+'--\r\n';
+    const result=await this.call('POST',UPLOAD+'?uploadType=multipart&fields=id,name',body,'multipart/related; boundary='+boundary);
+    if(!result.id)throw Error('Create result unclear');safeId(result.id);return result;
+  }
+}
+return {DriveTransport,MAX_FILES};
+
+})();
+const HANDOFF=(function(){
+/* Prototype for token handoff between trusted callback and trusted hidden frame.
+   GM storage belongs to this userscript, not the page. No token is sent via DOM events. */
+
+const PREFIX='vtb_token_offer_v1_',ACK='vtb_token_ack_v1_';
+const validId=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
+const MAX_TTL=60*60*1000;
+function offerToken(gm,worker,session,token,expires){
+  if(!validId(worker)||!validId(session)||typeof token!=='string'||!token||token.length>8192||!Number.isSafeInteger(expires)||expires<=Date.now()||expires>Date.now()+MAX_TTL)throw Error('Invalid token offer');
+  gm.set(PREFIX+worker,{worker,session,token,expires});
+}
+function acceptInTrustedFrame(gm,worker,isTrustedFrame,start){
+  if(!isTrustedFrame||!validId(worker)||typeof start!=='function')throw Error('Not a trusted worker frame');
+  let taken=false;const key=PREFIX+worker;
+  async function receive(_k,_old,value){
+    if(taken||!value||value.worker!==worker||!validId(value.session)||typeof value.token!=='string'||!value.token||value.token.length>8192||!Number.isSafeInteger(value.expires)||value.expires<=Date.now()||value.expires>Date.now()+MAX_TTL){
+      if(value&&value.worker===worker&&value.expires<=Date.now())gm.del(key);return;
+    }
+    taken=true;gm.del(key);
+    try{await start(value.token,value.session,value.expires);gm.set(ACK+worker,{worker,session:value.session,status:'ready',expires:value.expires});}
+    catch(_){gm.set(ACK+worker,{worker,session:value.session,status:'error',expires:value.expires});}
+  }
+  const listener=gm.listen(key,receive);receive(key,null,gm.get(key,null));
+  return ()=>gm.removeListener(listener);
+}
+function offerAndWait(gm,worker,session,token,expires,timeout=15000){
+  if(!Number.isSafeInteger(timeout)||timeout<1||timeout>60000)return Promise.reject(Error('Invalid timeout'));
+  if(!validId(worker)||!validId(session))return Promise.reject(Error('Invalid token offer'));
+  const ackKey=ACK+worker,offerKey=PREFIX+worker;
+  return new Promise((resolve,reject)=>{
+    let complete=false,listener,timer;
+    function finish(error,value){if(complete)return;complete=true;clearTimeout(timer);gm.removeListener(listener);const offer=gm.get(offerKey,null),ack=gm.get(ackKey,null);if(offer&&offer.session===session)gm.del(offerKey);if(ack&&ack.session===session)gm.del(ackKey);if(error)reject(error);else resolve(value);}
+    function check(_key,_old,value){if(!value||value.worker!==worker||value.session!==session)return;if(value.status==='ready')finish(null,true);else if(value.status==='error')finish(Error('Trusted worker failed'));}
+    listener=gm.listen(ackKey,check);timer=setTimeout(()=>finish(Error('Trusted worker unavailable')),timeout);
+    try{gm.del(ackKey);offerToken(gm,worker,session,token,expires);check(ackKey,null,gm.get(ackKey,null));}catch(e){finish(e);}
+  });
+}
+return {offerToken,offerAndWait,acceptInTrustedFrame};
+
+})();
+const MAIL=(function(){
+/* Internal prototype for same-userscript GM storage messaging. Never sends tokens. */
+
+const SIGNAL='vtb_worker_signal_v1',PREFIX='vtb_worker_request_v1_',RESULT='vtb_worker_result_v1_';
+const valid=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
+function makeCaller(gm,session,random,timeout=10000){
+  if(!valid(session)||typeof random!=='function')throw Error('Invalid worker session');
+  return function(command){
+    const id=random();if(!valid(id))return Promise.reject(Error('Invalid request id'));
+    const reqKey=PREFIX+id,resultKey=RESULT+id;
+    return new Promise((resolve,reject)=>{
+      let done=false,listener,timer;
+      function finish(result){if(done)return;done=true;clearTimeout(timer);gm.removeListener(listener);gm.del(reqKey);gm.del(resultKey);if(!result)reject(Error('后台连接超时或不可用'));else if(result.session!==session||result.id!==id)reject(Error('Invalid worker response'));else if(result.ok)resolve(result.value);else reject(Error(result.error||'Worker error'));}
+      listener=gm.listen(resultKey,(_k,_old,val)=>{if(val)finish(val)});
+      timer=setTimeout(()=>finish(null),timeout);
+      try{
+        gm.set(reqKey,{id,session,at:Date.now(),command});
+        gm.set(SIGNAL,{id,session,nonce:random()});
+        const response=gm.get(resultKey,null);if(response)finish(response);
+      }catch(e){if(!done){done=true;clearTimeout(timer);gm.removeListener(listener);gm.del(reqKey);gm.del(resultKey);reject(e);}}
+    });
+  };
+}
+function startWorker(gm,session,handler){
+  if(!valid(session)||typeof handler!=='function')throw Error('Invalid worker session');
+  let processing=new Set(),closed=false;
+  const listener=gm.listen(SIGNAL,async(_key,_old,signal)=>{
+    if(closed||!signal||signal.session!==session||!valid(signal.id)||processing.has(signal.id))return;
+    const id=signal.id,request=gm.get(PREFIX+id,null);if(!request||request.id!==id||request.session!==session||!Number.isFinite(request.at)||Math.abs(Date.now()-request.at)>60000)return;
+    processing.add(id);
+    try{let value=await handler(request.command);gm.set(RESULT+id,{id,session,ok:true,value});}
+    catch(e){gm.set(RESULT+id,{id,session,ok:false,error:String(e&&e.message||'Worker failure').slice(0,300)});}
+    finally{processing.delete(id);}
+  });
+  return ()=>{closed=true;gm.removeListener(listener);};
+}
+return {makeCaller,startWorker};
+
+})();
+const WORKER=(function(){
+/* Internal prototype. The worker is instantiated only on the trusted callback origin.
+   The token is held in a closure and never returned by a command. */
+
+const {DriveTransport}=DRIVE;
+const core=CORE;
+const SCHEMA='vtb-sync-snapshot-v1';
+function buildWorker(request,token,folder,account,sha256){
+  if(typeof folder!=='string'||!/^[\w-]{1,256}$/.test(folder))throw Error('Invalid authorized folder');
+  if(typeof account!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(account))throw Error('Invalid Google account identifier');
+  if(typeof sha256!=='function')throw Error('Hash implementation missing');
+  const drive=new DriveTransport(request,token), allowed=new Set();
+  function keys(obj,expected){if(!obj||Array.isArray(obj)||typeof obj!=='object'||Object.keys(obj).sort().join(',')!==expected)throw Error('Invalid worker command');}
+  async function validatedSnapshot(doc,digest){
+    if(!doc||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='operations,schema'||doc.schema!==SCHEMA)throw Error('Invalid backup');
+    const ops=core.merge(doc.operations);const clean={schema:SCHEMA,operations:ops};
+    if(await sha256(JSON.stringify(clean))!==digest)throw Error('Backup checksum mismatch');return clean;
+  }
+  return async function(command){
+    if(!command||typeof command.action!=='string')throw Error('Invalid worker command');
+    if(command.action==='identity'){keys(command,'action');return {account,folder};}
+    if(command.action==='list'){
+      keys(command,'action');const files=await drive.listSnapshots(folder);allowed.clear();
+      for(const f of files){if(!f.appProperties||f.appProperties.vtbSnapshot!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid backup metadata');allowed.add(f.id);}
+      return files.map(f=>({id:f.id,appProperties:{vtbSnapshot:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+    }
+    if(command.action==='read'){
+      keys(command,'action,id');if(!allowed.has(command.id))throw Error('Backup is not in authorized folder');
+      const all=await drive.listSnapshots(folder),file=all.find(x=>x.id===command.id);
+      if(!file||!file.appProperties||file.appProperties.vtbSnapshot!=='v1')throw Error('Backup no longer in folder');
+      return validatedSnapshot(await drive.readSnapshot(command.id),file.appProperties.vtbDigest);
+    }
+    if(command.action==='create'){
+      keys(command,'action,digest,snapshot');const clean=await validatedSnapshot(command.snapshot,command.digest);
+      return drive.createSnapshot(folder,clean,command.digest);
+    }
+    throw Error('Unsupported worker command');
+  };
+}
+return {buildWorker};
+
+})();
+const FRAME=(function(){
+/* Internal prototype: runs only inside a hidden frame on the approved callback origin. */
+
+const {acceptInTrustedFrame}=HANDOFF;
+const {startWorker}=MAIL;
+const {buildWorker}=WORKER;
+function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random}){
+  if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox-auth/callback.html'||isTop)throw Error('Refused untrusted frame');
+  let stopWorker=null,expiryTimer=null,closed=false,generation=0;
+  async function initialize(token,session,expires){
+    if(closed)throw Error('Worker closed'); const epoch=++generation;
+    function driveGet(url){return request({method:'GET',url,headers:{Authorization:'Bearer '+token}}).then(r=>{
+      if(r.status===401)throw Error('Authorization expired');
+      if(r.status!==200||typeof r.text!=='string'||r.text.length>1024*1024)throw Error('Drive request failed');
+      return JSON.parse(r.text);
+    });}
+    const user=await driveGet('https://www.googleapis.com/drive/v3/about?fields=user(permissionId)');
+    const account=user&&user.user&&user.user.permissionId;
+    if(typeof account!=='string'||!account)throw Error('Cannot verify Google account');
+    const q="trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='vtbFolder' and value='v1' }";
+    const query=new URLSearchParams({q,fields:'nextPageToken,files(id)',pageSize:'100'});
+    const folders=await driveGet('https://www.googleapis.com/drive/v3/files?'+query);
+    if(!folders||!Array.isArray(folders.files)||folders.files.length!==1||folders.nextPageToken)throw Error('Cannot uniquely identify backup folder');
+    const folder=folders.files[0].id;
+    if(Date.now()>=expires||closed||epoch!==generation)throw Error('Authorization expired or worker replaced');
+    if(stopWorker)stopWorker();if(expiryTimer)clearTimeout(expiryTimer);
+    const handler=buildWorker(request,token,folder,account,sha256);
+    stopWorker=startWorker(gm,session,async command=>{if(Date.now()>=expires)throw Error('Authorization expired');return handler(command);});
+    expiryTimer=setTimeout(()=>{if(stopWorker)stopWorker();stopWorker=null;const c=gm.get('vtb_token_cache_v1',null);if(c&&c.expires<=Date.now())gm.del('vtb_token_cache_v1');},Math.max(0,expires-Date.now()));
+  }
+  const stopHandoff=acceptInTrustedFrame(gm,workerId,true,initialize);
+  // Only this trusted frame reads the short-lived extension-storage token cache.
+  const cached=gm.get('vtb_token_cache_v1',null);
+  if(cached&&typeof cached.token==='string'&&cached.token&&Number.isSafeInteger(cached.expires)&&cached.expires>Date.now()&&cached.expires<=Date.now()+3600000&&typeof random==='function'){
+    const session=random();
+    initialize(cached.token,session,cached.expires).then(()=>gm.set('vtb_token_ack_v1_'+workerId,{worker:workerId,session,status:'ready',expires:cached.expires})).catch(()=>{});
+  }else if(cached)gm.del('vtb_token_cache_v1');
+  return ()=>{closed=true;generation++;stopHandoff();if(stopWorker)stopWorker();if(expiryTimer)clearTimeout(expiryTimer);};
+}
+return {startTrustedFrame};
+
+})();
+const MIGRATION=(function(){
+/* Internal prototype; no access to the current userscript's real storage. */
+
+const core=CORE;
+class MigrationConflict extends Error {
+  constructor(ids){super('Local entries conflict with cloud removals');this.name='MigrationConflict';this.ids=ids.slice();}
+}
+function localEntries(input){
+  if(!Array.isArray(input)||input.length>100000)throw Error('Local blacklist invalid');
+  let ids=new Set(),out=[];
+  for(const x of input){
+    if(!x||typeof x!=='object'||Array.isArray(x)||typeof x.id!=='string'||!/^\d{1,32}$/.test(x.id)||typeof x.title!=='string'||x.title.length>200)throw Error('Local blacklist invalid');
+    if(ids.has(x.id))throw Error('Duplicate local film id');ids.add(x.id);out.push({id:x.id,title:x.title});
+  }
+  return out;
+}
+function prepare(local,remote,actor,resolution){
+  const entries=localEntries(local),history=core.merge(remote),latest=new Map();
+  for(const op of history)latest.set(op.id,op);
+  const conflicts=entries.filter(x=>latest.get(x.id)?.kind==='remove').map(x=>x.id);
+  if(conflicts.length){
+    if(!resolution||!['local','cloud'].includes(resolution.mode)||!Array.isArray(resolution.ids)||JSON.stringify(conflicts.slice().sort())!==JSON.stringify(resolution.ids.slice().sort()))throw new MigrationConflict(conflicts);
+  }
+  let ops=history;
+  for(const item of entries){
+    const previous=latest.get(item.id);
+    if(!previous||(previous.kind==='remove'&&resolution&&resolution.mode==='local'))ops=core.append(ops,actor,item.id,'add',item.title);
+  }
+  return ops;
+}
+async function migrate(storage,actor,local,remote){
+  // Read-only computation and validation before any persistent update.
+  const combined=prepare(local,remote,actor);
+  return storage.transaction(state=>{
+    if(state.migrated===true)throw Error('Already migrated');
+    if(!Array.isArray(state.operations)||state.operations.length!==0)throw Error('Nonempty local ledger: migration stopped');
+    state.operations=combined;state.migrated=true;
+    return core.materialize(combined);
+  });
+}
+return {prepare,migrate,MigrationConflict};
+
+})();
+const COMMIT=(function(){
+/* Prototype write-ahead migration across legacy localStorage and IndexedDB.
+   Caller MUST hold a shared cross-tab Web Lock for the complete operation,
+   and all blacklist edits must use that same lock. */
+
+const {prepare}=MIGRATION;
+const core=CORE;
+const KEY='vtb_gqc_blacklist_v1';
+function parseLegacy(raw){
+  if(raw===null)return [];
+  let v;try{v=JSON.parse(raw)}catch(_){throw Error('Legacy blacklist is not valid JSON');}
+  if(!Array.isArray(v))throw Error('Legacy blacklist is not an array');return v;
+}
+async function stage(store,legacy,actor,remote,resolution){
+  const before=legacy.getItem(KEY), local=parseLegacy(before), ops=prepare(local,remote,actor,resolution);
+  const rows=core.materialize(ops),original=new Map(local.map(x=>[x.id,x]));
+  const after=JSON.stringify(rows.map(x=>{const old=original.get(x.id);return {id:x.id,title:x.title,addedAt:old&&Number.isFinite(old.addedAt)?old.addedAt:0};}));
+  if(legacy.getItem(KEY)!==before)throw Error('Legacy blacklist changed during migration');
+  await store.transaction(state=>{
+    if(state.pendingMigration||state.migrated||state.operations.length)throw Error('Migration already started or ledger nonempty');
+    state.pendingMigration={before,after,operations:ops};
+  });
+  return finish(store,legacy);
+}
+async function finish(store,legacy){
+  const pending=await store.transaction(s=>s.pendingMigration||null);if(!pending)return false;
+  if(!Array.isArray(pending.operations)||typeof pending.after!=='string'||!(pending.before===null||typeof pending.before==='string'))throw Error('Pending migration is corrupt');
+  core.merge(pending.operations);parseLegacy(pending.after);
+  const current=legacy.getItem(KEY);
+  if(current!==pending.before&&current!==pending.after)throw Error('Local blacklist changed; manual recovery required');
+  if(current===pending.before&&current!==pending.after){legacy.setItem(KEY,pending.after);if(legacy.getItem(KEY)!==pending.after)throw Error('Could not verify local save');}
+  await store.transaction(state=>{
+    if(JSON.stringify(state.pendingMigration)!==JSON.stringify(pending))throw Error('Migration changed during commit');
+    if(legacy.getItem(KEY)!==pending.after)throw Error('Local blacklist changed during commit');
+    state.operations=pending.operations;state.migrated=true;delete state.pendingMigration;
+  });
+  return true;
+}
+return {stage,finish,KEY};
+
+})();
+const BIND=(function(){
+/* Internal account binding prototype; no account switching or reset yet. */
+
+function validate(id){return typeof id==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(id);}
+async function bindAccount(store,account,folder){
+  if(!validate(account)||!validate(folder))throw Error('Invalid account or folder');
+  return store.transaction(state=>{
+    if(state.binding!==undefined){
+      if(!state.binding||!validate(state.binding.account)||!validate(state.binding.folder))throw Error('Stored account binding invalid');
+      if(state.binding.account!==account)throw Error('Google account changed; sync stopped');
+      if(state.binding.folder!==folder)throw Error('Backup folder changed; sync stopped');
+      return false;
+    }
+    state.binding={account,folder};return true;
+  });
+}
+return {bindAccount};
+
+})();
+const LIVE=(function(){
+/* Internal integration prototype. The caller must serialize blacklist writes with
+   the same cross-tab lock used here. No token is passed to this module. */
+
+const core=CORE;
+const {stage,finish,KEY}=COMMIT;
+const {bindAccount}=BIND;
+const SCHEMA='vtb-sync-snapshot-v1';
+function parseLegacy(raw){if(raw===null)return [];let list;try{list=JSON.parse(raw);}catch(_){throw Error('Local blacklist unreadable');}if(!Array.isArray(list)||!list.every(x=>x&&typeof x.id==='string'&&/^\d{1,32}$/.test(x.id)&&typeof x.title==='string'&&x.title.length<=200))throw Error('Local blacklist invalid');return list;}
+function equivalent(items,ops){return JSON.stringify(items.map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify(core.materialize(ops));}
+async function recoverEdit(store,legacy){
+ const p=await store.transaction(s=>s.pendingEdit||null);if(!p)return;
+ if(!p||!(typeof p.before==='string'||p.before===null)||typeof p.after!=='string'||!Array.isArray(p.operations)||!equivalent(parseLegacy(p.after),p.operations))throw Error('Local pending edit is invalid');
+ const current=legacy.getItem(KEY);if(current!==p.before&&current!==p.after)throw Error('Local blacklist changed during recovery');
+ if(current===p.before&&current!==p.after)legacy.setItem(KEY,p.after);
+ await store.transaction(s=>{if(JSON.stringify(s.pendingEdit)!==JSON.stringify(p)||legacy.getItem(KEY)!==p.after)throw Error('Pending edit changed');s.operations=p.operations;delete s.pendingEdit;});
+}
+function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
+ if(typeof send!=='function'||!store||!legacy||typeof lock!=='function'||typeof sha256!=='function'||!/^[a-f0-9]{32}$/.test(actor))throw Error('Invalid sync setup');
+ let inflight=null;
+ async function perform(){
+  const identity=await send({action:'identity'});if(!identity||typeof identity.account!=='string'||typeof identity.folder!=='string')throw Error('Google identity unavailable');
+  const files=await send({action:'list'});if(!Array.isArray(files))throw Error('Cloud listing invalid');
+  const logs=[];for(const f of files){
+    if(!f||typeof f.id!=='string'||!f.appProperties||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Cloud metadata invalid');
+    const doc=await send({action:'read',id:f.id});if(!doc||doc.schema!==SCHEMA||!Array.isArray(doc.operations))throw Error('Cloud snapshot invalid');
+    const ops=core.merge(doc.operations),canon={schema:SCHEMA,operations:ops};if(await sha256(JSON.stringify(canon))!==f.appProperties.vtbDigest)throw Error('Cloud snapshot checksum mismatch');logs.push(ops);
+  }
+  const remote=core.merge(...logs);
+  const operations=await lock(async()=>{
+    await bindAccount(store,identity.account,identity.folder);
+    let state=await store.transaction(s=>s);
+    if(state.pendingMigration)await finish(store,legacy);
+    await recoverEdit(store,legacy);
+    state=await store.transaction(s=>s);
+    if(!state.migrated){
+      await stage(store,legacy,actor,remote,typeof getResolution==='function'?getResolution():null);legacy.setItem('vtb_sync_enabled','1');
+      return (await store.transaction(s=>s)).operations;
+    }
+    const before=legacy.getItem(KEY),items=parseLegacy(before);
+    if(!equivalent(items,state.operations))throw Error('Local blacklist differs from journal; sync stopped');
+    const merged=core.merge(state.operations,remote);
+    if(JSON.stringify(merged)===JSON.stringify(core.merge(state.operations))){legacy.setItem('vtb_sync_enabled','1');return merged;}
+    const old=new Map(items.map(x=>[x.id,x]));
+    const after=JSON.stringify(core.materialize(merged).map(x=>({id:x.id,title:x.title,addedAt:old.get(x.id)&&Number.isFinite(old.get(x.id).addedAt)?old.get(x.id).addedAt:0})));
+    await store.transaction(s=>{if(s.pendingEdit||s.pendingMigration||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');s.pendingEdit={before,after,operations:merged};});
+    if(legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');legacy.setItem(KEY,after);await recoverEdit(store,legacy);legacy.setItem('vtb_sync_enabled','1');return merged;
+  });
+  const snapshot={schema:SCHEMA,operations},digest=await sha256(JSON.stringify(snapshot));
+  if(!files.some(f=>f.appProperties.vtbDigest===digest))await send({action:'create',snapshot,digest});
+  const latest=await store.transaction(s=>core.merge(s.operations));
+  return {items:core.materialize(latest),pending:JSON.stringify(latest)!==JSON.stringify(operations)};
+ }
+ return function sync(){if(inflight)return inflight;inflight=perform().finally(()=>{inflight=null;});return inflight;};
+}
+return {createSync,recoverEdit};
+
+})();
+const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
+
+
+/*
+ * ───────── 使用说明 ─────────
+ * 看视频与长网页全家桶，一个脚本搞定六件事：
+ *   A 破音修复 —— 自动把站内过旧的 hls.js（<1.6.0）换成新版，根治
+ *     「机器人声 / 声音发哑」（Chromium bug 428740130）；若替换失败，
+ *     「声音守护」会实时监听音频，一跑调就自动重建解码，无需刷新。
+ *   B 屏幕常亮 —— 视频播放时自动保持屏幕常亮，暂停/结束自动释放。
+ *   C 画面调整 —— 在设置抽屉里调：缩放 / 拉伸 / 位移 / 旋转 / 翻转（含内嵌框视频）。
+ *   D YT 原声 —— YouTube 上强制播放创作者原始音轨，关闭 AI 自动配音。
+ *   E YT 去广告 —— 同步 2026-12 AdGuard BaseFilter 与 uBlock Origin quick-fixes 最新上游规则：
+ *     支持 oAEBogYBLg (oaeb) + eAFgAQ 参数轮转、SABR 0x0 假缓冲秒级恢复（无需强跳 RD 电台）、
+ *     XHR/Fetch/PBJ/resolve_url 响应裁剪、SSAP 服务端拼接广告跳过、沙盒 iframe 防绕过与原生 toString 伪装。
+ *   F 自动滚屏（Auto Scroll 增强版）—— 全站智能悬浮「↑ 回顶部 / ↓ 回底部」双按钮：
+ *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
+ *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
+ *
+ * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E 仅在 YouTube 生效。
+ *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
+ *
+ * 设置：点页面右下角齿轮按钮打开「工具箱设置」，点击各功能图标展开对应面板；
+ *   每个功能的开关和详细设置均在对应面板中，运行状态与调试位于「状态调试」。
+ *   觉得齿轮碍事？设置 → 界面 → 迷你按钮：平时缩成小圆点，
+ *   点一下就展开，不用记任何快捷键。
+ *   设置按域名分别存储。高级用户仍可用 localStorage 直接改键值：
+ *   hlsfix_off / hlsfix_nosleep_off / vt_off / ytorig_off / ytad_off / vtb_sc_off（值为 1 即关闭），
+ *   vtb_sc_hover_off / vtb_sc_speed / vtb_sc_pos / vtb_sc_xy（自动滚屏配置），
+ *   hlsfix_debug（值为 1 开启日志），hlsfix_hosts（JSON 名单，由守护开关自动维护），
+ *   vtb_ui_off（值为 1 迷你按钮）。
+ *
+ * 安装：Tampermonkey → 新建或覆盖原「视频工具箱」脚本 → 粘贴本文件全部内容 → 保存，
+ *       请同时禁用独立的 hlsfix / 变压器 / YT 原声 / Ad＄Guard YT 7Shield / Auto Scroll 等旧脚本或扩展。
+ *       请保持 Tampermonkey「在 iframe 中也运行」为开启状态。
+ * 共青春影院黑名单：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
+ *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
+ *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
+ * 共青春影院自动翻页：仅在动漫筛选列表生效，接近列表末尾时追加下一页，并保留原分页供备用。
+ * ────────────────────────────
+ */
+
+/* Trusted OAuth callback and hidden worker. No token enters the site DOM. */
+(function(){
+ const CLIENT='948903110874-lo5bq1ghngv9sljhbt18f2j2jfpeu1lo.apps.googleusercontent.com';
+ const REDIRECT='https://gt-not-gd.github.io/video-toolbox-auth/callback.html';
+ const SCOPE='https://www.googleapis.com/auth/drive.file',PENDING='oauth_pending',RESULT='oauth_result';
+ const callback=location.origin==='https://gt-not-gd.github.io'&&location.pathname==='/video-toolbox-auth/callback.html';
+ let top=false;try{top=window.top===window;}catch(_){}
+ if(!callback&&(!top||! /^(?:www\.)?gqc2\.top$/i.test(location.hostname)))return;
+ const gm={get:(k,d)=>GM_getValue(k,d),set:(k,v)=>GM_setValue(k,v),del:k=>GM_deleteValue(k),listen:(k,f)=>GM_addValueChangeListener(k,f),removeListener:id=>GM_removeValueChangeListener(id)};
+ const random=()=>{const a=new Uint8Array(16);crypto.getRandomValues(a);return Array.from(a,x=>x.toString(16).padStart(2,'0')).join('');};
+ const report=(status,reason)=>GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
+ const sha=async str=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str))),x=>x.toString(16).padStart(2,'0')).join('');
+ const request=o=>new Promise((resolve,reject)=>GM_xmlhttpRequest({method:o.method,url:o.url,headers:o.headers,data:o.body,timeout:20000,onload:r=>resolve({status:r.status,text:r.responseText}),onerror:()=>reject(Error('网络连接失败')),ontimeout:()=>reject(Error('网络超时'))}));
+ if(callback&&!top){
+   const workerId=new URLSearchParams(location.hash.slice(1)).get('vtb-worker');
+   if(!/^[a-f0-9]{32}$/.test(workerId||''))return;
+   try{FRAME.startTrustedFrame({location:{origin:location.origin,pathname:location.pathname},isTop:false,workerId,gm,request,sha256:sha,random});}catch(_){}
+   return;
+ }
+ async function callbackTop(){
+   const p=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'',location.pathname);
+   const pending=GM_getValue(PENDING,null),state=p.get('state');
+   if(!pending||pending.state!==state||Date.now()-pending.created>600000||!/^[a-f0-9]{32}$/.test(pending.worker)){document.title='授权未完成';return;}
+   GM_deleteValue(PENDING);
+   const token=p.get('access_token'),scope=p.get('scope')||'';
+   if(p.get('error')||!token||!scope.split(' ').includes(SCOPE)){report('error','Google 授权未完成');return;}
+   try{
+     const query=new URLSearchParams({q:"trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='vtbFolder' and value='v1' }",fields:'nextPageToken,files(id,name)',pageSize:'100'});
+     let res=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/files?'+query,headers:{Authorization:'Bearer '+token}});
+     if(res.status!==200)throw Error('Drive HTTP '+res.status);let data=JSON.parse(res.text);
+     if(!Array.isArray(data.files)||data.files.length>1||data.nextPageToken)throw Error('无法确认唯一的工具箱文件夹');
+     let state='existing';
+     if(!data.files.length){
+       res=await request({method:'POST',url:'https://www.googleapis.com/drive/v3/files?fields=id,name',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({name:'视频工具箱',mimeType:'application/vnd.google-apps.folder',appProperties:{vtbFolder:'v1'}})});
+       if(res.status<200||res.status>=300||!JSON.parse(res.text).id)throw Error('创建文件夹失败或结果不明确');state='created';
+     }
+     let sec=Number(p.get('expires_in'));if(!Number.isFinite(sec)||sec<1)throw Error('Google 未返回有效令牌时效');
+     const session=random(),expires=Date.now()+Math.min(sec,3590)*1000;
+     await HANDOFF.offerAndWait(gm,pending.worker,session,token,expires,15000);
+     GM_setValue('vtb_token_cache_v1',{token,expires});
+     report(state);
+   }catch(e){report('error',e&&e.message||'连接未完成');}
+ }
+ if(callback){callbackTop().finally(()=>setTimeout(()=>window.close(),350));return;}
+ function emit(v){if(v&&typeof v.status==='string')window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:v.status,reason:v.reason||''})}));}
+ let activeFrame=null,ackListener=null;
+ function createWorkerFrame(){
+   const wid=random();PRIVATE_SYNC.workerId=wid;PRIVATE_SYNC.session=null;PRIVATE_SYNC.send=null;
+   if(ackListener!==null)gm.removeListener(ackListener);if(activeFrame)activeFrame.remove();
+   const iframe=document.createElement('iframe');iframe.hidden=true;iframe.setAttribute('aria-hidden','true');iframe.src=REDIRECT+'#vtb-worker='+wid;
+   (document.body||document.documentElement).appendChild(iframe);activeFrame=iframe;
+   ackListener=gm.listen('vtb_token_ack_v1_'+wid,(_key,_old,v,remote)=>{
+     if(!remote||!v||v.worker!==wid||v.status!=='ready'||PRIVATE_SYNC.workerId!==wid)return;
+     PRIVATE_SYNC.session=v.session;PRIVATE_SYNC.expires=v.expires;PRIVATE_SYNC.send=MAIL.makeCaller(gm,v.session,random,45000);
+     if(typeof PRIVATE_SYNC.onReady==='function')PRIVATE_SYNC.onReady();
+   });
+   return wid;
+ }
+ // Silent startup; cached token is read only by the trusted iframe itself.
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{try{createWorkerFrame();}catch(_){}});
+ else try{createWorkerFrame();}catch(_){}
+
+ GM_addValueChangeListener(RESULT,(_k,_old,v,remote)=>{if(remote)emit(v);});
+ window.addEventListener('vtb-google-bridge-connect',function(){
+   const state=random();let wid;
+   try{wid=createWorkerFrame();}catch(_){emit({status:'error',reason:'无法创建后台连接'});return;}
+   GM_setValue(PENDING,{state,created:Date.now(),worker:wid});
+   const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
+   for(const [k,v] of Object.entries({client_id:CLIENT,redirect_uri:REDIRECT,response_type:'token',scope:SCOPE,state,include_granted_scopes:'true'}))url.searchParams.set(k,v);
+   try{GM_openInTab(url.toString(),{active:true,insert:true,setParent:true});emit({status:'opened'});}catch(_){GM_deleteValue(PENDING);if(activeFrame)activeFrame.remove();emit({status:'error',reason:'无法打开 Google 授权窗口'});}
+ });
+ window.addEventListener('vtb-google-bridge-cancel',()=>{GM_deleteValue(PENDING);GM_deleteValue('vtb_token_cache_v1');if(activeFrame)activeFrame.remove();activeFrame=null;PRIVATE_SYNC.send=null;PRIVATE_SYNC.session=null;emit({status:'cancelled'});});
+})();
+
+
+(function () {
+  'use strict';
+
+  if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
+
+  var VTB_VERSION = '3.5.0';
+  var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  if (!win || win.__VTB_BOOTED__) return;
+  try {
+    Object.defineProperty(win, '__VTB_BOOTED__', {
+      value: VTB_VERSION, writable: false, enumerable: false, configurable: true
+    });
+  } catch (e) {
+    try { win.__VTB_BOOTED__ = VTB_VERSION; } catch (e2) {}
+  }
+
+  /* ── 在 document-start 预先捕获原生 DOM/CSSOM 与 JS/网络接口（早于页面脚本与扩展代理劫持）── */
+  var NATIVE_ATTACH_SHADOW = null;
+  var NATIVE_ADOPTED_GET = null;
+  var NATIVE_ADOPTED_SET = null;
+  var NATIVE_REPLACE_SYNC = null;
+  try {
+    if (typeof Element !== 'undefined' && Element.prototype.attachShadow) {
+      NATIVE_ATTACH_SHADOW = Element.prototype.attachShadow;
+    }
+  } catch (e) {}
+  try {
+    if (typeof ShadowRoot !== 'undefined') {
+      var _asd = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets');
+      if (_asd) {
+        NATIVE_ADOPTED_GET = _asd.get || null;
+        NATIVE_ADOPTED_SET = _asd.set || null;
+      }
+    }
+  } catch (e) {}
+  try {
+    if (typeof CSSStyleSheet === 'function' && CSSStyleSheet.prototype && CSSStyleSheet.prototype.replaceSync) {
+      NATIVE_REPLACE_SYNC = CSSStyleSheet.prototype.replaceSync;
+    }
+  } catch (e) {}
+
+  var NATIVE = {
+    fetch: win.fetch,
+    Request: win.Request,
+    Response: win.Response,
+    XMLHttpRequest: win.XMLHttpRequest,
+    xhrOpen: win.XMLHttpRequest && win.XMLHttpRequest.prototype ? win.XMLHttpRequest.prototype.open : null,
+    xhrSend: win.XMLHttpRequest && win.XMLHttpRequest.prototype ? win.XMLHttpRequest.prototype.send : null,
+    xhrResponseTextDesc: win.XMLHttpRequest
+      ? Object.getOwnPropertyDescriptor(win.XMLHttpRequest.prototype, 'responseText')
+      : null,
+    xhrResponseDesc: win.XMLHttpRequest
+      ? Object.getOwnPropertyDescriptor(win.XMLHttpRequest.prototype, 'response')
+      : null,
+    jsonParse: win.JSON && win.JSON.parse,
+    jsonStringify: win.JSON && win.JSON.stringify,
+    textEncode: win.TextEncoder && win.TextEncoder.prototype ? win.TextEncoder.prototype.encode : null,
+    promiseThen: win.Promise && win.Promise.prototype ? win.Promise.prototype.then : null,
+    fnCall: win.Function && win.Function.prototype ? win.Function.prototype.call : null,
+    fnToString: win.Function && win.Function.prototype ? win.Function.prototype.toString : null,
+    arrayPush: win.Array && win.Array.prototype ? win.Array.prototype.push : null,
+    mapHas: win.Map && win.Map.prototype ? win.Map.prototype.has : null,
+    objAssign: win.Object && win.Object.assign,
+    defineProperty: win.Object && win.Object.defineProperty,
+    getOwnPropDesc: win.Object && win.Object.getOwnPropertyDescriptor,
+    hasOwn: (win.Object && win.Object.hasOwn) || function (obj, prop) {
+      return Object.prototype.hasOwnProperty.call(obj, prop);
+    },
+    setTimeout: win.setTimeout ? win.setTimeout.bind(win) : setTimeout,
+    setInterval: win.setInterval ? win.setInterval.bind(win) : setInterval,
+    clearTimeout: win.clearTimeout ? win.clearTimeout.bind(win) : clearTimeout,
+    clearInterval: win.clearInterval ? win.clearInterval.bind(win) : clearInterval,
+    visibilityDesc: (function () {
+      try {
+        var proto = (win.Document && win.Document.prototype) ||
+                    (typeof Document !== 'undefined' && Document.prototype);
+        return proto ? Object.getOwnPropertyDescriptor(proto, 'visibilityState') : null;
+      } catch (e) { return null; }
+    })()
+  };
+
+  /* ── 原生函数签名伪装保险箱（防 YouTube Function.prototype.toString 反篡改检测）── */
+  var CLOAK_MAP = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var rawFnToString = NATIVE.fnToString;
+  var toStringCloakInstalled = false;
+
+  function registerCloak(wrappedFn, originalFn, fallbackName) {
+    if (!CLOAK_MAP || typeof wrappedFn !== 'function') return wrappedFn;
+    var nativeStr;
+    try {
+      nativeStr = typeof originalFn === 'function'
+        ? Reflect.apply(rawFnToString, originalFn, [])
+        : 'function ' + (fallbackName || wrappedFn.name || '') + '() { [native code] }';
+    } catch (e) {
+      nativeStr = 'function ' + (fallbackName || '') + '() { [native code] }';
+    }
+    CLOAK_MAP.set(wrappedFn, nativeStr);
+    return wrappedFn;
+  }
+
+  function makeProxy(target, handler, fallbackName) {
+    var proxied = new Proxy(target, handler);
+    return registerCloak(proxied, target, fallbackName);
+  }
+
+  function ensureToStringCloak() {
+    if (toStringCloakInstalled || !CLOAK_MAP || typeof rawFnToString !== 'function') return;
+    toStringCloakInstalled = true;
+    var toStringProxy = new Proxy(rawFnToString, {
+      apply: function (target, thisArg, args) {
+        if (typeof thisArg === 'function' && CLOAK_MAP.has(thisArg)) {
+          return CLOAK_MAP.get(thisArg);
+        }
+        return Reflect.apply(target, thisArg, args);
+      }
+    });
+    registerCloak(toStringProxy, rawFnToString, 'toString');
+    try {
+      win.Function.prototype.toString = toStringProxy;
+    } catch (e) {}
+  }
+
+  /* ── 统一存储（localStorage，键名保持向下兼容）── */
+  function lsGet(k, dflt) {
+    try {
+      var v = localStorage.getItem(k);
+      return v === null ? dflt : v;
+    } catch (e) { return dflt; }
+  }
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, v); } catch (e) {}
+  }
+  function lsDel(k) {
+    try { localStorage.removeItem(k); } catch (e) {}
+  }
+
+  var HLSFIX_OFF = lsGet('hlsfix_off', '0') === '1';
+  var VT_OFF = lsGet('vt_off', '0') === '1';
+  var YT_OFF = lsGet('ytorig_off', '0') === '1';
+  var YTAD_OFF = lsGet('ytad_off', '0') === '1';
+  var GLOBAL_DEBUG = lsGet('hlsfix_debug', '0') === '1';
+
+  var host = '';
+  try { host = win.location.hostname || ''; } catch (e) {}
+  var isYouTubeDomain =
+    /(^|\.)youtube\.com$/.test(host) ||
+    /(^|\.)youtube-nocookie\.com$/.test(host) ||
+    /(^|\.)youtubekids\.com$/.test(host);
+  var isYouTubeExcluded = host === 'studio.youtube.com' || host === 'accounts.youtube.com';
+  var isYouTube = isYouTubeDomain && !isYouTubeExcluded;
+
+  if (isYouTube && (!YT_OFF || !YTAD_OFF)) {
+    ensureToStringCloak();
+  }
+
+  /* ── 模块状态上报通道（供设置中心读取，不污染页面）── */
+  var VTB = { version: VTB_VERSION, a: {}, b: {}, c: {}, e: {}, f: {} };
+  try {
+    if (!win.__VTB__) {
+      Object.defineProperty(win, '__VTB__', {
+        value: VTB, writable: false, enumerable: false, configurable: true
+      });
+    } else {
+      VTB = win.__VTB__;
+      VTB.version = VTB_VERSION;
+      if (!VTB.e) VTB.e = {};
+      if (!VTB.f) VTB.f = {};
+    }
+  } catch (e) { try { win.__VTB__ = VTB; } catch (e2) {} }
+
+  function vtbSet(mod, patch) {
+    try {
+      var m = VTB[mod] || (VTB[mod] = {});
+      for (var k in patch) {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) m[k] = patch[k];
+      }
+      try {
+        document.dispatchEvent(new CustomEvent('__vtb_state__'));
+      } catch (e2) {}
+    } catch (e) {}
+  }
+
+  /* ── Trusted Types 安全 HTML 渲染器（兼容 YouTube 严格 CSP require-trusted-types-for 'script'）── */
+  var SVG_TAGS = {
+    svg: 1, circle: 1, path: 1, g: 1, line: 1, polyline: 1, polygon: 1, rect: 1, ellipse: 1
+  };
+  var VOID_TAGS = {
+    br: 1, hr: 1, img: 1, input: 1, meta: 1, link: 1
+  };
+  function decodeHtmlEntities(str) {
+    return String(str || '').replace(/&(amp|lt|gt|quot|#39);/g, function (_, ent) {
+      switch (ent) {
+        case 'amp': return '&';
+        case 'lt': return '<';
+        case 'gt': return '>';
+        case 'quot': return '"';
+        case '#39': return "'";
+        default: return _;
+      }
+    });
+  }
+  function setSafeHTML(container, html) {
+    if (!container) return;
+    var str = String(html == null ? '' : html);
+    if (!win.trustedTypes) {
+      try {
+        container.innerHTML = str;
+        return;
+      } catch (e) {}
+    }
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    if (!str) return;
+    var stack = [container];
+    var tokenRe = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>|([^<]+)/g;
+    var attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    var match;
+    while ((match = tokenRe.exec(str)) !== null) {
+      if (match[5] !== undefined) {
+        stack[stack.length - 1].appendChild(document.createTextNode(decodeHtmlEntities(match[5])));
+        continue;
+      }
+      var isClosing = match[1] === '/';
+      var rawTag = match[2];
+      if (!rawTag) continue;
+      var tagLower = rawTag.toLowerCase();
+      if (isClosing) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      var isSvg = !!SVG_TAGS[tagLower] || stack[stack.length - 1].namespaceURI === 'http://www.w3.org/2000/svg';
+      var node = isSvg
+        ? document.createElementNS('http://www.w3.org/2000/svg', tagLower)
+        : document.createElement(tagLower);
+      var attrChunk = match[3] || '';
+      var attrMatch;
+      attrRe.lastIndex = 0;
+      while ((attrMatch = attrRe.exec(attrChunk)) !== null) {
+        var attrName = attrMatch[1];
+        if (/^on/i.test(attrName)) continue;
+        var rawVal = attrMatch[2] !== undefined ? attrMatch[2]
+          : (attrMatch[3] !== undefined ? attrMatch[3]
+          : (attrMatch[4] !== undefined ? attrMatch[4] : ''));
+        node.setAttribute(attrName, decodeHtmlEntities(rawVal));
+      }
+      stack[stack.length - 1].appendChild(node);
+      var selfClosing = match[4] === '/' || !!VOID_TAGS[tagLower];
+      if (!selfClosing) {
+        stack.push(node);
+      }
+    }
+  }
+
+  /* ── UI 挂载 + Dark Reader 防御（v4）：Closed Shadow + DR 源码级白名单 + 全继承阻断 ── */
+  var DR_MARKER_CSS = '#__darkreader__vtb{}';
+  var DR_HOST_CSS =
+    ':host{all:initial!important;display:block!important;position:fixed!important;top:0!important;left:0!important;' +
+    'width:0!important;height:0!important;overflow:visible!important;z-index:2147483647!important;' +
+    'pointer-events:none!important;color-scheme:dark!important;background:transparent!important;border:0!important;' +
+    'filter:none!important;-webkit-filter:none!important;transform:none!important;opacity:1!important;' +
+    'visibility:visible!important;font-family:-apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif!important;' +
+    'font-size:16px!important;line-height:normal!important;-webkit-text-stroke:0!important;text-shadow:none!important;}';
+
+  var DR_HOST = null;
+  var DR_UIROOT = null;
+  var DR_SHEET = null;
+  var DR_SHEET_CSS = '';
+  var DR_HOST_STYLED = false;
+  var DR_COUNTER_SHEET = null;
+  var DR_COUNTER_EL = null;
+  var DR_COUNTER_ON = false;
+  var DR_GUARD_ELS = [];
+  var DR_GUARD_STARTED = false;
+  var DR_COUNTER_ID = 'vtb-dr-counter';
+
+  function protectCSS(css) {
+    try {
+      var pre = drInShadow() ? ':host ' : 'html body ';
+      css = String(css).split('#vtb-').join(pre + '#vtb-');
+      var props = 'background(?:-color|-image)?|color(?:-scheme)?' +
+        '|border(?:-(?:top|right|bottom|left))?(?:-color)?' +
+        '|box-shadow|text-shadow|outline(?:-color)?|fill|stroke|pointer-events';
+      return css.replace(
+        new RegExp('((?:' + props + ')\\s*:[^;{}!]+?)\\s*(!important)?\\s*(;|\\})', 'g'),
+        '$1!important$3'
+      );
+    } catch (e) { return css; }
+  }
+
+  function drReplaceSheet(sheet, css) {
+    if (NATIVE_REPLACE_SYNC) {
+      try { NATIVE_REPLACE_SYNC.call(sheet, css); return; } catch (e) {}
+    }
+    sheet.replaceSync(css);
+  }
+  function drGetSheets(root) {
+    if (drInShadow() && NATIVE_ADOPTED_GET) {
+      try { return NATIVE_ADOPTED_GET.call(root); } catch (e) {}
+    }
+    return root.adoptedStyleSheets;
+  }
+  function drSetSheets(root, list) {
+    if (drInShadow() && NATIVE_ADOPTED_SET) {
+      try { NATIVE_ADOPTED_SET.call(root, list); } catch (e) {}
+    }
+    root.adoptedStyleSheets = list;
+  }
+
+  function drEnsureConnected() {
+    try {
+      if (!DR_HOST) return;
+      var target = document.documentElement || document.body;
+      if (target && DR_HOST.parentNode !== target) target.appendChild(DR_HOST);
+    } catch (e) {}
+  }
+
+  function drRoot() {
+    if (DR_UIROOT) { drEnsureConnected(); return DR_UIROOT; }
+    var parent = document.documentElement || document.body;
+    if (!parent) return null;
+    try {
+      var el = null, sr = null;
+      try {
+        el = document.createElement('vtb-root');
+        sr = NATIVE_ATTACH_SHADOW ? NATIVE_ATTACH_SHADOW.call(el, { mode: 'closed' }) : el.attachShadow({ mode: 'closed' });
+      } catch (e) {
+        el = document.createElement('div');
+        try {
+          sr = NATIVE_ATTACH_SHADOW ? NATIVE_ATTACH_SHADOW.call(el, { mode: 'closed' }) : el.attachShadow({ mode: 'closed' });
+        } catch (e2) { sr = null; }
+      }
+      if (sr) {
+        el.id = 'vtb-root';
+        DR_HOST = el;
+        DR_UIROOT = sr;
+        parent.appendChild(el);
+      } else {
+        DR_UIROOT = document;
+      }
+    } catch (e) {
+      try { DR_UIROOT = document; } catch (e2) { return null; }
+    }
+    return DR_UIROOT;
+  }
+  function drInShadow() {
+    try { return !!DR_UIROOT && DR_UIROOT !== document; } catch (e) { return false; }
+  }
+  function drById(root, id) {
+    try {
+      if (!root) return null;
+      if (root.getElementById) { try { return root.getElementById(id); } catch (e) {} }
+      return root.querySelector('#' + id);
+    } catch (e) { return null; }
+  }
+  function drAppend(el) {
+    try {
+      var r = drRoot();
+      if (!r || !el) return false;
+      if (r === document) (document.body || document.documentElement).appendChild(el);
+      else r.appendChild(el);
+      return true;
+    } catch (e) { return false; }
+  }
+  function drHasInvertFilter(el) {
+    if (!el) return false;
+    var f = '';
+    try { f = getComputedStyle(el).filter || el.style.filter || ''; } catch (e) { return false; }
+    if (!f || f === 'none') return false;
+    if (f.indexOf('invert(') !== -1) return true;
+    if (f.indexOf('dark-reader-filter') !== -1) {
+      var drs = document.getElementById('dark-reader-style');
+      return !drs || String(drs.textContent || '').indexOf('Reverse rule') !== -1;
+    }
+    return false;
+  }
+  function drFilterActive() {
+    try {
+      if (drHasInvertFilter(document.documentElement)) return true;
+      if (DR_HOST && document.body && DR_HOST.parentNode === document.body) {
+        if (drHasInvertFilter(document.body)) return true;
+      }
+      return false;
+    } catch (e) { return false; }
+  }
+  function drCounterSync(force) {
+    try {
+      var root = DR_UIROOT;
+      if (!root) return;
+      var want = drFilterActive();
+      if (!force && want === DR_COUNTER_ON) return;
+      DR_COUNTER_ON = want;
+      var pre = drInShadow() ? ':host ' : 'html body ';
+      var rule = DR_MARKER_CSS + '\n' +
+        pre + '#vtb-fab,' + pre + '#vtb-scroll,' + pre + '#vtb-drawer,' + pre + '#vtb-toast,' + pre + '#vtb-htoast' +
+        '{filter:invert(1) hue-rotate(180deg)!important;-webkit-filter:invert(1) hue-rotate(180deg)!important;}';
+      if (want) {
+        if (drAdoptedSupportedOn(root)) {
+          if (!DR_COUNTER_SHEET) DR_COUNTER_SHEET = new CSSStyleSheet();
+          drReplaceSheet(DR_COUNTER_SHEET, rule);
+          var arr = drGetSheets(root), has = false, i;
+          for (i = 0; i < arr.length; i++) if (arr[i] === DR_COUNTER_SHEET) { has = true; break; }
+          if (!has) {
+            var out = [];
+            for (i = 0; i < arr.length; i++) out.push(arr[i]);
+            out.push(DR_COUNTER_SHEET);
+            drSetSheets(root, out);
+          }
+        } else if (!DR_COUNTER_EL || !DR_COUNTER_EL.parentNode) {
+          var c = document.createElement('style');
+          c.id = DR_COUNTER_ID;
+          c.className = 'stylus';
+          c.textContent = rule;
+          if (root !== document) root.appendChild(c);
+          else (document.head || document.documentElement).appendChild(c);
+          DR_COUNTER_EL = c;
+          if (root === document) DR_GUARD_ELS.push({ el: c, css: rule });
+        }
+      } else {
+        if (DR_COUNTER_SHEET && drAdoptedSupportedOn(root)) {
+          var a2 = drGetSheets(root), o2 = [], k, had = false;
+          for (k = 0; k < a2.length; k++) {
+            if (a2[k] === DR_COUNTER_SHEET) { had = true; continue; }
+            o2.push(a2[k]);
+          }
+          if (had) drSetSheets(root, o2);
+        }
+        if (DR_COUNTER_EL && DR_COUNTER_EL.remove) DR_COUNTER_EL.remove();
+        DR_COUNTER_EL = null;
+      }
+    } catch (e) {}
+  }
+  function drAdoptedSupportedOn(root) {
+    try { return (typeof CSSStyleSheet === 'function') && !!root && ('adoptedStyleSheets' in root); }
+    catch (e) { return false; }
+  }
+  function drAdopt(css) {
+    var root = drRoot();
+    if (!root || !drAdoptedSupportedOn(root)) return false;
+    try {
+      if (!DR_SHEET_CSS) {
+        DR_SHEET_CSS = drInShadow() ? (DR_MARKER_CSS + '\n' + DR_HOST_CSS) : DR_MARKER_CSS;
+      }
+      if (DR_SHEET_CSS.indexOf(css) === -1) DR_SHEET_CSS += '\n' + css;
+      if (!DR_SHEET) {
+        DR_SHEET = new CSSStyleSheet();
+        drReplaceSheet(DR_SHEET, DR_SHEET_CSS);
+        var arr = drGetSheets(root), out = [], i;
+        for (i = 0; i < arr.length; i++) out.push(arr[i]);
+        out.push(DR_SHEET);
+        drSetSheets(root, out);
+      } else {
+        drReplaceSheet(DR_SHEET, DR_SHEET_CSS);
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+  function drInstallCSS(id, css) {
+    var root = drRoot();
+    if (!root) return null;
+    var final = protectCSS(css);
+    if (drAdopt(final)) { drGuardPrime(); return 'adopted'; }
+    try {
+      if (drById(root, id)) return 'existed';
+      var prefix = '';
+      if (drInShadow() && !DR_HOST_STYLED) {
+        DR_HOST_STYLED = true;
+        prefix = DR_HOST_CSS + '\n';
+      }
+      var st = document.createElement('style');
+      st.id = id;
+      st.className = 'stylus';
+      st.textContent = prefix + final;
+      if (root === document) {
+        (document.head || document.documentElement).appendChild(st);
+        guardStyleEl(st, st.textContent);
+      } else {
+        root.appendChild(st);
+        drGuardPrime();
+      }
+      return 'style';
+    } catch (e) { return null; }
+  }
+  function drGuardTick() {
+    try {
+      drEnsureConnected();
+      if (!drInShadow() && DR_GUARD_ELS.length) {
+        for (var i = 0; i < DR_GUARD_ELS.length; i++) {
+          var rec = DR_GUARD_ELS[i];
+          var st = rec && rec.el;
+          if (!st || !st.parentNode) continue;
+          try { if (st.textContent !== rec.css) st.textContent = rec.css; } catch (e) {}
+          var n = st.nextSibling, found = false;
+          while (n) {
+            if (n.nodeType === 1 && n.tagName === 'STYLE' && String(n.className || '').indexOf('darkreader') !== -1) {
+              found = true; break;
+            }
+            n = n.nextSibling;
+          }
+          if (found) { try { st.parentNode.appendChild(st); } catch (e2) {} }
+        }
+      }
+      drCounterSync(false);
+    } catch (e) {}
+  }
+  function drGuardPrime() {
+    if (DR_GUARD_STARTED) { drGuardTick(); return; }
+    DR_GUARD_STARTED = true;
+    try {
+      var docEl = document.documentElement;
+      if (docEl && typeof MutationObserver !== 'undefined') {
+        var mo = new MutationObserver(function () {
+          drEnsureConnected();
+          drCounterSync(false);
+          try { requestAnimationFrame(function () { drCounterSync(false); }); } catch (e) {}
+        });
+        mo.observe(docEl, {
+          childList: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'data-darkreader-mode', 'data-darkreader-scheme']
+        });
+      }
+    } catch (e) {}
+    try {
+      document.addEventListener('fullscreenchange', function () { drCounterSync(false); });
+      document.addEventListener('webkitfullscreenchange', function () { drCounterSync(false); });
+    } catch (e) {}
+    try { NATIVE.setInterval(drGuardTick, 1500); } catch (e) {}
+    drGuardTick();
+  }
+  function guardStyleEl(st, css) {
+    if (!st) return;
+    try { if (st.__drGuarded) return; st.__drGuarded = true; } catch (e) {}
+    try { DR_GUARD_ELS.push({ el: st, css: css || st.textContent }); } catch (e) {}
+    drGuardPrime();
+  }
+
+  /* ═══════════ 模块A：破音修复 + 声音守护 + 屏幕常亮（v1.1.2）═══════════ */
+  vtbSet('a', { fixOn: !HLSFIX_OFF, skippedYt: isYouTubeDomain });
+  (function () {
+    'use strict';
+
+    var MIN_VERSION = '1.6.0';
+    var NEW_HLS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+    var DEFAULT_HOSTS = [
+      'gqc2.top',
+      'play.gqc.ink',
+      'spcdn.baofeng.la',
+      'p.807078.xyz',
+      'jx.gqc.ink',
+      'jx.202617.xyz',
+      'jx.hls.one',
+      'json.fongmi.cc'
+    ];
+    vtbSet('a', { defaultHosts: DEFAULT_HOSTS.slice() });
+
+    var DEBUG = GLOBAL_DEBUG;
+    function log() {
+      if (!DEBUG) return;
+      try { console.log.apply(console, ['[hlsfix]'].concat([].slice.call(arguments))); } catch (e) {}
+    }
+    function parseVer(v) {
+      var m = /(\d+)\.(\d+)\.(\d+)/.exec(String(v || ''));
+      return m ? [+m[1], +m[2], +m[3]] : null;
+    }
+    function verAtLeast(v, min) {
+      var a = parseVer(v), b = parseVer(min);
+      if (!a || !b) return false;
+      return a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] >= b[2])));
+    }
+    function hostEnabled() {
+      if (isYouTubeDomain) return false;
+      var list = DEFAULT_HOSTS;
+      try {
+        var raw = localStorage.getItem('hlsfix_hosts');
+        if (raw) {
+          var parsed = NATIVE.jsonParse ? NATIVE.jsonParse(raw) : JSON.parse(raw);
+          if (parsed && parsed.length) list = parsed;
+        }
+        if (list.indexOf('*') >= 0) return true;
+      } catch (e) {}
+      var h = location.hostname;
+      for (var i = 0; i < list.length; i++) {
+        var d = String(list[i]);
+        if (h === d || (h.length > d.length && h.slice(-(d.length + 1)) === '.' + d)) return true;
+      }
+      return false;
+    }
+
+    /* ── 第 1 层：接管 Hls 全局，升级旧版（YouTube 使用自有 DASH/SABR，无需挂载以免污染 createElement）── */
+    var NEW_HLS = null;
+    if (!HLSFIX_OFF && !isYouTubeDomain) {
+      try {
+        NEW_HLS = (typeof Hls !== 'undefined' && Hls && Hls.version && verAtLeast(Hls.version, MIN_VERSION)) ? Hls : null;
+      } catch (e) {}
+    }
+    var A = {
+      newVer: NEW_HLS ? NEW_HLS.version : null,
+      takenOver: false,
+      intercepted: 0,
+      lastBlocked: null,
+      skippedYt: isYouTubeDomain
+    };
+    vtbSet('a', A);
+
+    var instances = [];
+    function makeWrapper(Cls) {
+      function Wrapped(config) {
+        var inst = new Cls(config);
+        instances.push(inst);
+        if (instances.length > 8) instances.splice(0, instances.length - 8);
+        return inst;
+      }
+      try { Object.setPrototypeOf(Wrapped, Cls); } catch (e) {}
+      Wrapped.prototype = Cls.prototype;
+      return Wrapped;
+    }
+
+    if (NEW_HLS) {
+      try {
+        var current = makeWrapper(NEW_HLS);
+        Object.defineProperty(win, 'Hls', {
+          configurable: true,
+          get: function () { return current; },
+          set: function (v) {
+            if (v && v.version && verAtLeast(v.version, MIN_VERSION)) {
+              current = makeWrapper(v);
+              log('站点自带新版 hls.js v' + v.version + '，直接接管使用');
+              A.siteVer = v.version; vtbSet('a', A);
+            } else if (v && v.version) {
+              log('已拦截站点旧版 hls.js v' + v.version + '，改用新版 v' + NEW_HLS.version);
+              A.intercepted++; A.lastBlocked = v.version; vtbSet('a', A);
+            } else {
+              current = v;
+            }
+          }
+        });
+        log('hls 升级层就绪，预载新版 hls.js v' + NEW_HLS.version);
+        A.takenOver = true; vtbSet('a', A);
+      } catch (e) {
+        log('接管 window.Hls 失败，降级为仅声音守护', e);
+        A.takeoverFail = true; vtbSet('a', A);
+      }
+    }
+
+    var HLS_FILE_RE = /hls(\.light|\.tiny)?(\.min)?\.js(?:[?#].*)?$/i;
+    function versionFromUrl(u) {
+      var m = /(?:hls\.js)@(\d+\.\d+\.\d+)/i.exec(u) ||
+              /[?&]v=(\d+\.\d+\.\d+)/i.exec(u) ||
+              /\/(\d+\.\d+\.\d+)\/hls/i.exec(u);
+      return m ? m[1] : null;
+    }
+    function shouldRewrite(u) {
+      if (!u || !HLS_FILE_RE.test(u)) return false;
+      if (u.indexOf('hls.js@1/') >= 0) return false;
+      var ver = versionFromUrl(u);
+      if (ver) return !verAtLeast(ver, MIN_VERSION);
+      return true;
+    }
+
+    if (NEW_HLS) {
+      var origCreate = document.createElement.bind(document);
+      document.createElement = function (tag) {
+        var el = origCreate.apply(null, arguments);
+        try {
+          if (el && el.tagName === 'SCRIPT' && !el.__hlsfixHooked) {
+            el.__hlsfixHooked = true;
+            var d = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+            Object.defineProperty(el, 'src', {
+              get: function () { return d.get.call(el); },
+              set: function (v) { d.set.call(el, (typeof v === 'string' && shouldRewrite(v)) ? NEW_HLS_URL : v); },
+              configurable: true
+            });
+            var origSetAttr = el.setAttribute.bind(el);
+            el.setAttribute = function (name, value) {
+              if (String(name).toLowerCase() === 'src' && typeof value === 'string' && shouldRewrite(value)) {
+                value = NEW_HLS_URL;
+              }
+              return origSetAttr(name, value);
+            };
+            var cur = el.getAttribute('src');
+            if (cur && shouldRewrite(cur)) origSetAttr('src', NEW_HLS_URL);
+          }
+        } catch (e) {}
+        return el;
+      };
+      if (typeof MutationObserver !== 'undefined') {
+        var mo = new MutationObserver(function (muts) {
+          for (var i = 0; i < muts.length; i++) {
+            var added = muts[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var n = added[j];
+              if (n && n.nodeType === 1 && n.tagName === 'SCRIPT' && !n.__hlsfixHooked) {
+                try {
+                  var s = n.getAttribute('src');
+                  if (s && shouldRewrite(s)) n.setAttribute('src', NEW_HLS_URL);
+                } catch (e) {}
+              }
+            }
+          }
+        });
+        try { mo.observe(document, { childList: true, subtree: true }); } catch (e) {}
+      }
+    }
+
+    /* ── 第 2 层：声音守护（频谱监测 + 自动修复）── */
+    var mseAudioSeen = false;
+    var msPatched = false;
+    function patchMediaSource() {
+      if (msPatched || !win.MediaSource) return;
+      msPatched = true;
+      try {
+        var orig = MediaSource.prototype.addSourceBuffer;
+        MediaSource.prototype.addSourceBuffer = function (mime) {
+          try { if (/mp4a|aac/i.test(String(mime))) mseAudioSeen = true; } catch (e) {}
+          return orig.call(this, mime);
+        };
+      } catch (e) {}
+    }
+    var wdStarted = false;
+    function startWatchdog() {
+      if (wdStarted) return;
+      wdStarted = true;
+      patchMediaSource();
+      log('声音守护已启动');
+      vtbSet('a', { watchdog: true });
+      NATIVE.setInterval(function () {
+        try {
+          var vids = document.getElementsByTagName('video');
+          for (var i = 0; i < vids.length; i++) ensureVideo(vids[i]);
+        } catch (e) {}
+      }, 1000);
+    }
+    var hooked = (typeof WeakMap === 'function') ? new WeakMap() : null;
+    var taps = (typeof WeakMap === 'function') ? new WeakMap() : null;
+    function ensureVideo(v) {
+      if (!hooked || !taps) return;
+      var info = hooked.get(v);
+      if (!info) {
+        info = { attempts: 0 };
+        hooked.set(v, info);
+        v.addEventListener('playing', function () { setupTap(v); });
+      }
+      var st = taps.get(v);
+      if (!st && st !== 'failed') setupTap(v);
+    }
+    function setupTap(v) {
+      var st = taps.get(v);
+      if (st === 'failed' || st) return;
+      var info = hooked.get(v);
+      if (!info) return;
+      if (++info.attempts > 8) { taps.set(v, 'failed'); return; }
+      var stream = null;
+      try {
+        stream = v.captureStream ? v.captureStream() : (v.mozCaptureStream ? v.mozCaptureStream() : null);
+      } catch (e) { taps.set(v, 'failed'); return; }
+      if (!stream || stream.getAudioTracks().length === 0) return;
+      try {
+        var Ctx = win.AudioContext || win.webkitAudioContext;
+        if (!Ctx) { taps.set(v, 'failed'); return; }
+        var ctx = new Ctx();
+        var an = ctx.createAnalyser();
+        an.fftSize = 2048;
+        an.smoothingTimeConstant = 0.5;
+        ctx.createMediaStreamSource(stream).connect(an);
+        var binHz = ctx.sampleRate / an.fftSize;
+        var st2 = {
+          ctx: ctx, an: an,
+          time: new Float32Array(an.fftSize),
+          freq: new Float32Array(an.frequencyBinCount),
+          kMax: Math.max(120, Math.min(an.frequencyBinCount - 1, Math.round(8000 / binHz))),
+          base: 0, baseN: 0, bad: 0
+        };
+        taps.set(v, st2);
+        v.addEventListener('seeked', function () { st2.bad = 0; });
+        var kick = function () { try { if (ctx.state === 'suspended') ctx.resume(); } catch (e) {} };
+        v.addEventListener('playing', kick);
+        kick();
+        NATIVE.setInterval(function () { sample(v, st2); }, 250);
+        log('已开始监听该视频的声音');
+      } catch (e) {
+        taps.set(v, 'failed');
+      }
+    }
+    function sample(v, st) {
+      try {
+        if (v.paused || v.ended || v.readyState < 2 || !mseAudioSeen) return;
+        st.an.getFloatTimeDomainData(st.time);
+        var sum = 0, i;
+        var t = st.time;
+        for (i = 0; i < t.length; i++) sum += t[i] * t[i];
+        var rms = Math.sqrt(sum / t.length);
+        if (rms < 0.012) return;
+        st.an.getFloatFrequencyData(st.freq);
+        var num = 0, den = 0;
+        for (i = 1; i <= st.kMax; i++) {
+          var p = Math.pow(10, st.freq[i] / 10);
+          num += i * p; den += p;
+        }
+        if (den < 1e-9) return;
+        var centroid = num / den;
+        if (st.baseN < 16) {
+          st.base = st.baseN === 0 ? centroid : st.base * 0.85 + centroid * 0.15;
+          st.baseN++;
+          return;
+        }
+        var ratio = centroid / st.base;
+        if (ratio < 0.5) {
+          st.bad++;
+          if (st.bad >= 16) { st.bad = 0; heal(v); }
+        } else {
+          st.bad = 0;
+          st.base = st.base * 0.95 + centroid * 0.05;
+        }
+      } catch (e) {}
+    }
+    function findInstance(v) {
+      for (var i = 0; i < instances.length; i++) {
+        var inst = instances[i];
+        try {
+          if (inst && typeof inst.recoverMediaError === 'function' && (inst.media === v || !inst.media)) return inst;
+        } catch (e) {}
+      }
+      try {
+        var w = win;
+        var cands = [
+          w.hls,
+          w.dp && w.dp.plugins && w.dp.plugins.hls,
+          w.dp && w.dp.hls,
+          w.player && w.player.plugins && w.player.plugins.hls,
+          w.player && w.player.hls,
+          w.art && w.art.hls,
+          w.dplayer && w.dplayer.plugins && w.dplayer.plugins.hls
+        ];
+        for (var j = 0; j < cands.length; j++) {
+          var c = cands[j];
+          if (c && typeof c.recoverMediaError === 'function') return c;
+        }
+      } catch (e) {}
+      return null;
+    }
+    var lastHealAt = 0, healCount = 0, nudged = false;
+    function heal(v) {
+      var now = Date.now();
+      if (now - lastHealAt < 20000 || healCount >= 60) return;
+      lastHealAt = now;
+      healCount++;
+      vtbSet('a', { healCount: healCount });
+      var inst = findInstance(v);
+      if (inst) {
+        log('声音跑调，重建解码器修复');
+        toast('🔊 声音跑调了，已自动修复');
+        try { inst.recoverMediaError(); } catch (e) {
+          try { if (inst.startLoad) inst.startLoad(); } catch (e2) {}
+        }
+        return;
+      }
+      if (!nudged) {
+        nudged = true;
+        log('拿不到 hls 实例，改用暂停→继续尝试修复');
+        toast('🔊 声音跑调了，正在尝试修复…');
+        try { v.pause(); NATIVE.setTimeout(function () { try { v.play(); } catch (e) {} }, 350); } catch (e) {}
+        return;
+      }
+      toast('🔊 自动修复无效，刷新页面试试');
+    }
+    var toastCssOn = false;
+    function ensureToastStyle() {
+      if (toastCssOn) return;
+      toastCssOn = true;
+      try {
+        drInstallCSS('vtb-htoast-css',
+          '#vtb-htoast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);' +
+          'z-index:2147483647;background:rgba(20,20,20,.85);color:#fff;font:13px/1.6 system-ui,sans-serif;' +
+          'padding:8px 14px;border-radius:8px;pointer-events:none;opacity:0;transition:opacity .3s;' +
+          'box-shadow:0 4px 16px rgba(0,0,0,.35);max-width:80vw;}' +
+          '#vtb-htoast.show{opacity:1;}'
+        );
+      } catch (e) {}
+    }
+    function toast(msg) {
+      try {
+        ensureToastStyle();
+        var root = drRoot();
+        if (!root) return;
+        var old = drById(root, 'vtb-htoast');
+        if (old && old.remove) old.remove();
+        var el = document.createElement('div');
+        el.id = 'vtb-htoast';
+        el.textContent = msg;
+        if (!drAppend(el)) return;
+        requestAnimationFrame(function () { el.classList.add('show'); });
+        NATIVE.setTimeout(function () { el.classList.remove('show'); }, 3500);
+        NATIVE.setTimeout(function () { if (el.remove) el.remove(); }, 4200);
+      } catch (e) {}
+    }
+
+    /* ── 第 3 层：屏幕常亮 v1.1.1（顶层代持 + 补 allow + 隐藏视频兜底）── */
+    var wakeLock = null;
+    var WAKE_MSG = '__hlsfix_wake__';
+    var remotePlaying = {};
+    var lastWakeErr = '';
+    var fallbackVideo = null;
+    var isTop = false;
+    try { isTop = win.top === win; } catch (e) { isTop = false; }
+
+    function noSleepEnabled() {
+      return lsGet('hlsfix_nosleep_off', '0') !== '1';
+    }
+    function hasPlayingVideo() {
+      var vs = document.getElementsByTagName('video');
+      for (var i = 0; i < vs.length; i++) {
+        var v = vs[i];
+        if (v === fallbackVideo) continue;
+        if (!v.paused && !v.ended && v.readyState >= 2 && v.currentTime > 0) return true;
+      }
+      return false;
+    }
+    function hasRemotePlaying() {
+      var now = Date.now(), k, alive = false;
+      for (k in remotePlaying) {
+        if (!remotePlaying.hasOwnProperty(k)) continue;
+        if (now - remotePlaying[k] < 5000) alive = true;
+        else delete remotePlaying[k];
+      }
+      return alive;
+    }
+    function wantLock() {
+      if (hasPlayingVideo()) return true;
+      if (isTop && hasRemotePlaying()) return true;
+      return false;
+    }
+    function broadcastWakeState() {
+      if (isTop) return;
+      try {
+        win.top.postMessage({ type: WAKE_MSG, playing: hasPlayingVideo(), href: String(location.href) }, '*');
+      } catch (e) {}
+    }
+    function patchIframesForWakeLock() {
+      function patchOne(f) {
+        try {
+          var a = f.getAttribute('allow') || '';
+          if (a.indexOf('screen-wake-lock') === -1) {
+            f.setAttribute('allow', (a ? a.replace(/;?\s*$/, '; ') : '') + 'screen-wake-lock *');
+          }
+        } catch (e) {}
+      }
+      try {
+        var list = document.getElementsByTagName('iframe');
+        for (var i = 0; i < list.length; i++) patchOne(list[i]);
+      } catch (e) {}
+      try {
+        if (typeof MutationObserver !== 'undefined') {
+          new MutationObserver(function (muts) {
+            for (var i = 0; i < muts.length; i++) {
+              var nodes = muts[i].addedNodes;
+              for (var j = 0; j < nodes.length; j++) {
+                var n = nodes[j];
+                if (!n || n.nodeType !== 1) continue;
+                try {
+                  if (n.tagName === 'IFRAME') patchOne(n);
+                  else if (n.getElementsByTagName) {
+                    var sub = n.getElementsByTagName('iframe');
+                    for (var k = 0; k < sub.length; k++) patchOne(sub[k]);
+                  }
+                } catch (e) {}
+              }
+            }
+          }).observe(document, { childList: true, subtree: true });
+        }
+      } catch (e) {}
+    }
+    function startFallback() {
+      try {
+        if (fallbackVideo) {
+          if (fallbackVideo.paused) { try { var p0 = fallbackVideo.play(); if (p0 && p0.catch) p0.catch(function () {}); } catch (e) {} }
+          return;
+        }
+        var c = document.createElement('canvas');
+        c.width = 64; c.height = 64;
+        if (!c.captureStream) return;
+        var v = document.createElement('video');
+        v.muted = true; v.loop = true;
+        try { v.playsInline = true; } catch (e) {}
+        try { v.setAttribute('muted', 'muted'); v.setAttribute('autoplay', 'autoplay'); } catch (e) {}
+        v.style.cssText = 'position:fixed;width:10px;height:10px;bottom:0;right:0;opacity:0.01;pointer-events:none;z-index:-1;';
+        try { v.srcObject = c.captureStream(1); } catch (e) { return; }
+        v._hlsfixCanvas = c;
+        (document.body || document.documentElement).appendChild(v);
+        fallbackVideo = v;
+        try { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+        log('Wake Lock 不可用，已改用隐藏视频保持屏幕常亮');
+        vtbSet('a', { wakeLock: true, wakeMode: 'fallback' });
+      } catch (e) {}
+    }
+    function stopFallback() {
+      try {
+        if (fallbackVideo && !fallbackVideo.paused) {
+          fallbackVideo.pause();
+          if (!wakeLock) vtbSet('a', { wakeLock: false });
+        }
+      } catch (e) {}
+    }
+    function acquireWakeLock() {
+      if (wakeLock) return;
+      if (!('wakeLock' in navigator) || !navigator.wakeLock) {
+        if (lastWakeErr !== 'unsupported') {
+          lastWakeErr = 'unsupported';
+          try { console.warn('[hlsfix] 当前环境不支持屏幕常亮 API（HTTP 页面或旧浏览器），已改用隐藏视频兜底，仍可防止熄屏'); } catch (e) {}
+        }
+        startFallback();
+        return;
+      }
+      try {
+        navigator.wakeLock.request('screen').then(function (wl) {
+          wakeLock = wl;
+          lastWakeErr = '';
+          stopFallback();
+          log('屏幕常亮已开启');
+          vtbSet('a', { wakeLock: true, wakeMode: isTop ? 'native' : 'native-iframe' });
+          wl.addEventListener('release', function () {
+            var wasOurs = (wakeLock === wl);
+            wakeLock = null;
+            vtbSet('a', { wakeLock: false });
+            if (wasOurs && noSleepEnabled() && wantLock() && document.visibilityState === 'visible') {
+              NATIVE.setTimeout(refreshNoSleep, 500);
+            }
+          });
+        }).catch(function (e) {
+          var msg = (e && (e.name + ': ' + e.message)) || String(e);
+          if (msg !== lastWakeErr) {
+            lastWakeErr = msg;
+            try { console.warn('[hlsfix] 屏幕常亮申请失败，已改用隐藏视频兜底: ' + msg); } catch (e2) {}
+            log('wakeLock 获取失败', e);
+          }
+          startFallback();
+          broadcastWakeState();
+        });
+      } catch (e) {
+        log('wakeLock 调用异常', e);
+        startFallback();
+      }
+    }
+    function releaseWakeLock() {
+      if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; vtbSet('a', { wakeLock: false }); }
+    }
+    function refreshNoSleep() {
+      if (!noSleepEnabled()) { releaseWakeLock(); stopFallback(); return; }
+      broadcastWakeState();
+      if (wantLock()) {
+        acquireWakeLock();
+        if (!('wakeLock' in navigator)) startFallback();
+      } else {
+        releaseWakeLock();
+        stopFallback();
+      }
+    }
+    function startNoSleep() {
+      if (!noSleepEnabled()) return;
+      log('屏幕常亮已就绪' + (isTop ? '（顶层页面）' : '（内嵌播放器，由顶层页面代持）'));
+      if (isTop) {
+        patchIframesForWakeLock();
+        win.addEventListener('message', function (ev) {
+          try {
+            var d = ev.data;
+            if (d && d.type === WAKE_MSG) {
+              if (d.playing) remotePlaying[String(d.href || ev.origin)] = Date.now();
+              else delete remotePlaying[String(d.href || ev.origin)];
+              refreshNoSleep();
+            }
+          } catch (e) {}
+        });
+      }
+      function onPlayState() {
+        NATIVE.setTimeout(refreshNoSleep, 400);
+        NATIVE.setTimeout(broadcastWakeState, 400);
+      }
+      document.addEventListener('play', function (e) {
+        if (e.target && e.target.tagName === 'VIDEO') onPlayState();
+      }, true);
+      document.addEventListener('playing', function (e) {
+        if (e.target && e.target.tagName === 'VIDEO') onPlayState();
+      }, true);
+      document.addEventListener('pause', function (e) {
+        if (e.target && e.target.tagName === 'VIDEO') refreshNoSleep();
+      }, true);
+      document.addEventListener('ended', function (e) {
+        if (e.target && e.target.tagName === 'VIDEO') refreshNoSleep();
+      }, true);
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') refreshNoSleep();
+        else releaseWakeLock();
+      });
+      win.addEventListener('pagehide', function () { releaseWakeLock(); stopFallback(); });
+      NATIVE.setInterval(refreshNoSleep, 2000);
+      NATIVE.setTimeout(refreshNoSleep, 500);
+    }
+
+    vtbSet('a', { nosleep: noSleepEnabled(), hostMatch: hostEnabled() });
+    startNoSleep();
+    if (!HLSFIX_OFF && !isYouTubeDomain && hostEnabled()) {
+      patchMediaSource();
+      startWatchdog();
+    }
+    if (!NEW_HLS && !HLSFIX_OFF && !isYouTubeDomain) {
+      var polls = 0;
+      var pollTimer = NATIVE.setInterval(function () {
+        polls++;
+        var v = null;
+        try { v = win.Hls; } catch (e) {}
+        if (v && v.version) {
+          if (!verAtLeast(v.version, MIN_VERSION)) {
+            log('发现旧版 hls.js v' + v.version + '（新版加载失败未替换，改用声音守护兜底）');
+            startWatchdog();
+          }
+          clearInterval(pollTimer);
+        } else if (polls > 66) {
+          clearInterval(pollTimer);
+        }
+      }, 300);
+    }
+  })();
+
+  /* ═══════════ 模块B：画面调整内核（v2.0，无面板，由设置抽屉控制）═══════════ */
+  vtbSet('b', { enabled: !VT_OFF });
+  if (!VT_OFF) (function () {
+    'use strict';
+
+    const STEP = { zoom: 0.1, stretch: 0.1, move: 2, rotate: 5 };
+    const ZOOM_MIN = 0.1, ZOOM_MAX = 10;
+    const def = () => ({ zoom: 1, stretchX: 1, stretchY: 1, moveX: 0, moveY: 0, rot: 0, flipH: false, flipV: false });
+    let T = def();
+    let currentVideo = null;
+    let isTopB = false;
+    try { isTopB = win.top === win; } catch (e) { isTopB = false; }
+
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const pct = (v) => Math.round(v * 100);
+
+    function getActiveVideo() {
+      const main = document.querySelector('.html5-main-video');
+      if (main) return main;
+      const vs = Array.from(document.querySelectorAll('video')).filter((v) => !v._hlsfixCanvas);
+      if (vs.length === 1) return vs[0];
+      return (vs.find((v) => !v.paused && v.videoWidth > 0)) || vs[0] || null;
+    }
+    function applyTransform() {
+      if (!currentVideo) return;
+      const sx = (T.zoom * T.stretchX) * (T.flipH ? -1 : 1);
+      const sy = (T.zoom * T.stretchY) * (T.flipV ? -1 : 1);
+      currentVideo.style.transformOrigin = 'center center';
+      currentVideo.style.transform =
+        'translate(' + T.moveX + '%, ' + T.moveY + '%) rotate(' + T.rot + 'deg) scale(' + sx + ', ' + sy + ')';
+      updateStatus();
+    }
+    function statusText() {
+      let s = '画面 ' + pct(T.zoom) + '%';
+      if (T.stretchX !== 1 || T.stretchY !== 1) s += ' · 宽高 ' + pct(T.stretchX) + '% × ' + pct(T.stretchY) + '%';
+      if (T.moveX || T.moveY) s += ' · 位置 ' + (T.moveX >= 0 ? '+' : '') + T.moveX + '，' + (T.moveY >= 0 ? '+' : '') + T.moveY;
+      if (T.rot) s += ' · 旋转 ' + T.rot + '°';
+      if (T.flipH) s += ' · 左右镜像';
+      if (T.flipV) s += ' · 上下镜像';
+      return s;
+    }
+    function updateStatus() {
+      vtbSet('b', { bound: !!currentVideo, summary: statusText() });
+      pushState();
+    }
+    function pushState() {
+      if (isTopB) return;
+      try {
+        win.top.postMessage({ type: '__vtb_state_push__', summary: statusText(), host: String(location.hostname || '') }, '*');
+      } catch (e) {}
+    }
+    function handleAct(act) {
+      switch (act) {
+        case 'reset':     T = def(); break;
+        case 'zoom-in':   T.zoom = clamp(T.zoom * (1 + STEP.zoom), ZOOM_MIN, ZOOM_MAX); break;
+        case 'zoom-out':  T.zoom = clamp(T.zoom / (1 + STEP.zoom), ZOOM_MIN, ZOOM_MAX); break;
+        case 'flip-h':    T.flipH = !T.flipH; break;
+        case 'flip-v':    T.flipV = !T.flipV; break;
+        case 'str-w-in':  T.stretchX = clamp(T.stretchX * (1 + STEP.stretch), ZOOM_MIN, ZOOM_MAX); break;
+        case 'str-w-out': T.stretchX = clamp(T.stretchX / (1 + STEP.stretch), ZOOM_MIN, ZOOM_MAX); break;
+        case 'str-h-in':  T.stretchY = clamp(T.stretchY * (1 + STEP.stretch), ZOOM_MIN, ZOOM_MAX); break;
+        case 'str-h-out': T.stretchY = clamp(T.stretchY / (1 + STEP.stretch), ZOOM_MIN, ZOOM_MAX); break;
+        case 'move-up':   T.moveY -= STEP.move; break;
+        case 'move-down': T.moveY += STEP.move; break;
+        case 'move-left': T.moveX -= STEP.move; break;
+        case 'move-right':T.moveX += STEP.move; break;
+        case 'rot-ccw':   T.rot -= STEP.rotate; break;
+        case 'rot-cw':    T.rot += STEP.rotate; break;
+        case 'rot90-ccw': T.rot -= 90; break;
+        case 'rot90-cw':  T.rot += 90; break;
+        default: return;
+      }
+      applyTransform();
+    }
+
+    const ACTS = { reset: 1, 'zoom-in': 1, 'zoom-out': 1, 'flip-h': 1, 'flip-v': 1,
+      'str-w-in': 1, 'str-w-out': 1, 'str-h-in': 1, 'str-h-out': 1,
+      'move-up': 1, 'move-down': 1, 'move-left': 1, 'move-right': 1,
+      'rot-ccw': 1, 'rot-cw': 1, 'rot90-ccw': 1, 'rot90-cw': 1 };
+
+    function forwardToChildren(msg) {
+      try {
+        const frs = document.getElementsByTagName('iframe');
+        for (let i = 0; i < frs.length; i++) {
+          try { frs[i].contentWindow.postMessage(msg, '*'); } catch (e2) {}
+        }
+      } catch (e) {}
+    }
+
+    try {
+      document.addEventListener('__vtb_act__', (ev) => {
+        try {
+          const act = ev && ev.detail && ev.detail.act;
+          if (act && ACTS[act] && currentVideo) handleAct(act);
+        } catch (e) {}
+      });
+      win.addEventListener('message', (ev) => {
+        try {
+          const d = ev.data;
+          if (!d || typeof d !== 'object') return;
+          if (d.type === '__vtb_act__') {
+            if (d.act && ACTS[d.act] && currentVideo) handleAct(d.act);
+            forwardToChildren({ type: '__vtb_act__', act: d.act });
+          } else if (d.type === '__vtb_state_pull__') {
+            pushState();
+            forwardToChildren({ type: '__vtb_state_pull__' });
+          }
+        } catch (e) {}
+      });
+    } catch (e) {}
+
+    function bindVideo() {
+      const v = getActiveVideo();
+      if (v === currentVideo) return;
+      currentVideo = v;
+      T = def();
+      if (v) applyTransform(); else updateStatus();
+    }
+    function tick() { bindVideo(); }
+    function initB() {
+      try { if (win.__vtbb_init__) return; win.__vtbb_init__ = 1; } catch (e) {}
+      try { win.addEventListener('yt-navigate-finish', () => { T = def(); updateStatus(); }); } catch (e) {}
+      NATIVE.setInterval(tick, 800);
+      tick();
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initB);
+    else initB();
+  })();
+
+  /* ═══════════ YouTube 共享底层管线 + 模块C（YT 原声）+ 模块E（YT 去广告 v8.0 2026-12）═══════════ */
+  vtbSet('c', { enabled: isYouTube && !YT_OFF });
+  vtbSet('e', { enabled: isYouTube && !YTAD_OFF });
+
+  if (isYouTube && (!YT_OFF || !YTAD_OFF)) (function () {
+    'use strict';
+
+    const AD_ON = !YTAD_OFF;
+    const ORIG_ON = !YT_OFF;
+
+    const ytLog = (...args) => {
+      if (GLOBAL_DEBUG) {
+        try { console.info('[视频工具箱·YT引擎]', ...args); } catch (_) {}
+      }
+    };
+
+    const C_STAT = { enabled: ORIG_ON, stripped: 0, forced: 0, patched: false };
+    const E_STAT = {
+      enabled: AD_ON,
+      premium: false,
+      stage: AD_ON ? 'oaeb' : 'off',
+      pruned: 0,
+      blocked: 0,
+      skipped: 0,
+      sabrRecovered: 0
+    };
+    if (ORIG_ON) vtbSet('c', C_STAT);
+    if (AD_ON) vtbSet('e', E_STAT);
+
+    let lastStatPushAt = 0;
+    function syncEStat(force) {
+      if (!AD_ON) return;
+      try {
+        const m = VTB.e || (VTB.e = {});
+        for (const k in E_STAT) {
+          if (Object.prototype.hasOwnProperty.call(E_STAT, k)) m[k] = E_STAT[k];
+        }
+      } catch (_) {}
+      const now = Date.now();
+      if (!force && now - lastStatPushAt < 300) return;
+      lastStatPushAt = now;
+      try {
+        document.dispatchEvent(new CustomEvent('__vtb_state__'));
+      } catch (_) {}
+    }
+
+    /* ── 共享导航与环境状态 ── */
+    const YT_STATE = {
+      navigating: false,
+      navFinishedAt: 0,
+      currentVideoId: null,
+      isPremium: false,
+      ssapSegments: [],
+      ssapIds: [],
+      ssapCollecting: false,
+      ssapLastKey: '',
+      ssapLastHref: '',
+      sabrHoldCandidateAt: 0,
+      sabrHoldTimer: null,
+      sabrLastRecoveryAt: 0,
+      sabrHoldTriggeredForVid: null,
+      sabrHoldCount: 0
+    };
+
+    const isShortsPath = () => (win.location?.pathname || '').startsWith('/shorts/');
+    const isTvPath = () => {
+      const href = win.location?.href || '';
+      const p = win.location?.pathname || '';
+      return p.startsWith('/tv') || href.includes('youtube.com/tv');
+    };
+    const isEmbedPath = () => (win.location?.pathname || '').startsWith('/embed/');
+    const isWatchOrEmbed = () => {
+      const p = win.location?.pathname || '';
+      return p === '/watch' || p.startsWith('/embed/');
+    };
+
+    function checkPremiumStatus() {
+      if (YT_STATE.isPremium) return true;
+      try {
+        const iconType =
+          win.ytInitialData?.topbar?.desktopTopbarRenderer?.logo?.topbarLogoRenderer?.iconImage?.iconType;
+        const logoAttr = win.document?.getElementById('masthead')?.getAttribute?.('logo-type');
+        if (iconType === 'YOUTUBE_PREMIUM_LOGO' || logoAttr === 'YOUTUBE_PREMIUM_LOGO') {
+          YT_STATE.isPremium = true;
+          E_STAT.premium = true;
+          syncEStat(true);
+          ytLog('检测到 YouTube Premium 账号，参数轮转自动静默让行');
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function extractCurrentVideoId(player) {
+      try {
+        const params = new URLSearchParams(win.location?.search || '');
+        const v = params.get('v');
+        if (v) return v;
+        if (isEmbedPath()) {
+          const seg = (win.location?.pathname || '').split('/')[2];
+          if (seg) return seg;
+        }
+        return player?.getVideoData?.()?.video_id || null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function extractStartSeconds(player, resp, videoId) {
+      try {
+        const params = new URLSearchParams(win.location?.search || '');
+        const tParam = params.get('t') || params.get('start');
+        if (tParam !== null) {
+          const parsed = parseInt(tParam, 10);
+          if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        }
+        const cfgStart = resp?.playerConfig?.playbackStartConfig?.startSeconds;
+        if (typeof cfgStart === 'number' && cfgStart > 0) return cfgStart;
+        if (player?.getVideoData?.()?.video_id === videoId) {
+          const cur = Math.floor(player?.getCurrentTime?.() || 0);
+          if (cur > 2) return cur;
+        }
+      } catch (_) {}
+      return 0;
+    }
+
+    function isElementActuallyVisible(el) {
+      if (!el || !el.isConnected) return false;
+      try {
+        const style = win.getComputedStyle(el);
+        if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+          return false;
+        }
+        const rects = el.getClientRects?.();
+        return !!(rects && rects.length > 0 && (el.offsetWidth > 0 || el.offsetHeight > 0));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function restorePlaylistPanelIfNeeded(player) {
+      try {
+        if (!(win.location?.search || '').includes('list=')) return;
+        if (player?.getPlaylistId?.()) return;
+        const mgr = win.document?.querySelector('yt-playlist-manager');
+        const data = mgr?.getPlaylistData?.() || mgr?.playlistData;
+        if (mgr && data) {
+          mgr.setPlaylistData?.(data);
+          mgr.setPlayerPlaybackControlData?.({ playlistPanelRenderer: data });
+        }
+      } catch (_) {}
+    }
+
+    function installSpaNavigationListeners() {
+      win.addEventListener('yt-navigate-start', () => {
+        YT_STATE.navigating = true;
+        YT_STATE.sabrHoldCandidateAt = 0;
+      }, true);
+      const onFinish = () => {
+        YT_STATE.navigating = false;
+        YT_STATE.navFinishedAt = Date.now();
+        YT_STATE.sabrHoldCandidateAt = 0;
+        checkPremiumStatus();
+      };
+      win.addEventListener('yt-navigate-finish', onFinish, true);
+      win.addEventListener('yt-page-data-updated', onFinish, true);
+    }
+
+    /* ── 模块C 数据层：剔除 AI 自动配音音轨（与去广告共享单次 JSON 解析管线）── */
+    const isAudioFmt = (f) =>
+      !!(f && typeof f.mimeType === 'string' && f.mimeType.indexOf('audio/') === 0);
+
+    function stripAutoDubFromTarget(target) {
+      if (!ORIG_ON || !target || typeof target !== 'object') return 0;
+      let removed = 0;
+      const dubIds = new Set();
+
+      const scanFormatsOwner = (owner) => {
+        if (!owner || typeof owner !== 'object') return;
+        for (const key of ['adaptiveFormats', 'formats']) {
+          const arr = owner[key];
+          if (!Array.isArray(arr)) continue;
+          const audioBefore = arr.filter(isAudioFmt).length;
+          const kept = arr.filter((f) => !(f && f.audioTrack && f.audioTrack.isAutoDubbed === true));
+          const n = arr.length - kept.length;
+          if (n <= 0) continue;
+          const audioAfter = kept.filter(isAudioFmt).length;
+          if (audioBefore === 0 || audioAfter > 0) {
+            for (const f of arr) {
+              const at = f && f.audioTrack;
+              if (at && at.isAutoDubbed === true && typeof at.id === 'string') dubIds.add(at.id);
+            }
+            owner[key] = kept;
+            removed += n;
+            C_STAT.stripped += n;
+            vtbSet('c', C_STAT);
+          }
+        }
+      };
+
+      const scanAudioTracksOwner = (owner) => {
+        if (!owner || typeof owner !== 'object' || dubIds.size === 0) return;
+        const list = owner.audioTracks;
+        if (Array.isArray(list) && typeof owner.defaultAudioTrackIndex === 'number') {
+          const defId = list[owner.defaultAudioTrackIndex] && list[owner.defaultAudioTrackIndex].audioTrackId;
+          const kept = list.filter((t) => !(t && typeof t.audioTrackId === 'string' && dubIds.has(t.audioTrackId)));
+          if (kept.length !== list.length && kept.length > 0 && defId) {
+            const newIdx = kept.findIndex((t) => t.audioTrackId === defId);
+            if (newIdx >= 0) {
+              owner.audioTracks = kept;
+              owner.defaultAudioTrackIndex = newIdx;
+            }
+          }
+        }
+      };
+
+      if (target.streamingData) scanFormatsOwner(target.streamingData);
+      if (target.adaptiveFormats || target.formats) scanFormatsOwner(target);
+      if (dubIds.size > 0) {
+        if (target.streamingData) scanAudioTracksOwner(target.streamingData);
+        if (target.captions?.playerCaptionsTracklistRenderer) {
+          scanAudioTracksOwner(target.captions.playerCaptionsTracklistRenderer);
+        }
+        scanAudioTracksOwner(target);
+      }
+      return removed;
+    }
+
+    function stripAutoDubbingDeep(root) {
+      if (!ORIG_ON || !root || typeof root !== 'object') return 0;
+      let total = 0;
+      if (Array.isArray(root)) {
+        for (let i = 0; i < root.length; i++) total += stripAutoDubbingDeep(root[i]);
+        return total;
+      }
+      total += stripAutoDubFromTarget(root);
+      if (root.playerResponse) total += stripAutoDubFromTarget(root.playerResponse);
+      const prefetchPr = root.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse;
+      if (prefetchPr) total += stripAutoDubFromTarget(prefetchPr);
+      return total;
+    }
+
+    /* ── 模块E L2：全通道响应与初始数据裁剪器（PBJ 数组 + resolve_url + Shorts + Feed）── */
+    const PRUNE_FEED_AD_KEYS = [
+      'adSlotRenderer',
+      'displayAdRenderer',
+      'promotedSparklesWebRenderer',
+      'promotedSparklesTextSearchRenderer',
+      'compactPromotedVideoRenderer',
+      'adPlacementRenderer',
+      'inFeedAdLayoutRenderer',
+      'mastheadAdRenderer',
+      'statementBannerRenderer',
+      'brandVideoSingletonRenderer',
+      'brandVideoShelfRenderer',
+      'searchPyvRenderer'
+    ];
+
+    const PRUNE_TARGET_URL_RE =
+      /\/youtubei\/v\d+\/(?:player(?!.*get_drm_license)|next|browse|search|get_watch|reel\/reel_watch|navigation\/resolve_url)|\/watch\?|\/playlist\?list=/;
+
+    function pruneFeedItemsArray(arr) {
+      if (!Array.isArray(arr)) return 0;
+      let count = 0;
+      for (let i = arr.length - 1; i >= 0; i--) {
+        const item = arr[i];
+        if (!item || typeof item !== 'object') continue;
+        let shouldDrop = false;
+        for (let k = 0; k < PRUNE_FEED_AD_KEYS.length; k++) {
+          const key = PRUNE_FEED_AD_KEYS[k];
+          if (item[key] || item.richItemRenderer?.content?.[key] || item.gridVideoRenderer?.[key]) {
+            shouldDrop = true;
+            break;
+          }
+        }
+        if (item.itemSectionRenderer?.contents && Array.isArray(item.itemSectionRenderer.contents)) {
+          count += pruneFeedItemsArray(item.itemSectionRenderer.contents);
+        }
+        if (shouldDrop) {
+          arr.splice(i, 1);
+          count++;
+        }
+      }
+      return count;
+    }
+
+    function prunePlayerPayload(target) {
+      if (!AD_ON || !target || typeof target !== 'object') return 0;
+      let hits = 0;
+      if ('adPlacements' in target) { delete target.adPlacements; hits++; }
+      if ('adSlots' in target) { delete target.adSlots; hits++; }
+      if ('playerAds' in target) { delete target.playerAds; hits++; }
+      if ('adBreakHeartbeatParams' in target) { delete target.adBreakHeartbeatParams; hits++; }
+
+      if (target.auxiliaryUi?.messageRenderers?.bkaEnforcementMessageViewModel) {
+        delete target.auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel;
+        hits++;
+      }
+
+      if (Array.isArray(target.messages)) {
+        for (let i = target.messages.length - 1; i >= 0; i--) {
+          if (target.messages[i]?.youThereRenderer) {
+            target.messages.splice(i, 1);
+            hits++;
+          }
+        }
+      }
+
+      if (
+        ((win.location?.pathname || '').startsWith('/watch') || (target.cards && !target.miniplayer)) &&
+        target.playerConfig?.audioConfig?.muteOnStart === true
+      ) {
+        delete target.playerConfig.audioConfig.muteOnStart;
+      }
+      return hits;
+    }
+
+    function pruneAdObject(root) {
+      if (!AD_ON || !root || typeof root !== 'object') return 0;
+      let hits = 0;
+      try {
+        if (Array.isArray(root)) {
+          for (let i = 0; i < root.length; i++) {
+            hits += pruneAdObject(root[i]);
+          }
+          if (hits > 0) { E_STAT.pruned += hits; syncEStat(false); }
+          return hits;
+        }
+
+        hits += prunePlayerPayload(root);
+        if (root.playerResponse && typeof root.playerResponse === 'object') {
+          hits += prunePlayerPayload(root.playerResponse);
+        }
+
+        // uBO Dec 2026: /youtubei/v1/navigation/resolve_url 预取广告裁剪
+        const prefetchPr = root.endpoint?.watchEndpoint?.unserializedPrefetchData?.playerResponse;
+        if (prefetchPr && typeof prefetchPr === 'object') {
+          hits += prunePlayerPayload(prefetchPr);
+        }
+
+        // Shorts 广告流裁剪
+        if (Array.isArray(root.entries)) {
+          for (let i = root.entries.length - 1; i >= 0; i--) {
+            const entry = root.entries[i];
+            if (
+              entry?.command?.reelWatchEndpoint?.adClientParams?.isAd ||
+              entry?.reelWatchEndpoint?.adClientParams?.isAd
+            ) {
+              root.entries.splice(i, 1);
+              hits++;
+            }
+          }
+        }
+
+        const browseRoot = root.response && typeof root.response === 'object' ? root.response : root;
+
+        const homeGrid = browseRoot.contents?.twoColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.richGridRenderer;
+        if (homeGrid) {
+          if (homeGrid.masthead) { delete homeGrid.masthead; hits++; }
+          if (Array.isArray(homeGrid.contents)) hits += pruneFeedItemsArray(homeGrid.contents);
+        }
+
+        const searchSections = browseRoot.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
+        if (Array.isArray(searchSections)) {
+          for (const sec of searchSections) {
+            if (sec?.itemSectionRenderer?.contents) {
+              hits += pruneFeedItemsArray(sec.itemSectionRenderer.contents);
+            }
+          }
+        }
+
+        const watchNextSecondary = browseRoot.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults?.results;
+        if (watchNextSecondary) hits += pruneFeedItemsArray(watchNextSecondary);
+
+        const mobileWatchNext = browseRoot.contents?.singleColumnWatchNextResults?.results?.results?.contents;
+        if (mobileWatchNext) hits += pruneFeedItemsArray(mobileWatchNext);
+
+        if (Array.isArray(browseRoot.onResponseReceivedActions)) {
+          for (const act of browseRoot.onResponseReceivedActions) {
+            const items = act?.appendContinuationItemsAction?.continuationItems ||
+                          act?.reloadContinuationItemsCommand?.continuationItems;
+            if (items) hits += pruneFeedItemsArray(items);
+          }
+        }
+        if (Array.isArray(browseRoot.onResponseReceivedEndpoints)) {
+          for (const ep of browseRoot.onResponseReceivedEndpoints) {
+            const items = ep?.appendContinuationItemsAction?.continuationItems ||
+                          ep?.reloadContinuationItemsCommand?.continuationItems;
+            if (items) hits += pruneFeedItemsArray(items);
+          }
+        }
+      } catch (_) {}
+
+      if (hits > 0) {
+        E_STAT.pruned += hits;
+        syncEStat(false);
+      }
+      return hits;
+    }
+
+    function runCombinedDataPipeline(obj) {
+      if (!obj || typeof obj !== 'object') return obj;
+      if (AD_ON) pruneAdObject(obj);
+      if (ORIG_ON) stripAutoDubbingDeep(obj);
+      return obj;
+    }
+
+    /* ── 模块E L1：2026-12 参数轮转（oaeb + eAFgAQ）与 SABR 0x0 假缓冲秒恢复引擎 ── */
+    const STAGES = [
+      'oaeb',          // 2026-11/12 uBO 首选参数: oAEBogYBLg（避免首帧 SABR 15 秒黑屏挂起）
+      'param_first',   // AdGuard 参数 1: eAFgAQ
+      'param_second',  // AdGuard 参数 2: 8AUB + CHANNEL
+      'client_screen', // clientScreen = CHANNEL
+      'pyv',           // adPlaybackContext.pyv = true
+      'ad_type',       // adPlaybackContext.adType = AD_TYPE_INSTREAM
+      'none'           // 兜底透传
+    ];
+
+    const TOKENS = {
+      OAEB: 'oAEBogYBLg',
+      FIRST: 'eAFgAQ',
+      SECOND: '8AUB',
+      YAHI_PREFIX: 'YAHI',
+      SCREEN_CHANNEL: 'CHANNEL'
+    };
+
+    const ROTATED_PARAM_SET = new Set([TOKENS.OAEB, TOKENS.FIRST, TOKENS.SECOND]);
+
+    let wallStage = STAGES[0];
+    let clientScreenForcedByUs = false;
+    let stageAttemptTracker = createAttemptTracker();
+    const exhaustedVideos = new Set();
+
+    function createAttemptTracker() {
+      let trackedVid = null;
+      let trackedStage = null;
+      let count = 0;
+      return (nextStage, vid) => {
+        if (!nextStage || !vid) return false;
+        if (trackedVid === vid && trackedStage === nextStage) count++;
+        else { trackedVid = vid; trackedStage = nextStage; count = 1; }
+        if (count >= 2) { count = 0; return true; }
+        return false;
+      };
+    }
+
+    function setWallStage(next) {
+      if (wallStage !== next) {
+        ytLog(`参数阶段切换: ${wallStage} -> ${next}`);
+        wallStage = next;
+        E_STAT.stage = next;
+        syncEStat(true);
+      }
+    }
+
+    function advanceWallStage() {
+      const idx = STAGES.indexOf(wallStage);
+      const next = idx < 0 ? 'none' : (STAGES[idx + 1] ?? 'none');
+      setWallStage(next);
+      return next;
+    }
+
+    function syncVideoIdReset(vid) {
+      if (!vid) return;
+      if (YT_STATE.currentVideoId && YT_STATE.currentVideoId !== vid) {
+        setWallStage(STAGES[0]);
+        clientScreenForcedByUs = false;
+        stageAttemptTracker = createAttemptTracker();
+        exhaustedVideos.clear();
+        if (YT_STATE.sabrHoldTimer) {
+          NATIVE.clearTimeout(YT_STATE.sabrHoldTimer);
+          YT_STATE.sabrHoldTimer = null;
+        }
+        YT_STATE.sabrHoldCandidateAt = 0;
+        YT_STATE.sabrLastRecoveryAt = 0;
+        YT_STATE.sabrHoldTriggeredForVid = null;
+        YT_STATE.sabrHoldCount = 0;
+      }
+      YT_STATE.currentVideoId = vid;
+    }
+
+    function spoofVisibilityVisible() {
+      try {
+        NATIVE.defineProperty(win.document, 'visibilityState', {
+          get: () => 'visible',
+          configurable: true
+        });
+      } catch (_) {}
+    }
+
+    function restoreVisibilityState() {
+      try {
+        if (NATIVE.visibilityDesc) {
+          NATIVE.defineProperty(win.document, 'visibilityState', NATIVE.visibilityDesc);
+        }
+      } catch (_) {}
+    }
+
+    function tagRefererReloadXhr(pbCtx) {
+      try {
+        const cpc = pbCtx?.contentPlaybackContext;
+        if (cpc && typeof cpc === 'object' && typeof cpc.referer === 'string') {
+          if (!cpc.referer.endsWith('#reloadxhr')) {
+            cpc.referer += '#reloadxhr';
+          }
+        }
+      } catch (_) {}
+    }
+
+    function cleanPreviousRotationArtifacts(payload, pbCtx) {
+      const targets = [payload, payload.playerRequest, pbCtx];
+      if (
+        payload.context?.client?.clientScreen === TOKENS.SCREEN_CHANNEL &&
+        targets.some((t) => t && ROTATED_PARAM_SET.has(t.params))
+      ) {
+        clientScreenForcedByUs = true;
+      }
+      for (const t of targets) {
+        if (t && ROTATED_PARAM_SET.has(t.params)) {
+          delete t.params;
+        }
+      }
+      const adPb = pbCtx?.adPlaybackContext;
+      if (adPb && typeof adPb === 'object') {
+        if (adPb.pyv === true) delete adPb.pyv;
+        if (adPb.adType === 'AD_TYPE_INSTREAM') delete adPb.adType;
+        if (Object.keys(adPb).length === 0) {
+          delete pbCtx.adPlaybackContext;
+        }
+      }
+    }
+
+    function forceClientScreenChannel(payload) {
+      if (payload.context?.client && payload.context.client.clientScreen !== TOKENS.SCREEN_CHANNEL) {
+        clientScreenForcedByUs = true;
+        payload.context.client.clientScreen = TOKENS.SCREEN_CHANNEL;
+      }
+    }
+
+    function stripAppInstallData(payload) {
+      if (payload.playbackContext || payload.playerRequest) {
+        delete payload.context?.client?.configInfo?.appInstallData;
+      }
+    }
+
+    function applyTokenParams(payload, pbCtx, token) {
+      payload.params = token;
+      pbCtx.params = token;
+      if (payload.playerRequest && payload.playerRequest.params !== token) {
+        payload.playerRequest.params = token;
+      }
+      if (payload.playbackContext && payload.playbackContext.params !== token) {
+        payload.playbackContext.params = token;
+      }
+    }
+
+    function mutatePlayerPayload(payload, pbCtx) {
+      if (!AD_ON || checkPremiumStatus()) return;
+      try {
+        if (!payload?.context?.client || !pbCtx || typeof pbCtx !== 'object') return;
+        if (isShortsPath() || isTvPath()) return;
+
+        if (payload.createCommentParams) {
+          if (typeof payload.context.client.userAgent === 'string') {
+            payload.context.client.userAgent = payload.context.client.userAgent.replace(
+              /; (?:channel|oaeb|eafg|yaf4)\b/g,
+              ''
+            );
+          }
+          return;
+        }
+
+        // AdGuard 2026-12: 跳过可见性与心跳统计请求，保持观看历史与续播正常
+        if ('vis' in pbCtx || 'lactMilliseconds' in pbCtx) return;
+
+        const clientName = payload.context.client.clientName;
+        // YouTube Music (WEB_REMIX) 仅用响应裁剪，不改写桌面端参数
+        if (clientName === 'WEB_REMIX') return;
+        // 移动端 MWEB 仅注入 lactMilliseconds（对齐 AdGuard m.youtube.com 规则）
+        if (clientName === 'MWEB' || host === 'm.youtube.com') {
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          stripAppInstallData(payload);
+          return;
+        }
+
+        const player = win.document?.getElementById('movie_player');
+        const status = player?.getPlayerResponse?.()?.playabilityStatus?.status;
+
+        const rco = new URLSearchParams(win.location?.search || '').get('rco');
+        if (status === 'CONTENT_CHECK_REQUIRED' || rco === '1') {
+          payload.racyCheckOk = true;
+          if (payload.playerRequest) payload.playerRequest.racyCheckOk = true;
+        }
+
+        const vid = payload.videoId || payload.playerRequest?.videoId;
+        if (vid) syncVideoIdReset(vid);
+
+        cleanPreviousRotationArtifacts(payload, pbCtx);
+
+        let activeStage = wallStage;
+        if (status === 'LOGIN_REQUIRED' || (status === 'CONTENT_CHECK_REQUIRED' && !payload.racyCheckOk)) {
+          activeStage = 'none';
+        }
+
+        if (isEmbedPath() || clientName === 'WEB_EMBEDDED_PLAYER') {
+          if (activeStage === 'oaeb' || activeStage === 'param_first') {
+            applyTokenParams(payload, pbCtx, TOKENS.FIRST);
+            tagRefererReloadXhr(pbCtx);
+            stripAppInstallData(payload);
+            return;
+          }
+          if (activeStage === 'param_second' || activeStage === 'client_screen') {
+            forceClientScreenChannel(payload);
+            tagRefererReloadXhr(pbCtx);
+            stripAppInstallData(payload);
+            return;
+          }
+        }
+
+        const allowParamStage =
+          payload.context.client.clientScreen !== TOKENS.SCREEN_CHANNEL || clientScreenForcedByUs;
+        const hasYahi = typeof payload.params === 'string' && payload.params.startsWith(TOKENS.YAHI_PREFIX);
+
+        if (activeStage === 'oaeb' && allowParamStage && !hasYahi) {
+          applyTokenParams(payload, pbCtx, TOKENS.OAEB);
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          tagRefererReloadXhr(pbCtx);
+          spoofVisibilityVisible();
+          stripAppInstallData(payload);
+          return;
+        }
+
+        if (activeStage === 'param_first' && allowParamStage && !hasYahi) {
+          applyTokenParams(payload, pbCtx, TOKENS.FIRST);
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          tagRefererReloadXhr(pbCtx);
+          spoofVisibilityVisible();
+          stripAppInstallData(payload);
+          return;
+        }
+
+        if (activeStage === 'param_second' && allowParamStage && !hasYahi) {
+          applyTokenParams(payload, pbCtx, TOKENS.SECOND);
+          if (!payload.playlistId) forceClientScreenChannel(payload);
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          tagRefererReloadXhr(pbCtx);
+          spoofVisibilityVisible();
+          stripAppInstallData(payload);
+          return;
+        }
+
+        if (activeStage === 'client_screen' && clientName === 'WEB') {
+          forceClientScreenChannel(payload);
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          tagRefererReloadXhr(pbCtx);
+          spoofVisibilityVisible();
+          stripAppInstallData(payload);
+          return;
+        }
+
+        if (
+          activeStage === 'pyv' &&
+          allowParamStage &&
+          !pbCtx.params?.startsWith(TOKENS.FIRST) &&
+          !pbCtx.params?.startsWith(TOKENS.SECOND) &&
+          !pbCtx.params?.startsWith(TOKENS.OAEB)
+        ) {
+          pbCtx.adPlaybackContext = { ...pbCtx.adPlaybackContext, pyv: true };
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          tagRefererReloadXhr(pbCtx);
+          spoofVisibilityVisible();
+          stripAppInstallData(payload);
+          return;
+        }
+
+        if (activeStage === 'ad_type') {
+          pbCtx.adPlaybackContext = { ...pbCtx.adPlaybackContext, adType: 'AD_TYPE_INSTREAM' };
+          if (pbCtx.contentPlaybackContext && typeof pbCtx.contentPlaybackContext === 'object') {
+            pbCtx.contentPlaybackContext.lactMilliseconds = String(Date.now());
+          }
+          tagRefererReloadXhr(pbCtx);
+          spoofVisibilityVisible();
+          stripAppInstallData(payload);
+          return;
+        }
+
+        if (activeStage === 'none') {
+          restoreVisibilityState();
+        }
+      } catch (_) {}
+    }
+
+    function processOutboundJsonObject(obj) {
+      if (!AD_ON || !obj || typeof obj !== 'object') return false;
+      let touched = false;
+
+      if (obj.adSignalsInfo?.params) {
+        obj.adSignalsInfo.params.length = 0;
+        touched = true;
+      }
+
+      const pbCtx = obj.playbackContext || obj.playerRequest?.playbackContext;
+      if (pbCtx && typeof pbCtx === 'object') {
+        const adPb = pbCtx.adPlaybackContext;
+        if (!adPb || adPb.pyv === true || adPb.adType === 'AD_TYPE_INSTREAM') {
+          mutatePlayerPayload(obj, pbCtx);
+          touched = true;
+        }
+      } else if (obj.serializedThirdPartyEmbedConfig && (wallStage === 'oaeb' || wallStage === 'param_first')) {
+        if (typeof obj.params !== 'string' || !obj.params.startsWith(TOKENS.YAHI_PREFIX)) {
+          obj.params = TOKENS.FIRST;
+        }
+        touched = true;
+      }
+      return touched;
+    }
+
+    function rewriteOutboundBodyString(bodyStr) {
+      if (
+        !AD_ON ||
+        typeof bodyStr !== 'string' ||
+        (!bodyStr.includes('"contentPlaybackContext"') &&
+          !bodyStr.includes('"adSignalsInfo"') &&
+          !bodyStr.includes('"serializedThirdPartyEmbedConfig"') &&
+          !bodyStr.includes('"createCommentParams"'))
+      ) {
+        return bodyStr;
+      }
+      try {
+        const parsed = NATIVE.jsonParse(bodyStr);
+        if (processOutboundJsonObject(parsed)) {
+          return NATIVE.jsonStringify(parsed);
+        }
+      } catch (_) {}
+      return bodyStr;
+    }
+
+    function isAntiAdblockUnplayableResponse(obj) {
+      if (!obj || typeof obj !== 'object') return false;
+      const ps = obj.playabilityStatus || obj.playerResponse?.playabilityStatus;
+      if (!ps || ps.status !== 'UNPLAYABLE') return false;
+      const errScreen = ps.errorScreen;
+      if (errScreen?.playerErrorMessageRenderer?.playerCaptchaViewModel) {
+        return false;
+      }
+      if (errScreen?.playerErrorMessageRenderer) return true;
+      try {
+        const interstitialRuns =
+          errScreen?.playerInterstitialRenderer?.content?.interstitialViewModel?.description?.commandRuns;
+        if (interstitialRuns) {
+          const s = NATIVE.jsonStringify(interstitialRuns);
+          if (s.includes('WEB_PAGE_TYPE_UNKNOWN') || s.includes('youtube/answer/3037019')) {
+            return true;
+          }
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    /* ── JSON.parse / JSON.stringify / TextEncoder / Request 共享钩子 ── */
+    function installJsonAndOutboundHooks() {
+      let jsonParseWritable = false;
+      try {
+        const desc = NATIVE.getOwnPropDesc(win.JSON, 'parse');
+        jsonParseWritable = !!(desc && (desc.writable || desc.set));
+      } catch (_) {}
+
+      if (!jsonParseWritable && AD_ON) {
+        win.String.prototype.replace = makeProxy(
+          win.String.prototype.replace,
+          {
+            apply(target, thisArg, args) {
+              try {
+                if (
+                  typeof thisArg === 'string' &&
+                  thisArg.includes('"minimumPlaybackRate":100,"maximumPlaybackRate":100')
+                ) {
+                  thisArg = thisArg.replace(
+                    '"minimumPlaybackRate":100,"maximumPlaybackRate":100',
+                    '"minimumPlaybackRate":25,"maximumPlaybackRate":200'
+                  );
+                }
+              } catch (_) {}
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'replace'
+        );
+        setWallStage('client_screen');
+      }
+
+      if (jsonParseWritable) {
+        win.JSON.parse = makeProxy(
+          NATIVE.jsonParse,
+          {
+            apply(target, thisArg, args) {
+              const parsed = Reflect.apply(target, thisArg, args);
+              if (!parsed || typeof parsed !== 'object') return parsed;
+              try {
+                if (AD_ON && !isShortsPath() && !isTvPath() && wallStage !== 'none') {
+                  if (parsed.responseContext || parsed.playabilityStatus) {
+                    if (isAntiAdblockUnplayableResponse(parsed)) {
+                      advanceWallStage();
+                      return parsed;
+                    }
+                    if (wallStage === 'ad_type' && parsed.playerConfig?.granularVariableSpeedConfig) {
+                      parsed.playerConfig.granularVariableSpeedConfig.maximumPlaybackRate = 200;
+                      parsed.playerConfig.granularVariableSpeedConfig.minimumPlaybackRate = 25;
+                    }
+                  }
+                }
+                runCombinedDataPipeline(parsed);
+              } catch (_) {}
+              return parsed;
+            }
+          },
+          'parse'
+        );
+      }
+
+      if (!AD_ON) return;
+
+      let jsonStringifyWritable = false;
+      try {
+        const sDesc = NATIVE.getOwnPropDesc(win.JSON, 'stringify');
+        jsonStringifyWritable = !!(sDesc && (sDesc.writable || sDesc.set));
+      } catch (_) {}
+
+      if (jsonStringifyWritable) {
+        win.JSON.stringify = makeProxy(
+          NATIVE.jsonStringify,
+          {
+            apply(target, thisArg, args) {
+              try {
+                const first = args[0];
+                if (first && typeof first === 'object' && !isShortsPath() && !isTvPath()) {
+                  processOutboundJsonObject(first);
+                }
+              } catch (_) {}
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'stringify'
+        );
+      } else if (NATIVE.objAssign) {
+        win.Object.assign = makeProxy(
+          NATIVE.objAssign,
+          {
+            apply(target, thisArg, args) {
+              const res = Reflect.apply(target, thisArg, args);
+              try {
+                if (args.length === 3 && res && typeof res.body === 'string') {
+                  res.body = rewriteOutboundBodyString(res.body);
+                }
+              } catch (_) {}
+              return res;
+            }
+          },
+          'assign'
+        );
+      }
+
+      if (NATIVE.textEncode) {
+        win.TextEncoder.prototype.encode = makeProxy(
+          NATIVE.textEncode,
+          {
+            apply(target, thisArg, args) {
+              try {
+                if (!isShortsPath() && !isTvPath() && typeof args[0] === 'string') {
+                  args[0] = rewriteOutboundBodyString(args[0]);
+                }
+              } catch (_) {}
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'encode'
+        );
+      }
+
+      if (NATIVE.Request) {
+        win.Request = makeProxy(
+          NATIVE.Request,
+          {
+            construct(target, args, newTarget) {
+              try {
+                const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+                const body = args[1]?.body;
+                if (url.includes('youtubei') && !isShortsPath() && !isTvPath() && typeof body === 'string') {
+                  args[1] = { ...args[1], body: rewriteOutboundBodyString(body) };
+                }
+              } catch (_) {}
+              return Reflect.construct(target, args, newTarget);
+            }
+          },
+          'Request'
+        );
+      }
+    }
+
+    /* ── SABR 0x0 假缓冲秒恢复 + 错误屏安全恢复 ── */
+    function getPlayerSnapshot() {
+      const player = win.document?.getElementById('movie_player');
+      if (!player) return { player: null };
+      return {
+        player,
+        response: player.getPlayerResponse?.(),
+        stats: player.getStatsForNerds?.(),
+        progress: player.getProgressState?.(),
+        isBuffering: !!player.getPlayerStateObject?.()?.isBuffering
+      };
+    }
+
+    function isSabrZeroHoldState(isBuffering, stats) {
+      return (
+        isBuffering &&
+        stats?.buffer_health_seconds === '0.00 s' &&
+        stats?.resolution === '0x0' &&
+        !stats?.debug_info?.startsWith?.('SSAP, AD') &&
+        wallStage !== 'none'
+      );
+    }
+
+    function onSabrSignalDetected() {
+      if (!AD_ON || YT_STATE.navigating || checkPremiumStatus()) return;
+      const { player, response, stats, isBuffering } = getPlayerSnapshot();
+      if (!player || !isWatchOrEmbed()) return;
+      if (!isSabrZeroHoldState(isBuffering, stats)) return;
+
+      const vid = extractCurrentVideoId(player);
+      if (!vid) return;
+      syncVideoIdReset(vid);
+
+      const now = Date.now();
+      if (YT_STATE.sabrLastRecoveryAt && now - YT_STATE.sabrLastRecoveryAt < 1500) return;
+
+      if (!YT_STATE.sabrHoldCandidateAt) {
+        YT_STATE.sabrHoldCandidateAt = now;
+      }
+      if (now - YT_STATE.sabrHoldCandidateAt < 750) {
+        if (!YT_STATE.sabrHoldTimer) {
+          YT_STATE.sabrHoldTimer = NATIVE.setTimeout(() => {
+            YT_STATE.sabrHoldTimer = null;
+            tryExecuteSabrHoldRecovery(response);
+          }, 800);
+        }
+        return;
+      }
+      tryExecuteSabrHoldRecovery(response);
+    }
+
+    function tryExecuteSabrHoldRecovery(cachedResp) {
+      if (YT_STATE.sabrHoldTimer) {
+        NATIVE.clearTimeout(YT_STATE.sabrHoldTimer);
+        YT_STATE.sabrHoldTimer = null;
+      }
+      if (!AD_ON || YT_STATE.navigating || checkPremiumStatus()) return;
+      const { player, response: liveResp, stats, isBuffering } = getPlayerSnapshot();
+      const response = liveResp || cachedResp;
+      if (!player || !isWatchOrEmbed()) return;
+      if (!isSabrZeroHoldState(isBuffering, stats)) {
+        YT_STATE.sabrHoldCandidateAt = 0;
+        return;
+      }
+
+      const vid = extractCurrentVideoId(player);
+      if (!vid || YT_STATE.sabrHoldCount >= 4) return;
+      const now = Date.now();
+      if (YT_STATE.sabrLastRecoveryAt && now - YT_STATE.sabrLastRecoveryAt < 1500) return;
+
+      const baseUrl = response?.playbackTracking?.videostatsPlaybackUrl?.baseUrl || '';
+      if (baseUrl.includes('reloadxhr')) {
+        advanceWallStage();
+      }
+
+      YT_STATE.sabrHoldCandidateAt = 0;
+      YT_STATE.sabrLastRecoveryAt = now;
+      YT_STATE.sabrHoldCount++;
+      YT_STATE.sabrHoldTriggeredForVid = vid;
+      E_STAT.sabrRecovered++;
+      syncEStat(true);
+
+      const startSec = extractStartSeconds(player, response, vid);
+      ytLog(`检测到 SABR 0x0 假缓冲，秒级恢复 ${vid} @ ${startSec}s [stage=${wallStage}]`);
+      try {
+        player.loadVideoById?.(vid, startSec);
+        NATIVE.setTimeout(() => restorePlaylistPanelIfNeeded(player), 600);
+      } catch (_) {}
+    }
+
+    function installWallDomRecoveryObserver() {
+      if (!AD_ON) return;
+
+      const ERROR_SCREEN_SEL = 'yt-playability-error-supported-renderers#error-screen:has(>*)';
+      const MINI_ERROR_SEL = 'yt-playability-error-supported-renderers.ytdMiniplayerPlayerContainerPlayabilityError:has(>*)';
+      const UNAVAIL_FLEXY_SEL = 'ytd-watch-flexy[player-unavailable]';
+      const YTP_ERROR_SEL = '#movie_player > .ytp-error';
+      const AGE_HELP_LINK_SEL = 'yt-playability-error-supported-renderers#error-screen a[href*="//support.google.com/youtube/answer/2802245"]';
+
+      const clearForcedDisplayNone = (el) => {
+        if (
+          el &&
+          el.style?.getPropertyValue('display') === 'none' &&
+          el.style?.getPropertyPriority('display') === 'important'
+        ) {
+          el.style.removeProperty('display');
+          if (!el.style.length) el.removeAttribute('style');
+        }
+      };
+
+      let lastRecoveryAt = 0;
+
+      const inspectErrorState = () => {
+        if (YT_STATE.navigating || checkPremiumStatus()) return;
+        if (YT_STATE.navFinishedAt && Date.now() - YT_STATE.navFinishedAt < 1200) return;
+
+        const player = win.document?.getElementById('movie_player');
+        if (!player) return;
+        const vid = extractCurrentVideoId(player);
+        if (!vid) return;
+        syncVideoIdReset(vid);
+
+        const mainVideo = player.querySelector?.('video.html5-main-video');
+        const mediaAlreadyActive =
+          mainVideo && !mainVideo.paused && mainVideo.readyState >= 3 && mainVideo.currentTime > 0.5;
+
+        const resp = player.getPlayerResponse?.();
+        const status = resp?.playabilityStatus?.status;
+        const hasCaptcha = !!resp?.playabilityStatus?.errorScreen?.playerErrorMessageRenderer?.playerCaptchaViewModel;
+        const ageLink = win.document.querySelector(AGE_HELP_LINK_SEL);
+
+        const errEl = win.document.querySelector(ERROR_SCREEN_SEL);
+        const miniErrEl = win.document.querySelector(MINI_ERROR_SEL);
+        const flexyUnavail = win.document.querySelector(UNAVAIL_FLEXY_SEL);
+
+        if (!ageLink && !hasCaptcha) {
+          if (status === 'LOGIN_REQUIRED' || status === 'CONTENT_CHECK_REQUIRED') {
+            clearForcedDisplayNone(errEl);
+            clearForcedDisplayNone(miniErrEl);
+            return;
+          }
+          if (flexyUnavail || miniErrEl) {
+            errEl?.style.setProperty('display', 'none', 'important');
+            miniErrEl?.style.setProperty('display', 'none', 'important');
+            flexyUnavail?.removeAttribute('player-unavailable');
+          }
+        }
+
+        if (mediaAlreadyActive || ageLink || hasCaptcha) return;
+        if (status === 'LOGIN_REQUIRED' || status === 'CONTENT_CHECK_REQUIRED') return;
+
+        const ytpErr = win.document.querySelector(YTP_ERROR_SEL);
+        const visibleFailure =
+          isElementActuallyVisible(ytpErr) ||
+          isElementActuallyVisible(errEl) ||
+          !!flexyUnavail ||
+          isAntiAdblockUnplayableResponse(resp);
+
+        const errCode = player.getVideoData?.()?.errorCode;
+        if (!visibleFailure || (errCode == null && !isAntiAdblockUnplayableResponse(resp))) return;
+        if (isEmbedPath() && !resp) return;
+        if (Date.now() - lastRecoveryAt < 1500) return;
+
+        lastRecoveryAt = Date.now();
+        const startSec = extractStartSeconds(player, resp, vid);
+
+        if (wallStage === 'none') {
+          if (exhaustedVideos.has(vid)) return;
+          exhaustedVideos.add(vid);
+          player.loadVideoById?.(vid, startSec);
+          NATIVE.setTimeout(() => restorePlaylistPanelIfNeeded(player), 600);
+          return;
+        }
+
+        const nextStage = STAGES[STAGES.indexOf(wallStage) + 1] ?? 'none';
+        if (stageAttemptTracker(nextStage, vid)) {
+          setWallStage(nextStage);
+        }
+        ytLog(`拦截屏恢复 -> loadVideoById(${vid}, ${startSec}) [stage=${wallStage}]`);
+        try {
+          player.loadVideoById?.(vid, startSec);
+          NATIVE.setTimeout(() => restorePlaylistPanelIfNeeded(player), 600);
+        } catch (_) {}
+      };
+
+      const startObserver = () => {
+        const root = win.document?.documentElement;
+        if (!root) {
+          NATIVE.setTimeout(startObserver, 25);
+          return;
+        }
+        let scheduled = false;
+        new MutationObserver(() => {
+          if (scheduled) return;
+          scheduled = true;
+          NATIVE.setTimeout(() => {
+            scheduled = false;
+            inspectErrorState();
+          }, 120);
+        }).observe(root, { attributes: true, childList: true, subtree: true });
+      };
+      startObserver();
+    }
+
+    /* ── 模块E L3 + 模块C 共享初始数据陷阱（ytInitialPlayerResponse / ytInitialData / ytcfg）── */
+    function sanitizeExperimentFlags(flags) {
+      if (!flags || typeof flags !== 'object') return;
+      flags.web_streaming_watch = false;
+      flags.all_web_enable_network_machine = false;
+      flags.all_web_network_machine_raw_request = false;
+      flags.web_enable_network_machine = false;
+    }
+
+    function sanitizeYtcfgObject(cfgObj) {
+      if (!cfgObj || typeof cfgObj !== 'object') return;
+      try {
+        if (cfgObj.EXPERIMENT_FLAGS) sanitizeExperimentFlags(cfgObj.EXPERIMENT_FLAGS);
+        if (cfgObj.data_?.EXPERIMENT_FLAGS) sanitizeExperimentFlags(cfgObj.data_.EXPERIMENT_FLAGS);
+        if (cfgObj.openPopupConfig?.supportedPopups?.adBlockMessageViewModel) {
+          delete cfgObj.openPopupConfig.supportedPopups.adBlockMessageViewModel;
+        }
+      } catch (_) {}
+    }
+
+    function hookYtcfgSet(ytcfgInstance) {
+      if (!AD_ON || !ytcfgInstance || typeof ytcfgInstance !== 'object') return;
+      sanitizeYtcfgObject(ytcfgInstance);
+      if (typeof ytcfgInstance.set === 'function' && !ytcfgInstance.set.__vtbHooked) {
+        const origSet = ytcfgInstance.set;
+        const wrappedSet = makeProxy(
+          origSet,
+          {
+            apply(target, thisArg, args) {
+              try {
+                if (args[0] && typeof args[0] === 'object') sanitizeYtcfgObject(args[0]);
+                if (args[0] === 'EXPERIMENT_FLAGS' && args[1] && typeof args[1] === 'object') {
+                  sanitizeExperimentFlags(args[1]);
+                }
+              } catch (_) {}
+              const res = Reflect.apply(target, thisArg, args);
+              sanitizeYtcfgObject(thisArg);
+              return res;
+            }
+          },
+          'set'
+        );
+        try {
+          NATIVE.defineProperty(wrappedSet, '__vtbHooked', { value: true, enumerable: false });
+        } catch (_) {}
+        ytcfgInstance.set = wrappedSet;
+      }
+    }
+
+    function installInitialTraps() {
+      const trapGlobalJsonProp = (propName) => {
+        try {
+          const existing = NATIVE.getOwnPropDesc(win, propName);
+          if (existing && !existing.configurable) {
+            if (win[propName] && typeof win[propName] === 'object') runCombinedDataPipeline(win[propName]);
+            return;
+          }
+          let internalVal =
+            win[propName] && typeof win[propName] === 'object'
+              ? runCombinedDataPipeline(win[propName])
+              : win[propName];
+          let assigned = internalVal !== undefined;
+
+          const getter = registerCloak(() => internalVal, null, `get ${propName}`);
+          const setter = registerCloak((val) => {
+            assigned = true;
+            internalVal = val && typeof val === 'object' ? runCombinedDataPipeline(val) : val;
+            if (propName === 'ytInitialData') checkPremiumStatus();
+          }, null, `set ${propName}`);
+
+          NATIVE.defineProperty(win, propName, {
+            configurable: true,
+            enumerable: true,
+            get: getter,
+            set: setter
+          });
+
+          win.addEventListener('DOMContentLoaded', () => {
+            if (!assigned) {
+              try { delete win[propName]; } catch (_) {}
+            }
+          }, { once: true });
+        } catch (_) {}
+      };
+
+      trapGlobalJsonProp('ytInitialPlayerResponse');
+      if (AD_ON) {
+        trapGlobalJsonProp('ytInitialData');
+
+        try {
+          const desc = NATIVE.getOwnPropDesc(win, 'google_ad_status');
+          if (!desc || desc.configurable) {
+            NATIVE.defineProperty(win, 'google_ad_status', {
+              configurable: true,
+              enumerable: true,
+              get: registerCloak(() => 1, null, 'get google_ad_status'),
+              set: registerCloak(() => {}, null, 'set google_ad_status')
+            });
+          }
+        } catch (_) {}
+
+        try {
+          if (win.ytcfg) {
+            hookYtcfgSet(win.ytcfg);
+          } else {
+            let ytcfgVal = win.ytcfg;
+            NATIVE.defineProperty(win, 'ytcfg', {
+              configurable: true,
+              enumerable: true,
+              get: registerCloak(() => ytcfgVal, null, 'get ytcfg'),
+              set: registerCloak((v) => {
+                ytcfgVal = v;
+                hookYtcfgSet(v);
+              }, null, 'set ytcfg')
+            });
+          }
+        } catch (_) {}
+
+        win.addEventListener('DOMContentLoaded', () => {
+          if (win.ytcfg) hookYtcfgSet(win.ytcfg);
+          checkPremiumStatus();
+        }, { once: true });
+      }
+    }
+
+    /* ── 模块E L4 + L2 + 模块C 共享网络代理（Fetch & XHR 广告拦截 + 单次响应净化）── */
+    const BLOCK_URL_RE = new RegExp(
+      [
+        'doubleclick\\.net',
+        'googlesyndication\\.com',
+        'googleadservices\\.com',
+        'adservice\\.google\\.',
+        '2mdn\\.net',
+        '\\/youtubei\\/v\\d+\\/player\\/ad_break',
+        '\\/pagead\\/(?!lvz)',
+        '\\/ptracking',
+        '\\/api\\/stats\\/ads',
+        '[?&]ad_type=',
+        '\\/get_midroll_info',
+        '\\/get_video_info\\?[^#]*=adunit&',
+        'googlevideo\\.com\\/videoplayback[^#]*(?:[?&]oad=|ctier=L&[^#]*%2Cxpc%2Cctier%2C)',
+        'googlevideo\\.com\\/initplayback\\?[^#]*[?&]oad='
+      ].join('|'),
+      'i'
+    );
+
+    const ALLOW_URL_RE = /\/pagead\/lvz|\/api\/stats\/(?:playback|watchtime|atr)/i;
+
+    function shouldBlockRequestUrl(url) {
+      if (!AD_ON || !url || typeof url !== 'string') return false;
+      if (ALLOW_URL_RE.test(url)) return false;
+      return BLOCK_URL_RE.test(url);
+    }
+
+    function needsRawSanitize(rawText) {
+      if (!rawText || typeof rawText !== 'string') return false;
+      if (ORIG_ON && rawText.includes('isAutoDubbed')) return true;
+      if (!AD_ON) return false;
+      return (
+        rawText.includes('adPlacements') ||
+        rawText.includes('adSlots') ||
+        rawText.includes('playerAds') ||
+        rawText.includes('adSlotRenderer') ||
+        rawText.includes('bkaEnforcementMessageViewModel') ||
+        rawText.includes('unserializedPrefetchData') ||
+        rawText.includes('youThereRenderer') ||
+        rawText.includes('muteOnStart') ||
+        rawText.includes('"isAd"')
+      );
+    }
+
+    function sanitizeRawJsonText(rawText, url) {
+      if (!needsRawSanitize(rawText)) return rawText;
+
+      let prefix = '';
+      let jsonBody = rawText;
+      if (rawText.startsWith(")]}'")) {
+        const nl = rawText.indexOf('\n');
+        if (nl !== -1) {
+          prefix = rawText.slice(0, nl + 1);
+          jsonBody = rawText.slice(nl + 1);
+        }
+      }
+
+      try {
+        const data = NATIVE.jsonParse(jsonBody);
+        runCombinedDataPipeline(data);
+        return prefix + NATIVE.jsonStringify(data);
+      } catch (_) {
+        if (AD_ON && !isTvPath() && /\/player|\/get_watch|\/playlist\?list=|\/watch\?/.test(url)) {
+          return rawText.replace(/"(adPlacements|adSlots|playerAds)":/g, '"no_ads":');
+        }
+        return rawText;
+      }
+    }
+
+    function installUnifiedNetworkHooks() {
+      if (NATIVE.fetch) {
+        win.fetch = makeProxy(
+          NATIVE.fetch,
+          {
+            async apply(target, thisArg, args) {
+              let url = '';
+              try {
+                const input = args[0];
+                url = typeof input === 'string' ? input : (input?.url || String(input || ''));
+
+                if (shouldBlockRequestUrl(url)) {
+                  E_STAT.blocked++;
+                  syncEStat(false);
+                  ytLog('Fetch 已拦截广告请求:', url.slice(0, 100));
+                  return new NATIVE.Response('', { status: 204, statusText: 'No Content' });
+                }
+
+                if (
+                  AD_ON &&
+                  url.includes('youtubei') &&
+                  !isShortsPath() &&
+                  !isTvPath() &&
+                  typeof args[1]?.body === 'string'
+                ) {
+                  args[1] = { ...args[1], body: rewriteOutboundBodyString(args[1].body) };
+                }
+              } catch (_) {}
+
+              const resp = await Reflect.apply(target, thisArg, args);
+              if (!url || !PRUNE_TARGET_URL_RE.test(url)) return resp;
+
+              try {
+                const cloned = resp.clone();
+                const text = await cloned.text();
+                const sanitized = sanitizeRawJsonText(text, url);
+                if (sanitized === text) return resp;
+                return new NATIVE.Response(sanitized, {
+                  status: resp.status,
+                  statusText: resp.statusText,
+                  headers: resp.headers
+                });
+              } catch (_) {
+                return resp;
+              }
+            }
+          },
+          'fetch'
+        );
+      }
+
+      if (NATIVE.XMLHttpRequest && NATIVE.xhrOpen && NATIVE.xhrSend) {
+        const XHR_META = new WeakMap();
+
+        win.XMLHttpRequest.prototype.open = makeProxy(
+          NATIVE.xhrOpen,
+          {
+            apply(target, thisArg, args) {
+              const url = typeof args[1] === 'string' ? args[1] : String(args[1] || '');
+              const blocked = shouldBlockRequestUrl(url);
+              XHR_META.set(thisArg, { url, blocked, prunedText: null, rawCache: null });
+              if (blocked) {
+                E_STAT.blocked++;
+                syncEStat(false);
+                ytLog('XHR 已拦截广告请求:', url.slice(0, 100));
+                return Reflect.apply(target, thisArg, [args[0] || 'GET', 'data:text/plain,', true]);
+              }
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'open'
+        );
+
+        win.XMLHttpRequest.prototype.send = makeProxy(
+          NATIVE.xhrSend,
+          {
+            apply(target, thisArg, args) {
+              const meta = XHR_META.get(thisArg);
+              if (meta?.blocked) {
+                return Reflect.apply(target, thisArg, []);
+              }
+              if (AD_ON && !isShortsPath() && !isTvPath() && args[0]) {
+                try {
+                  const isArr = Array.isArray(args[0]);
+                  const raw = isArr ? args[0][0] : args[0];
+                  if (typeof raw === 'string') {
+                    const rewritten = rewriteOutboundBodyString(raw);
+                    if (rewritten !== raw) {
+                      if (isArr) args[0][0] = rewritten;
+                      else args[0] = rewritten;
+                    }
+                  }
+                } catch (_) {}
+              }
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'send'
+        );
+
+        if (NATIVE.xhrResponseTextDesc?.get) {
+          const origGetText = NATIVE.xhrResponseTextDesc.get;
+          const wrappedGetText = makeProxy(
+            origGetText,
+            {
+              apply(target, thisArg, args) {
+                const raw = Reflect.apply(target, thisArg, args);
+                const meta = XHR_META.get(thisArg);
+                if (!meta || meta.blocked || !raw || !PRUNE_TARGET_URL_RE.test(meta.url)) {
+                  return raw;
+                }
+                if (thisArg.readyState !== 4) return raw;
+                if (meta.rawCache === raw && meta.prunedText !== null) return meta.prunedText;
+                meta.rawCache = raw;
+                meta.prunedText = sanitizeRawJsonText(raw, meta.url);
+                return meta.prunedText;
+              }
+            },
+            'get responseText'
+          );
+          try {
+            NATIVE.defineProperty(win.XMLHttpRequest.prototype, 'responseText', {
+              ...NATIVE.xhrResponseTextDesc,
+              get: wrappedGetText
+            });
+          } catch (_) {}
+        }
+
+        if (NATIVE.xhrResponseDesc?.get) {
+          const origGetResp = NATIVE.xhrResponseDesc.get;
+          const wrappedGetResp = makeProxy(
+            origGetResp,
+            {
+              apply(target, thisArg, args) {
+                const raw = Reflect.apply(target, thisArg, args);
+                const meta = XHR_META.get(thisArg);
+                if (!meta || meta.blocked || !raw || !PRUNE_TARGET_URL_RE.test(meta.url)) {
+                  return raw;
+                }
+                if (thisArg.readyState !== 4) return raw;
+                const rType = thisArg.responseType;
+                if (rType === '' || rType === 'text') {
+                  if (typeof raw === 'string') {
+                    if (meta.rawCache === raw && meta.prunedText !== null) return meta.prunedText;
+                    meta.rawCache = raw;
+                    meta.prunedText = sanitizeRawJsonText(raw, meta.url);
+                    return meta.prunedText;
+                  }
+                } else if (rType === 'json' && raw && typeof raw === 'object') {
+                  runCombinedDataPipeline(raw);
+                }
+                return raw;
+              }
+            },
+            'get response'
+          );
+          try {
+            NATIVE.defineProperty(win.XMLHttpRequest.prototype, 'response', {
+              ...NATIVE.xhrResponseDesc,
+              get: wrappedGetResp
+            });
+          } catch (_) {}
+        }
+      }
+    }
+
+    /* ── 模块E L5：SSAP 服务端拼接广告跳过 + SABR 信号采集 ── */
+    function installSsapAndSabrHooks() {
+      if (!AD_ON) return;
+
+      if (NATIVE.arrayPush) {
+        win.Array.prototype.push = makeProxy(
+          NATIVE.arrayPush,
+          {
+            apply(target, thisArg, args) {
+              const item = args[0];
+              if (item && typeof item === 'object' && item !== win) {
+                try {
+                  if (
+                    item.constructor?.name === 'Uint8Array' &&
+                    item.buffer?.byteLength === item.length &&
+                    (item.length === 104 || item.length === 105)
+                  ) {
+                    onSabrSignalDetected();
+                  }
+
+                  if (
+                    win.yt?.config_?.EXPERIMENT_FLAGS?.html5_enable_ssap_entity_id &&
+                    typeof item.start === 'number' &&
+                    item.end &&
+                    item.namespace === 'ssap' &&
+                    item.id
+                  ) {
+                    if (!YT_STATE.ssapCollecting && item.start === 0 && !YT_STATE.ssapIds.includes(item.id)) {
+                      YT_STATE.ssapSegments.length = 0;
+                      YT_STATE.ssapIds.length = 0;
+                      YT_STATE.ssapCollecting = true;
+                      Reflect.apply(NATIVE.arrayPush, YT_STATE.ssapSegments, [item]);
+                      Reflect.apply(NATIVE.arrayPush, YT_STATE.ssapIds, [item.id]);
+                    } else if (
+                      YT_STATE.ssapCollecting &&
+                      item.start !== 0 &&
+                      !YT_STATE.ssapIds.includes(item.id)
+                    ) {
+                      Reflect.apply(NATIVE.arrayPush, YT_STATE.ssapSegments, [item]);
+                      Reflect.apply(NATIVE.arrayPush, YT_STATE.ssapIds, [item.id]);
+                    }
+                  }
+                } catch (_) {}
+              }
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'push'
+        );
+      }
+
+      if (NATIVE.mapHas) {
+        win.Map.prototype.has = makeProxy(
+          NATIVE.mapHas,
+          {
+            apply(target, thisArg, args) {
+              if (args[0] === 'onSnackbarMessage') {
+                try { onSabrSignalDetected(); } catch (_) {}
+              }
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'has'
+        );
+      }
+
+      win.addEventListener('DOMContentLoaded', () => {
+        YT_STATE.ssapLastHref = win.location?.href || '';
+        const checkSsapSeek = () => {
+          if (!win.yt?.config_?.EXPERIMENT_FLAGS?.html5_enable_ssap_entity_id) return;
+          const video = win.document?.querySelector('#movie_player video.html5-main-video, video');
+          if (!video || !YT_STATE.ssapSegments.length || !Number.isFinite(video.duration)) return;
+
+          const lastSeg = YT_STATE.ssapSegments[YT_STATE.ssapSegments.length - 1];
+          const vidDur = Math.round(video.duration);
+          const segEnd = Math.round(lastSeg.end / 1000);
+          const key = YT_STATE.ssapIds.join(',');
+
+          if (vidDur && vidDur === segEnd && (video.loop || YT_STATE.ssapLastKey !== key)) {
+            const targetSec = lastSeg.start / 1000;
+            if (video.currentTime < targetSec) {
+              ytLog(`SSAP 拼接广告跳过 -> ${targetSec}s`);
+              video.currentTime = targetSec;
+              YT_STATE.ssapCollecting = false;
+              YT_STATE.ssapLastKey = key;
+              E_STAT.skipped++;
+              syncEStat(true);
+            }
+          }
+        };
+
+        checkSsapSeek();
+        const targetNode = win.document?.getElementById('movie_player') || win.document?.documentElement;
+        if (targetNode) {
+          new MutationObserver(() => {
+            const curHref = win.location?.href || '';
+            if (YT_STATE.ssapLastHref !== curHref) {
+              YT_STATE.ssapLastHref = curHref;
+              YT_STATE.ssapSegments.length = 0;
+              YT_STATE.ssapIds.length = 0;
+              YT_STATE.ssapCollecting = false;
+            }
+            checkSsapSeek();
+          }).observe(targetNode, { childList: true, subtree: true });
+        }
+      }, { once: true });
+    }
+
+    /* ── 模块E L6：安全校验广告跳过器（防误伤 <10 分钟正片）+ 兜底冷卡死恢复 ── */
+    function installAdSkipperAndStallWatchdog() {
+      if (!AD_ON) return;
+
+      const SKIP_BTN_SELECTORS = [
+        '.ytp-skip-ad-button',
+        '.ytp-ad-skip-button',
+        '.ytp-ad-skip-button-modern',
+        '.ytp-ad-skip-button-slot button',
+        '.ytp-ad-overlay-close-button'
+      ].join(',');
+
+      const ACTIVE_AD_UI_SELECTORS = [
+        '.ytp-ad-player-overlay',
+        '.ytp-ad-player-overlay-layout',
+        '.ytp-ad-preview-container',
+        '.ytp-ad-simple-preview-container',
+        '.ytp-skip-ad-button',
+        '.ytp-ad-skip-button-modern'
+      ].join(',');
+
+      let preAdMuted = null;
+      let preAdRate = null;
+      let wasHandlingAd = false;
+
+      const isConfirmedAdPlayback = (player) => {
+        if (YT_STATE.navigating) return false;
+        if (
+          !player.classList.contains('ad-showing') &&
+          !player.classList.contains('ad-interrupting')
+        ) {
+          return false;
+        }
+        try {
+          if (typeof player.getAdState === 'function' && player.getAdState() === 1) return true;
+          if (player.getVideoStats?.()?.ad_docid) return true;
+        } catch (_) {}
+        if (player.querySelector(ACTIVE_AD_UI_SELECTORS)) return true;
+
+        const expectedVid = new URLSearchParams(win.location?.search || '').get('v');
+        const loadedVid = player.getVideoData?.()?.video_id;
+        if (expectedVid && loadedVid && expectedVid !== loadedVid) return true;
+        return false;
+      };
+
+      const dismissEnforcementModal = () => {
+        const enforcement = win.document?.querySelector('ytd-enforcement-message-view-model');
+        if (!enforcement) return;
+        const dialog = enforcement.closest('tp-yt-paper-dialog');
+        if (dialog && isElementActuallyVisible(dialog)) {
+          dialog.style.setProperty('display', 'none', 'important');
+          dialog.removeAttribute('opened');
+        }
+        enforcement.remove();
+        const backdrop = win.document?.querySelector('tp-yt-iron-backdrop.opened');
+        if (backdrop) backdrop.remove();
+
+        const mainVideo = win.document?.querySelector('#movie_player video.html5-main-video');
+        if (mainVideo && mainVideo.paused && mainVideo.readyState >= 2 && isWatchOrEmbed()) {
+          mainVideo.play().catch(() => {});
+        }
+      };
+
+      const tick = () => {
+        const doc = win.document;
+        if (!doc) return;
+
+        dismissEnforcementModal();
+
+        const player = doc.getElementById('movie_player');
+        if (!player) return;
+
+        const btns = player.querySelectorAll(SKIP_BTN_SELECTORS);
+        for (let i = 0; i < btns.length; i++) {
+          try { btns[i].click(); } catch (_) {}
+        }
+
+        const video = player.querySelector('video.html5-main-video');
+        if (!video) return;
+
+        if (isConfirmedAdPlayback(player)) {
+          if (!wasHandlingAd) {
+            preAdMuted = video.muted;
+            preAdRate = video.playbackRate || 1;
+            wasHandlingAd = true;
+            E_STAT.skipped++;
+            syncEStat(true);
+          }
+          video.muted = true;
+          try { video.playbackRate = 16; } catch (_) {}
+          if (Number.isFinite(video.duration) && video.duration > 0.2) {
+            try { video.currentTime = Math.max(0, video.duration - 0.05); } catch (_) {}
+          }
+          try {
+            player.skipAd?.();
+            player.finishAd?.();
+          } catch (_) {}
+        } else if (wasHandlingAd) {
+          if (preAdMuted !== null) video.muted = preAdMuted;
+          if (preAdRate !== null && video.playbackRate === 16) {
+            try { video.playbackRate = preAdRate; } catch (_) {}
+          }
+          wasHandlingAd = false;
+          preAdMuted = null;
+          preAdRate = null;
+        }
+      };
+
+      const attach = () => {
+        if (!win.document?.documentElement) {
+          NATIVE.setTimeout(attach, 50);
+          return;
+        }
+        new MutationObserver(tick).observe(win.document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'opened']
+        });
+        NATIVE.setInterval(tick, 600);
+      };
+      attach();
+
+      // 兜底冷启动卡死守护（尊重暂停与后台标签页）
+      let trackedVid = null;
+      let stallStartedAt = 0;
+      let nudged = false;
+      let reloaded = false;
+
+      NATIVE.setInterval(() => {
+        try {
+          if (YT_STATE.navigating || checkPremiumStatus()) return;
+          if (win.document?.visibilityState === 'hidden') return;
+          if ((win.location?.pathname || '') !== '/watch') {
+            trackedVid = null;
+            stallStartedAt = 0;
+            return;
+          }
+          const vid = new URLSearchParams(win.location?.search || '').get('v');
+          if (!vid) return;
+          if (vid !== trackedVid) {
+            trackedVid = vid;
+            stallStartedAt = 0;
+            nudged = false;
+            reloaded = false;
+          }
+          const player = win.document?.getElementById('movie_player');
+          const video = player?.querySelector?.('video.html5-main-video');
+          if (!player || !video || player.classList.contains('ad-showing')) return;
+
+          const pState = player.getPlayerState?.();
+          if (pState === 2 || video.currentTime > 0.2 || video.readyState >= 3) {
+            stallStartedAt = 0;
+            return;
+          }
+          if (pState !== 3 && pState !== -1) {
+            stallStartedAt = 0;
+            return;
+          }
+          if (!stallStartedAt) {
+            stallStartedAt = Date.now();
+            return;
+          }
+          const elapsed = Date.now() - stallStartedAt;
+          if (elapsed >= 5500 && !nudged) {
+            nudged = true;
+            try {
+              video.currentTime = 0.05;
+              video.play().catch(() => {});
+            } catch (_) {}
+          } else if (elapsed >= 11000 && !reloaded && YT_STATE.sabrHoldTriggeredForVid !== vid) {
+            reloaded = true;
+            const start = extractStartSeconds(player, player.getPlayerResponse?.(), vid);
+            player.loadVideoById?.(vid, start);
+            NATIVE.setTimeout(() => restorePlaylistPanelIfNeeded(player), 600);
+          }
+        } catch (_) {}
+      }, 1000);
+    }
+
+    /* ── 模块E L7：反诱饵静态广告隐藏 CSS（保留 #player-ads 本体以规避检测，带 stylus 白名单）── */
+    function installCosmeticStyles() {
+      if (!AD_ON) return;
+
+      const HIDE_SELECTORS = [
+        '#masthead-ad',
+        '#player-ads > ytd-player-legacy-desktop-watch-ads-renderer',
+        'ytd-player-legacy-desktop-watch-ads-renderer',
+        '#panels ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
+        'ytd-ad-slot-renderer',
+        'ytd-in-feed-ad-layout-renderer',
+        'ytd-banner-promo-renderer',
+        'ytd-statement-banner-renderer',
+        'ytd-ActionCompanionAdRenderer',
+        'ytd-action-companion-ad-renderer',
+        'ytd-display-ad-renderer',
+        'ytd-MacroMarkersListItemRenderer[is-ad]',
+        'ytd-promoted-sparkles-web-renderer',
+        'ytd-promoted-sparkles-text-search-renderer',
+        'ytd-promoted-video-renderer',
+        'ytd-compact-promoted-video-renderer',
+        'ytd-search-pyv-renderer',
+        'ytd-video-masthead-ad-v3-renderer',
+        'ytd-primetime-promo-renderer',
+        'ytd-companion-slot-renderer',
+        'ytd-merch-shelf-renderer',
+        '.ytShoppingTimelyShelfContentViewModelHost',
+        'ytm-promoted-sparkles-web-renderer',
+        'ytm-companion-ad-renderer',
+        '.ytd-watch-next-secondary-results-renderer.sparkles-light-cta',
+        '.ytp-ad-overlay-container',
+        '.ytp-ad-message-container',
+        '.ytp-ad-image-overlay',
+        '.ytp-ad-text-overlay',
+        '.ytp-featured-product',
+        'ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)',
+        'yt-mealbar-promo-renderer',
+        'ytd-popup-container > tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)'
+      ];
+
+      const css = [
+        `${HIDE_SELECTORS.join(',\n')} {\n  display: none !important;\n}`,
+        `#contents ytd-rich-grid-row:has(> div#contents > ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)) > #contents:first-child { max-width: unset !important; }`
+      ].join('\n');
+
+      const inject = () => {
+        const root = win.document?.head || win.document?.documentElement;
+        if (!root) {
+          NATIVE.setTimeout(inject, 15);
+          return;
+        }
+        if (win.document.getElementById('vtb-ytad-css')) return;
+        const style = win.document.createElement('style');
+        style.id = 'vtb-ytad-css';
+        style.className = 'stylus';
+        style.textContent = css;
+        root.appendChild(style);
+      };
+      inject();
+    }
+
+    /* ── 模块E L8：反检测层（单层 WeakMap 缓存 Promise.then + backoffTimeMs + 空白 iframe 同步）── */
+    function installAntiDetectionLayer() {
+      if (AD_ON && NATIVE.promiseThen) {
+        const FN_KIND_CACHE = new WeakMap();
+        const WRAPPED_CB_CACHE = new WeakMap();
+        let initialDataReparsed = false;
+
+        const classifyCallback = (fn) => {
+          let kind = FN_KIND_CACHE.get(fn);
+          if (kind !== undefined) return kind;
+          kind = 0;
+          try {
+            const src = Reflect.apply(rawFnToString, fn, []);
+            if (src.includes('onAbnormalityDetected')) kind = 1;
+            else if (src.includes('jspbResponseCtor')) kind = 2;
+            else if (src.includes('.next(')) kind = 3;
+          } catch (_) {}
+          FN_KIND_CACHE.set(fn, kind);
+          return kind;
+        };
+
+        const wrapJspbCallback = (fn) => {
+          let cached = WRAPPED_CB_CACHE.get(fn);
+          if (cached) return cached;
+          cached = makeProxy(
+            fn,
+            {
+              apply(target, thisArg, args) {
+                const res = Reflect.apply(target, thisArg, args);
+                if (res && typeof res === 'object' && res.responseContext) {
+                  runCombinedDataPipeline(res);
+                }
+                return res;
+              }
+            },
+            fn.name
+          );
+          WRAPPED_CB_CACHE.set(fn, cached);
+          return cached;
+        };
+
+        const wrapStreamNextCallback = (fn) => {
+          let cached = WRAPPED_CB_CACHE.get(fn);
+          if (cached) return cached;
+          cached = makeProxy(
+            fn,
+            {
+              apply(target, thisArg, args) {
+                const chunk = args[0];
+                if (chunk && typeof chunk.value === 'string' && chunk.value.includes('playerResponse')) {
+                  try {
+                    let s = chunk.value;
+                    if (
+                      ((win.location?.pathname || '').startsWith('/watch') ||
+                        (s.includes('cards') && !s.includes('"miniplayer"'))) &&
+                      s.includes('"muteOnStart":true')
+                    ) {
+                      s = s.replace('"muteOnStart":true', '"muteOnStart":false');
+                    }
+                    if (s.includes('"youThereRenderer":')) {
+                      s = s.replace(/"youThereRenderer":/g, '"no_youThereRenderer":');
+                    }
+                    if (s.includes('"bkaEnforcementMessageViewModel":')) {
+                      s = s.replace(/"bkaEnforcementMessageViewModel":/g, '"no_bkaEnforcementMessageViewModel":');
+                    }
+                    s = s.replace(/"(adPlacements|adSlots|playerAds)":/g, '"no_ads":');
+                    chunk.value = s;
+                    args[0] = chunk;
+                  } catch (_) {}
+                }
+                return Reflect.apply(target, thisArg, args);
+              }
+            },
+            fn.name
+          );
+          WRAPPED_CB_CACHE.set(fn, cached);
+          return cached;
+        };
+
+        const makeNoopFor = (fn) => {
+          let cached = WRAPPED_CB_CACHE.get(fn);
+          if (cached) return cached;
+          const noop = function () {};
+          registerCloak(noop, fn, fn.name);
+          WRAPPED_CB_CACHE.set(fn, noop);
+          return noop;
+        };
+
+        win.Promise.prototype.then = makeProxy(
+          NATIVE.promiseThen,
+          {
+            apply(target, thisArg, args) {
+              if (!initialDataReparsed && win.ytInitialData && typeof win.ytInitialData === 'object') {
+                initialDataReparsed = true;
+                runCombinedDataPipeline(win.ytInitialData);
+              }
+              const cb = args[0];
+              if (typeof cb === 'function') {
+                const kind = classifyCallback(cb);
+                if (kind === 1) args[0] = makeNoopFor(cb);
+                else if (kind === 2) args[0] = wrapJspbCallback(cb);
+                else if (kind === 3) args[0] = wrapStreamNextCallback(cb);
+              }
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'then'
+        );
+      }
+
+      // 初始冷加载 SABR backoffTimeMs 检测器（DOMContentLoaded 后自动卸载还原 Function.prototype.call）
+      if (AD_ON && NATIVE.fnCall) {
+        let sawSnapshot = false;
+        let hasBackoff = false;
+        let undefBackoff = false;
+
+        const scanBackoff = (root, maxDepth = 5) => {
+          if (!root || typeof root !== 'object') return false;
+          const stack = [{ obj: root, depth: 0 }];
+          const seen = new WeakSet();
+          while (stack.length > 0 && !undefBackoff) {
+            const { obj, depth } = stack.pop();
+            if (depth > maxDepth || !obj || typeof obj !== 'object' || seen.has(obj)) continue;
+            seen.add(obj);
+            let hasOwnBackoff = false;
+            try { hasOwnBackoff = NATIVE.hasOwn(obj, 'backoffTimeMs'); } catch (_) {}
+            if (hasOwnBackoff) {
+              if (obj.backoffTimeMs !== undefined) return true;
+              undefBackoff = true;
+              return false;
+            }
+            for (const k in obj) {
+              if (NATIVE.hasOwn(obj, k)) {
+                let child;
+                try { child = obj[k]; } catch (_) {}
+                if (child && typeof child === 'object' && !seen.has(child) && stack.length < 1000) {
+                  stack.push({ obj: child, depth: depth + 1 });
+                }
+              }
+            }
+          }
+          return false;
+        };
+
+        const restoreFnCall = () => {
+          try {
+            if (win.Function.prototype.call !== NATIVE.fnCall) {
+              win.Function.prototype.call = NATIVE.fnCall;
+            }
+          } catch (_) {}
+        };
+
+        win.Function.prototype.call = makeProxy(
+          NATIVE.fnCall,
+          {
+            apply(target, thisArg, args) {
+              const first = args[0];
+              if (first?.requestNumber && first?.snapshot) {
+                try {
+                  hasBackoff = scanBackoff(first);
+                  sawSnapshot = true;
+                  if (hasBackoff || undefBackoff) restoreFnCall();
+                } catch (_) {}
+              }
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'call'
+        );
+
+        win.addEventListener('DOMContentLoaded', async () => {
+          restoreFnCall();
+          if (!hasBackoff && sawSnapshot) return;
+          if (!hasBackoff || checkPremiumStatus()) return;
+          const vid = new URLSearchParams(win.location?.search || '').get('v');
+          if (!vid) return;
+
+          const player = await new Promise((resolve) => {
+            const deadline = Date.now() + 8000;
+            const poll = () => {
+              const el = win.document?.getElementById('movie_player');
+              if (el) resolve(el);
+              else if (Date.now() > deadline) resolve(null);
+              else NATIVE.setTimeout(poll, 150);
+            };
+            poll();
+          });
+          if (!player || typeof player.loadVideoById !== 'function') return;
+          const start = extractStartSeconds(player, player.getPlayerResponse?.(), vid);
+          try {
+            player.loadVideoById(vid, start);
+            E_STAT.sabrRecovered++;
+            syncEStat(true);
+            NATIVE.setTimeout(() => restorePlaylistPanelIfNeeded(player), 600);
+          } catch (_) {}
+        }, { once: true });
+      }
+
+      // 缩短 17000ms 原生定时器等待
+      if (AD_ON && win.setTimeout) {
+        const baseSetTimeout = win.setTimeout;
+        win.setTimeout = makeProxy(
+          baseSetTimeout,
+          {
+            apply(target, thisArg, args) {
+              try {
+                const fn = args[0];
+                const delay = args[1];
+                if (delay === 17000 && typeof fn === 'function') {
+                  const src = Reflect.apply(rawFnToString, fn, []);
+                  if (src.includes('[native code]')) args[1] = 17;
+                }
+              } catch (_) {}
+              return Reflect.apply(target, thisArg, args);
+            }
+          },
+          'setTimeout'
+        );
+      }
+
+      // 空白与沙盒 iframe 同步防绕过（覆盖空 src "" 与 "about:blank" 及全部插入接口）
+      const syncBlankIframeGlobals = (node) => {
+        try {
+          if (!node || typeof node !== 'object') return;
+          const syncOne = (iframe) => {
+            const rawSrc = iframe.getAttribute?.('src') || '';
+            if (rawSrc && rawSrc !== 'about:blank') return;
+            const cw = iframe.contentWindow;
+            if (!cw) return;
+            cw.fetch = win.fetch;
+            cw.Request = win.Request;
+            cw.XMLHttpRequest = win.XMLHttpRequest;
+            if (cw.JSON) {
+              cw.JSON.parse = win.JSON.parse;
+              cw.JSON.stringify = win.JSON.stringify;
+            }
+            if (cw.Function?.prototype) {
+              cw.Function.prototype.toString = win.Function.prototype.toString;
+            }
+          };
+          if (node.tagName === 'IFRAME' || (win.HTMLIFrameElement && node instanceof win.HTMLIFrameElement)) {
+            syncOne(node);
+          } else if (typeof node.querySelectorAll === 'function') {
+            const iframes = node.querySelectorAll('iframe');
+            for (let i = 0; i < iframes.length; i++) syncOne(iframes[i]);
+          }
+        } catch (_) {}
+      };
+
+      const wrapDomInsertMethod = (proto, methodName, insertedArgIndexes) => {
+        const orig = proto?.[methodName];
+        if (typeof orig !== 'function') return;
+        proto[methodName] = makeProxy(
+          orig,
+          {
+            apply(target, thisArg, args) {
+              const result = Reflect.apply(target, thisArg, args);
+              if (insertedArgIndexes === 'all') {
+                for (let i = 0; i < args.length; i++) syncBlankIframeGlobals(args[i]);
+              } else {
+                for (let i = 0; i < insertedArgIndexes.length; i++) {
+                  syncBlankIframeGlobals(args[insertedArgIndexes[i]]);
+                }
+              }
+              return result;
+            }
+          },
+          methodName
+        );
+      };
+
+      const NodeProto = win.Node?.prototype;
+      const ElemProto = win.Element?.prototype;
+      wrapDomInsertMethod(NodeProto, 'appendChild', [0]);
+      wrapDomInsertMethod(NodeProto, 'insertBefore', [0]);
+      wrapDomInsertMethod(NodeProto, 'replaceChild', [0]);
+      wrapDomInsertMethod(ElemProto, 'append', 'all');
+      wrapDomInsertMethod(ElemProto, 'prepend', 'all');
+      wrapDomInsertMethod(ElemProto, 'insertAdjacentElement', [1]);
+
+      if (AD_ON && win.document?.documentElement) {
+        const obs = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            for (let i = 0; i < m.addedNodes.length; i++) {
+              const n = m.addedNodes[i];
+              if (n && n.tagName === 'SCRIPT') {
+                if (n.id === 'bc-def' || (n.textContent && n.textContent.includes('window,"fetch"'))) {
+                  n.textContent = '';
+                  n.remove();
+                }
+              }
+            }
+          }
+        });
+        obs.observe(win.document.documentElement, { childList: true, subtree: true });
+        win.addEventListener('DOMContentLoaded', () => obs.disconnect(), { once: true });
+      }
+    }
+
+    /* ── 模块C 播放器运行期音轨强制器（与去广告协同，跳过广告态并伪装原生签名）── */
+    function installOriginalAudioRuntime() {
+      if (!ORIG_ON) return;
+
+      const MAX_FORCE_PER_VIDEO = 30;
+      const cLog = (...a) => { if (GLOBAL_DEBUG) console.log('[视频工具箱·YT原声]', ...a); };
+
+      const getLangInfo = (t) => {
+        try { return (typeof t.getLanguageInfo === 'function') ? t.getLanguageInfo() : null; }
+        catch (e) { return null; }
+      };
+      const trackIdOf = (track) => {
+        if (!track) return null;
+        if (typeof track.id === 'string') return track.id;
+        try {
+          const v = Object.values(track).find((p) => p && typeof p === 'object' && typeof p.id === 'string');
+          return v ? v.id : null;
+        } catch (e) { return null; }
+      };
+      const trackName = (t) => {
+        const i = getLangInfo(t);
+        if (i && i.name) return i.name;
+        if (typeof t.displayName === 'string' && t.displayName) return t.displayName;
+        if (typeof t.name === 'string' && t.name) return t.name;
+        return trackIdOf(t) || '(unknown)';
+      };
+      const findOriginalTrack = (tracks) => {
+        if (!tracks || !tracks.length) return null;
+        const nonDub = [];
+        for (const t of tracks) {
+          const i = getLangInfo(t);
+          if (i && i.isAutoDubbed === true) continue;
+          nonDub.push(t);
+        }
+        if (nonDub.length) {
+          const def = nonDub.find((t) => { const i = getLangInfo(t); return i && i.isDefault; });
+          return def || nonDub[0];
+        }
+        return tracks[0];
+      };
+
+      function installPlayerPatch(player) {
+        if (!player || player.__ytPatched) return;
+        if (typeof player.getAvailableAudioTracks === 'function') {
+          const origFn = player.getAvailableAudioTracks;
+          const boundOrig = origFn.bind(player);
+          player.getAvailableAudioTracks = registerCloak(function () {
+            let list = [];
+            try { list = boundOrig() || []; } catch (e) { return []; }
+            const nonDub = list.filter((t) => { const i = getLangInfo(t); return !(i && i.isAutoDubbed === true); });
+            return nonDub.length ? nonDub : list;
+          }, origFn, 'getAvailableAudioTracks');
+        }
+        if (typeof player.setAudioTrack === 'function') {
+          const origSetFn = player.setAudioTrack;
+          const boundSet = origSetFn.bind(player);
+          player.setAudioTrack = registerCloak(function (arg) {
+            let list = [];
+            try { list = (player.getAvailableAudioTracks && player.getAvailableAudioTracks()) || []; } catch (e) {}
+            let target = null;
+            if (typeof arg === 'string') {
+              target = list.find((x) => trackIdOf(x) === arg || (getLangInfo(x) && getLangInfo(x).id === arg)) || null;
+              if (!target) return boundSet(arg);
+            } else { target = arg; }
+            const i = target && getLangInfo(target);
+            if (i && i.isAutoDubbed === true) {
+              const orig = findOriginalTrack(list);
+              if (orig) { cLog('拦下一次配音切换，已改回原声'); return boundSet(orig); }
+              return;
+            }
+            return boundSet(target);
+          }, origSetFn, 'setAudioTrack');
+        }
+        try {
+          NATIVE.defineProperty(player, '__ytPatched', { value: true, enumerable: false, configurable: true });
+        } catch (e) { player.__ytPatched = true; }
+        C_STAT.patched = true;
+        vtbSet('c', C_STAT);
+      }
+
+      function observePlayer() {
+        const tryPatch = () => {
+          const p = document.querySelector('#movie_player') || document.querySelector('#shorts-player');
+          if (p) installPlayerPatch(p);
+          const ytd = document.querySelector('ytd-player');
+          if (ytd && ytd.player_) installPlayerPatch(ytd.player_);
+        };
+        tryPatch();
+        try {
+          const mo = new MutationObserver(tryPatch);
+          mo.observe(document.documentElement || document, { childList: true, subtree: true });
+          NATIVE.setTimeout(() => { try { mo.disconnect(); } catch (e) {} }, 20000);
+        } catch (e) {}
+      }
+
+      function getPlayer(event) {
+        try {
+          const t = event && event.target;
+          if (t && t.player_ && typeof t.player_.getAvailableAudioTracks === 'function') return t.player_;
+        } catch (e) {}
+        try {
+          return (
+            document.querySelector('#movie_player') ||
+            document.querySelector('#shorts-player') ||
+            document.querySelector('.html5-video-player') ||
+            (document.querySelector('ytd-player') && document.querySelector('ytd-player').player_) ||
+            null
+          );
+        } catch (e) { return null; }
+      }
+
+      function applyOriginal(player, original) {
+        try { player.setAudioTrack(original); return true; }
+        catch (e) {
+          const cid = trackIdOf(original);
+          if (cid) { try { player.setAudioTrack(cid); return true; } catch (e2) {} }
+        }
+        return false;
+      }
+
+      const forceCount = new Map();
+      function forceOriginal(event) {
+        const player = getPlayer(event);
+        if (!player || typeof player.getAvailableAudioTracks !== 'function') return;
+        if (player.classList && player.classList.contains('ad-showing')) return;
+        installPlayerPatch(player);
+        let tracks;
+        try { tracks = player.getAvailableAudioTracks() || []; } catch (e) { return; }
+        if (tracks.length < 2) return;
+        let cur = null;
+        try { cur = typeof player.getAudioTrack === 'function' ? player.getAudioTrack() : null; } catch (e) {}
+        if (cur == null || String(cur) === 'Default') return;
+        const original = findOriginalTrack(tracks);
+        if (!original) return;
+        let currentTrack = null;
+        for (const t of tracks) {
+          const tid = trackIdOf(t);
+          const i = getLangInfo(t);
+          const lid = i && i.id;
+          const disp = (typeof t.displayName === 'string' && t.displayName) || (i && i.name);
+          if ((tid && String(cur) === tid) || (lid && String(cur) === lid) || (disp && String(cur) === disp)) {
+            currentTrack = t;
+            break;
+          }
+        }
+        if (currentTrack === original) return;
+        let key = location.pathname;
+        try { const d = typeof player.getVideoData === 'function' ? player.getVideoData() : null; if (d && d.video_id) key = d.video_id; } catch (e) {}
+        const n = forceCount.get(key) || 0;
+        if (n >= MAX_FORCE_PER_VIDEO) return;
+        if (forceCount.size > 200) forceCount.clear();
+        forceCount.set(key, n + 1);
+        applyOriginal(player, original);
+        C_STAT.forced++;
+        C_STAT.lastFrom = String(cur);
+        C_STAT.lastTo = trackName(original);
+        vtbSet('c', C_STAT);
+        cLog('已从「' + String(cur) + '」切回原声「' + trackName(original) + '」');
+      }
+
+      function tryHookVideo() {
+        const v = document.querySelector('video');
+        if (v && !v.__ytAudHook) {
+          try { NATIVE.defineProperty(v, '__ytAudHook', { value: true, enumerable: false }); } catch (_) { v.__ytAudHook = true; }
+          ['loadeddata', 'canplay', 'playing'].forEach((ev) => v.addEventListener(ev, () => forceOriginal(null), true));
+        }
+      }
+
+      function schedule() {
+        forceOriginal(null);
+        [120, 350, 700, 1200, 2000].forEach((d) => NATIVE.setTimeout(() => forceOriginal(null), d));
+        tryHookVideo();
+      }
+
+      const isMobile = host === 'm.youtube.com';
+      win.addEventListener(isMobile ? 'state-navigateend' : 'yt-player-updated', schedule, true);
+      win.addEventListener('yt-navigate-finish', schedule, true);
+      win.addEventListener('yt-navigate-start', schedule, true);
+      win.addEventListener('pageshow', schedule, true);
+      document.addEventListener('DOMContentLoaded', schedule, true);
+      NATIVE.setInterval(() => { try { forceOriginal(null); } catch (e) {} }, 4000);
+      observePlayer();
+    }
+
+    /* ── 按严格顺序启动 YouTube 引擎（零钩子覆盖冲突）── */
+    installSpaNavigationListeners();
+    installInitialTraps();
+    installJsonAndOutboundHooks();
+    installUnifiedNetworkHooks();
+    installSsapAndSabrHooks();
+    installAntiDetectionLayer();
+    installWallDomRecoveryObserver();
+    installCosmeticStyles();
+    installAdSkipperAndStallWatchdog();
+    installOriginalAudioRuntime();
+  })();
+
+  /* ═══════════ 模块F：自动滚屏 Auto Scroll 增强版（点击直达 + 悬停滚屏 + SPA 内层容器 + 自由拖拽）═══════════ */
+  (function () {
+    'use strict';
+
+    var isTop = false;
+    try { isTop = win.top === win; } catch (e) { isTop = false; }
+    if (!isTop) return;
+
+    var POS_LABELS = {
+      'bottom-right': '右下角',
+      'right-center': '右侧居中',
+      'left-bottom': '左下角',
+      'custom': '自由拖拽'
+    };
+
+    var ICON_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>';
+    var ICON_DOWN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+
+    var scEnabled = true;
+    var hoverEnabled = true;
+    var scrollSpeed = 20;      // 2 ~ 100 (每 60Hz 帧像素步长，对齐原版 Auto Scroll)
+    var hoverDelayMs = 320;    // 悬停触发延迟，防鼠标快速划过误触发
+    var posMode = 'bottom-right';
+    var customRatio = null;    // { rx, ry }
+
+    var wrapEl = null;
+    var topBtn = null;
+    var botBtn = null;
+
+    var hoveredDir = null;     // 'up' | 'down' | null
+    var hoverTimer = null;
+    var hoverRaf = 0;
+    var glideRaf = 0;
+    var glidingDir = null;
+    var isAutoMoving = false;
+    var subPxCarry = 0;
+
+    var lastActiveInnerScroller = null;
+    var lastInnerScanAt = 0;
+    var cachedDiscoveredInner = null;
+    var lastHref = '';
+    var suppressClick = false;
+
+    var rafReq = (win.requestAnimationFrame ? win.requestAnimationFrame.bind(win) : function (fn) {
+      return NATIVE.setTimeout(function () { fn(Date.now()); }, 16);
+    });
+    var rafCancel = (win.cancelAnimationFrame ? win.cancelAnimationFrame.bind(win) : function (id) {
+      NATIVE.clearTimeout(id);
+    });
+
+    function clampNum(v, lo, hi) {
+      return Math.min(hi, Math.max(lo, v));
+    }
+
+    function loadConfig() {
+      scEnabled = lsGet('vtb_sc_off', '0') !== '1';
+      hoverEnabled = lsGet('vtb_sc_hover_off', '0') !== '1';
+      var sp = parseInt(lsGet('vtb_sc_speed', '20'), 10);
+      scrollSpeed = Number.isFinite(sp) ? clampNum(sp, 2, 100) : 20;
+      var pm = lsGet('vtb_sc_pos', 'bottom-right');
+      posMode = POS_LABELS[pm] ? pm : 'bottom-right';
+      customRatio = null;
+      if (posMode === 'custom') {
+        try {
+          var raw = lsGet('vtb_sc_xy', '');
+          var parsed = raw ? (NATIVE.jsonParse ? NATIVE.jsonParse(raw) : JSON.parse(raw)) : null;
+          if (parsed && typeof parsed.rx === 'number' && typeof parsed.ry === 'number') {
+            customRatio = {
+              rx: clampNum(parsed.rx, 0, 1),
+              ry: clampNum(parsed.ry, 0, 1)
+            };
+          } else {
+            posMode = 'bottom-right';
+          }
+        } catch (e) {
+          posMode = 'bottom-right';
+        }
+      }
+    }
+
+    function reportState(extra) {
+      var patch = {
+        enabled: scEnabled,
+        hoverOn: hoverEnabled,
+        speed: scrollSpeed,
+        pos: posMode,
+        posLabel: POS_LABELS[posMode] || '右下角'
+      };
+      if (extra) {
+        for (var k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) patch[k] = extra[k];
+        }
+      }
+      vtbSet('f', patch);
+    }
+
+    function isFullscreenNow() {
+      try {
+        return !!(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement);
+      } catch (e) { return false; }
+    }
+
+    function getDocScroller() {
+      return document.scrollingElement || document.documentElement || document.body;
+    }
+
+    function isRootNode(el) {
+      return !el || el === document || el === win ||
+             el === document.scrollingElement || el === document.documentElement || el === document.body;
+    }
+
+    function rootCanScroll() {
+      var docSc = getDocScroller();
+      if (!docSc) return false;
+      var vh = win.innerHeight || docSc.clientHeight || 0;
+      var diff = (docSc.scrollHeight || 0) - vh;
+      if (diff <= 40) return false;
+      if ((win.pageYOffset || docSc.scrollTop || 0) > 0) return true;
+      try {
+        var htmlOv = win.getComputedStyle(document.documentElement).overflowY;
+        var bodyOv = document.body ? win.getComputedStyle(document.body).overflowY : '';
+        if (htmlOv === 'hidden' && (bodyOv === 'hidden' || !document.body)) return false;
+      } catch (e) {}
+      return true;
+    }
+
+    function isValidInnerScroller(el) {
+      if (!el || el.nodeType !== 1 || !el.isConnected || isRootNode(el)) return false;
+      if (DR_HOST && (el === DR_HOST || DR_HOST.contains(el))) return false;
+      try {
+        var ch = el.clientHeight || 0;
+        var cw = el.clientWidth || 0;
+        var minH = Math.min(220, (win.innerHeight || 600) * 0.32);
+        var minW = Math.min(220, (win.innerWidth || 800) * 0.25);
+        if (ch < minH || cw < minW) return false;
+        if ((el.scrollHeight || 0) - ch <= 50) return false;
+        var st = win.getComputedStyle(el);
+        if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+        var oy = st.overflowY;
+        return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function discoverInnerScroller() {
+      var now = Date.now();
+      if (cachedDiscoveredInner && isValidInnerScroller(cachedDiscoveredInner)) {
+        return cachedDiscoveredInner;
+      }
+      if (now - lastInnerScanAt < 250) return null;
+      lastInnerScanAt = now;
+      cachedDiscoveredInner = null;
+
+      try {
+        // 1. 从视口中心元素向上回溯查找主滚动容器（适配现代全屏分栏 SPA）
+        if (typeof document.elementFromPoint === 'function' && win.innerWidth > 0 && win.innerHeight > 0) {
+          var hit = document.elementFromPoint(Math.floor(win.innerWidth * 0.5), Math.floor(win.innerHeight * 0.5));
+          var cur = hit;
+          while (cur && cur !== document.body && cur !== document.documentElement) {
+            if (isValidInnerScroller(cur)) {
+              cachedDiscoveredInner = cur;
+              return cur;
+            }
+            cur = cur.parentElement;
+          }
+        }
+        // 2. 常见主内容容器兜底扫描
+        var cands = document.querySelectorAll('main, [role="main"], article, #root > *, #app > *, .scroll-container');
+        var best = null, bestArea = 0;
+        for (var i = 0; i < cands.length; i++) {
+          var c = cands[i];
+          if (isValidInnerScroller(c)) {
+            var area = c.clientWidth * c.clientHeight;
+            if (area > bestArea) { bestArea = area; best = c; }
+          }
+        }
+        cachedDiscoveredInner = best;
+        return best;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function resolveScrollTarget() {
+      try {
+        var curHref = String(win.location.href || '');
+        if (lastHref !== curHref) {
+          lastHref = curHref;
+          if (lastActiveInnerScroller && !isValidInnerScroller(lastActiveInnerScroller)) {
+            lastActiveInnerScroller = null;
+          }
+          cachedDiscoveredInner = null;
+        }
+      } catch (e) {}
+
+      if (lastActiveInnerScroller && isValidInnerScroller(lastActiveInnerScroller)) {
+        if (!rootCanScroll() || lastActiveInnerScroller.scrollTop > 0) {
+          return lastActiveInnerScroller;
+        }
+      }
+      if (rootCanScroll()) {
+        return getDocScroller();
+      }
+      var inner = discoverInnerScroller();
+      if (inner) return inner;
+      return getDocScroller();
+    }
+
+    function getScrollTop(target) {
+      if (!target) return 0;
+      if (isRootNode(target)) {
+        var docSc = getDocScroller();
+        return Math.max(0, win.pageYOffset || (docSc && docSc.scrollTop) || 0);
+      }
+      return Math.max(0, target.scrollTop || 0);
+    }
+
+    function getViewportHeight(target) {
+      if (!target || isRootNode(target)) {
+        var docSc = getDocScroller();
+        return (docSc && docSc.clientHeight) || win.innerHeight || 0;
+      }
+      return target.clientHeight || 0;
+    }
+
+    function getMaxScroll(target) {
+      if (!target) return 0;
+      var sh = isRootNode(target) ? (getDocScroller()?.scrollHeight || 0) : (target.scrollHeight || 0);
+      return Math.max(0, sh - getViewportHeight(target));
+    }
+
+    function setScrollTopInstant(target, nextTop) {
+      if (!target) return;
+      var y = Math.max(0, nextTop);
+      isAutoMoving = true;
+      try {
+        if (isRootNode(target)) {
+          try {
+            win.scrollTo({ top: y, behavior: 'instant' });
+          } catch (e) {
+            var docSc = getDocScroller();
+            if (docSc) docSc.scrollTop = y;
+            win.scrollTo(0, y);
+          }
+        } else {
+          try {
+            target.scrollTo({ top: y, behavior: 'instant' });
+          } catch (e2) {
+            target.scrollTop = y;
+          }
+        }
+      } catch (e3) {}
+      NATIVE.setTimeout(function () { isAutoMoving = false; }, 24);
+    }
+
+    function stopHoverScroll() {
+      if (hoverTimer) {
+        NATIVE.clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
+      if (hoverRaf) {
+        rafCancel(hoverRaf);
+        hoverRaf = 0;
+      }
+      subPxCarry = 0;
+      if (topBtn) topBtn.classList.remove('vtb-sc-active');
+      if (botBtn) botBtn.classList.remove('vtb-sc-active');
+    }
+
+    function stopGlide() {
+      if (glideRaf) {
+        rafCancel(glideRaf);
+        glideRaf = 0;
+      }
+      glidingDir = null;
+    }
+
+    function stopAllScroll() {
+      stopHoverScroll();
+      stopGlide();
+    }
+
+    function startHoverScroll(dir) {
+      stopAllScroll();
+      if (!scEnabled || !hoverEnabled) return;
+
+      var activeBtn = dir === 'up' ? topBtn : botBtn;
+      if (activeBtn) activeBtn.classList.add('vtb-sc-active');
+
+      var lastTs = 0;
+      subPxCarry = 0;
+
+      function stepFrame(ts) {
+        if (!scEnabled || !hoverEnabled || hoveredDir !== dir || isFullscreenNow()) {
+          stopHoverScroll();
+          syncVisibility();
+          return;
+        }
+        var target = resolveScrollTarget();
+        if (!target) {
+          stopHoverScroll();
+          return;
+        }
+
+        var now = ts || Date.now();
+        var dtFrames = lastTs ? clampNum((now - lastTs) / (1000 / 60), 0.15, 3.0) : 1.0;
+        lastTs = now;
+
+        var curY = getScrollTop(target);
+        var maxY = getMaxScroll(target);
+
+        if (dir === 'up') {
+          if (curY <= 0) {
+            stopHoverScroll();
+            syncVisibility();
+            return;
+          }
+          var totalUp = scrollSpeed * dtFrames + subPxCarry;
+          var moveUp = Math.floor(totalUp);
+          subPxCarry = totalUp - moveUp;
+          if (moveUp >= 1) {
+            setScrollTopInstant(target, Math.max(0, curY - moveUp));
+          }
+        } else {
+          // 向下悬停：到达底部时保持监听，一旦无限加载页面追加新内容立即继续平滑下滑
+          if (curY < maxY) {
+            var totalDown = scrollSpeed * dtFrames + subPxCarry;
+            var moveDown = Math.floor(totalDown);
+            subPxCarry = totalDown - moveDown;
+            if (moveDown >= 1) {
+              setScrollTopInstant(target, Math.min(maxY, curY + moveDown));
+            }
+          }
+        }
+
+        syncVisibility();
+        hoverRaf = rafReq(stepFrame);
+      }
+
+      hoverRaf = rafReq(stepFrame);
+    }
+
+    function glideToEdge(dir) {
+      stopHoverScroll();
+      var target = resolveScrollTarget();
+      if (!target) return;
+
+      // 连点第二次直接瞬移到位，无需等待动画
+      if (glideRaf && glidingDir === dir) {
+        stopGlide();
+        setScrollTopInstant(target, dir === 'up' ? 0 : getMaxScroll(target));
+        syncVisibility();
+        return;
+      }
+
+      stopGlide();
+      var startY = getScrollTop(target);
+      var initialGoal = dir === 'up' ? 0 : getMaxScroll(target);
+      if (Math.abs(initialGoal - startY) < 2) {
+        syncVisibility();
+        return;
+      }
+
+      glidingDir = dir;
+      var duration = 340;
+      var startAt = 0;
+
+      function frame(ts) {
+        if (!scEnabled || isFullscreenNow()) {
+          stopGlide();
+          return;
+        }
+        var now = ts || Date.now();
+        if (!startAt) startAt = now;
+        var p = clampNum((now - startAt) / duration, 0, 1);
+        var ease = 1 - Math.pow(1 - p, 3);
+        var goalY = dir === 'up' ? 0 : getMaxScroll(target);
+        var nextY = startY + (goalY - startY) * ease;
+        setScrollTopInstant(target, nextY);
+        syncVisibility();
+
+        if (p < 1) {
+          glideRaf = rafReq(frame);
+        } else {
+          setScrollTopInstant(target, dir === 'up' ? 0 : getMaxScroll(target));
+          stopGlide();
+          syncVisibility();
+        }
+      }
+
+      glideRaf = rafReq(frame);
+    }
+
+    function applyPosition() {
+      if (!wrapEl) return;
+      wrapEl.style.top = '';
+      wrapEl.style.bottom = '';
+      wrapEl.style.left = '';
+      wrapEl.style.right = '';
+      wrapEl.style.transform = '';
+
+      if (posMode === 'custom' && customRatio) {
+        var ww = Math.max(0, (win.innerWidth || 800) - 44);
+        var wh = Math.max(0, (win.innerHeight || 600) - 86);
+        var x = clampNum(Math.round(customRatio.rx * ww), 8, Math.max(8, (win.innerWidth || 800) - 44));
+        var y = clampNum(Math.round(customRatio.ry * wh), 8, Math.max(8, (win.innerHeight || 600) - 86));
+        wrapEl.style.left = x + 'px';
+        wrapEl.style.top = y + 'px';
+      } else if (posMode === 'right-center') {
+        wrapEl.style.right = '23px';
+        wrapEl.style.top = '50%';
+        wrapEl.style.transform = 'translateY(-50%)';
+      } else if (posMode === 'left-bottom') {
+        wrapEl.style.left = '20px';
+        wrapEl.style.bottom = '24px';
+      } else {
+        // 默认右下角：精准对齐在 46px 设置齿轮按钮正上方，浑然一体不遮挡
+        wrapEl.style.right = '23px';
+        wrapEl.style.bottom = '76px';
+      }
+    }
+
+    var lastReportedScrollable = null;
+    var lastReportedInner = null;
+
+    function syncVisibility() {
+      if (!wrapEl || !topBtn || !botBtn) return;
+      if (!scEnabled || isFullscreenNow()) {
+        wrapEl.classList.add('vtb-sc-hide');
+        if (lastReportedScrollable !== false) {
+          lastReportedScrollable = false;
+          reportState({ scrollable: false, innerScroller: false });
+        }
+        return;
+      }
+
+      var target = resolveScrollTarget();
+      var maxY = getMaxScroll(target);
+      var isInner = !!(target && !isRootNode(target));
+
+      if (!target || maxY <= 40) {
+        wrapEl.classList.add('vtb-sc-hide');
+        if (lastReportedScrollable !== false || lastReportedInner !== isInner) {
+          lastReportedScrollable = false;
+          lastReportedInner = isInner;
+          reportState({ scrollable: false, innerScroller: isInner });
+        }
+        return;
+      }
+
+      wrapEl.classList.remove('vtb-sc-hide');
+      var curY = getScrollTop(target);
+
+      var showTop = curY > 16 || hoveredDir === 'up';
+      var showBot = curY < maxY - 16 || hoveredDir === 'down';
+
+      topBtn.classList.toggle('vtb-sc-dim', !showTop);
+      botBtn.classList.toggle('vtb-sc-dim', !showBot);
+
+      if (lastReportedScrollable !== true || lastReportedInner !== isInner) {
+        lastReportedScrollable = true;
+        lastReportedInner = isInner;
+        reportState({ scrollable: true, innerScroller: isInner });
+      }
+    }
+
+    function injectScrollCSS() {
+      if (drById(drRoot(), 'vtb-scroll-css')) return;
+      drInstallCSS('vtb-scroll-css', [
+        '#vtb-scroll{color-scheme:dark;pointer-events:none;position:fixed;z-index:2147483645;',
+        'display:flex;flex-direction:column;gap:7px;opacity:1;transition:opacity .2s;',
+        'touch-action:none;user-select:none;-webkit-user-select:none;}',
+        '#vtb-scroll.vtb-sc-hide{opacity:0;pointer-events:none;}',
+        '#vtb-scroll.vtb-sc-hide .vtb-sc-btn{pointer-events:none;}',
+        '#vtb-scroll.vtb-sc-dragging{transition:none;}',
+        '#vtb-scroll .vtb-sc-btn{pointer-events:auto;width:36px;height:36px;padding:0;outline:none;',
+        'display:flex;align-items:center;justify-content:center;cursor:pointer;',
+        'color:#dceefa;background:linear-gradient(145deg,rgba(35,56,70,.96),rgba(15,26,37,.96));',
+        'border:1px solid rgba(132,221,220,.24);border-radius:12px;',
+        'box-shadow:0 5px 18px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);',
+        'backdrop-filter:blur(10px);opacity:.56;',
+        'transition:opacity .18s,transform .18s,border-color .18s,box-shadow .18s;}',
+        '#vtb-scroll .vtb-sc-btn:hover{opacity:1;transform:scale(1.07);color:#fff;border-color:rgba(98,225,204,.7);}',
+        '#vtb-scroll .vtb-sc-btn.vtb-sc-active{opacity:1;color:#83ead6;border-color:#5ddbc8;',
+        'box-shadow:0 0 0 2px rgba(93,219,200,.3),0 6px 20px rgba(0,0,0,.5);}',
+        '#vtb-scroll .vtb-sc-btn.vtb-sc-dim{opacity:0;pointer-events:none;transform:scale(.72);}',
+        '#vtb-scroll.vtb-sc-dragging .vtb-sc-btn{cursor:grabbing;transition:none;}',
+        '#vtb-scroll .vtb-sc-btn svg{width:18px;height:18px;pointer-events:none;}'
+      ].join('\n'));
+    }
+
+    function bindButtonInteractions(btn, dir) {
+      btn.addEventListener('mouseenter', function () {
+        if (!scEnabled) return;
+        hoveredDir = dir;
+        if (!hoverEnabled || wrapEl.classList.contains('vtb-sc-dragging')) return;
+        if (hoverTimer) NATIVE.clearTimeout(hoverTimer);
+        hoverTimer = NATIVE.setTimeout(function () {
+          hoverTimer = null;
+          if (hoveredDir === dir && !wrapEl.classList.contains('vtb-sc-dragging')) {
+            startHoverScroll(dir);
+          }
+        }, hoverDelayMs);
+      });
+
+      btn.addEventListener('mouseleave', function () {
+        if (hoveredDir === dir) hoveredDir = null;
+        stopHoverScroll();
+        syncVisibility();
+      });
+
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (suppressClick) return;
+        glideToEdge(dir);
+      });
+    }
+
+    function bindFreeDrag() {
+      var drag = null;
+
+      wrapEl.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        var rect = wrapEl.getBoundingClientRect();
+        drag = {
+          id: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origLeft: rect.left,
+          origTop: rect.top,
+          w: rect.width || 36,
+          h: rect.height || 79,
+          moved: false
+        };
+      });
+
+      wrapEl.addEventListener('pointermove', function (e) {
+        if (!drag || e.pointerId !== drag.id) return;
+        var dx = e.clientX - drag.startX;
+        var dy = e.clientY - drag.startY;
+        if (!drag.moved && Math.hypot(dx, dy) > 5) {
+          drag.moved = true;
+          hoveredDir = null;
+          stopAllScroll();
+          wrapEl.classList.add('vtb-sc-dragging');
+          wrapEl.style.right = '';
+          wrapEl.style.bottom = '';
+          wrapEl.style.transform = '';
+          try { wrapEl.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        if (!drag.moved) return;
+
+        var maxX = Math.max(8, (win.innerWidth || 800) - drag.w - 8);
+        var maxY = Math.max(8, (win.innerHeight || 600) - drag.h - 8);
+        var nx = clampNum(Math.round(drag.origLeft + dx), 8, maxX);
+        var ny = clampNum(Math.round(drag.origTop + dy), 8, maxY);
+        wrapEl.style.left = nx + 'px';
+        wrapEl.style.top = ny + 'px';
+        drag.curLeft = nx;
+        drag.curTop = ny;
+        drag.maxW = Math.max(1, (win.innerWidth || 800) - drag.w);
+        drag.maxH = Math.max(1, (win.innerHeight || 600) - drag.h);
+      });
+
+      function endDrag(e) {
+        if (!drag || (e && e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+        var wasMoved = drag.moved;
+        if (wasMoved) {
+          try { wrapEl.releasePointerCapture(drag.id); } catch (_) {}
+          wrapEl.classList.remove('vtb-sc-dragging');
+          customRatio = {
+            rx: clampNum((drag.curLeft || 8) / (drag.maxW || 1), 0, 1),
+            ry: clampNum((drag.curTop || 8) / (drag.maxH || 1), 0, 1)
+          };
+          posMode = 'custom';
+          lsSet('vtb_sc_pos', 'custom');
+          lsSet('vtb_sc_xy', JSON.stringify(customRatio));
+          reportState();
+          suppressClick = true;
+          NATIVE.setTimeout(function () { suppressClick = false; }, 80);
+        }
+        drag = null;
+      }
+
+      wrapEl.addEventListener('pointerup', endDrag);
+      wrapEl.addEventListener('pointercancel', endDrag);
+    }
+
+    function initAutoScroll() {
+      loadConfig();
+      injectScrollCSS();
+
+      wrapEl = document.createElement('div');
+      wrapEl.id = 'vtb-scroll';
+      wrapEl.className = 'vtb-sc-hide';
+
+      topBtn = document.createElement('button');
+      topBtn.id = 'vtb-sc-top';
+      topBtn.className = 'vtb-sc-btn vtb-sc-dim';
+      topBtn.type = 'button';
+      topBtn.title = '点击回到顶部 · 悬停自动上滚（可按住拖拽）';
+      topBtn.setAttribute('aria-label', '回到顶部');
+      setSafeHTML(topBtn, ICON_UP);
+
+      botBtn = document.createElement('button');
+      botBtn.id = 'vtb-sc-bot';
+      botBtn.className = 'vtb-sc-btn vtb-sc-dim';
+      botBtn.type = 'button';
+      botBtn.title = '点击回到底部 · 悬停自动下滚（可按住拖拽）';
+      botBtn.setAttribute('aria-label', '回到底部');
+      setSafeHTML(botBtn, ICON_DOWN);
+
+      wrapEl.appendChild(topBtn);
+      wrapEl.appendChild(botBtn);
+      drAppend(wrapEl);
+
+      bindButtonInteractions(topBtn, 'up');
+      bindButtonInteractions(botBtn, 'down');
+      bindFreeDrag();
+      applyPosition();
+
+      // 被动捕获任意容器滚动：既识别现代 SPA 内层滚动容器，又不覆盖页面自带 window.onscroll
+      var scrollTickScheduled = false;
+      win.addEventListener('scroll', function (ev) {
+        var t = ev && ev.target;
+        if (t && t !== document && t !== win && !isRootNode(t)) {
+          if (isValidInnerScroller(t)) {
+            lastActiveInnerScroller = t;
+          }
+        }
+        if (!scrollTickScheduled) {
+          scrollTickScheduled = true;
+          rafReq(function () {
+            scrollTickScheduled = false;
+            syncVisibility();
+          });
+        }
+      }, { capture: true, passive: true });
+
+      // 用户手动滚轮 / 触摸 / 按键 / 点击页面空白处时立即中断自动滚动
+      var onManualInterrupt = function (ev) {
+        if (DR_HOST && ev && ev.target && (ev.target === DR_HOST || DR_HOST.contains(ev.target))) {
+          return;
+        }
+        if (hoverRaf || glideRaf) {
+          hoveredDir = null;
+          stopAllScroll();
+          syncVisibility();
+        }
+      };
+      win.addEventListener('wheel', onManualInterrupt, { passive: true });
+      win.addEventListener('touchstart', onManualInterrupt, { passive: true });
+      document.addEventListener('mousedown', onManualInterrupt, { passive: true });
+      document.addEventListener('keydown', function (ev) {
+        if (!hoverRaf && !glideRaf) return;
+        var k = ev && ev.key;
+        if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'PageUp' || k === 'PageDown' ||
+            k === 'Home' || k === 'End' || k === ' ' || k === 'Escape') {
+          hoveredDir = null;
+          stopAllScroll();
+          syncVisibility();
+        }
+      }, { passive: true });
+
+      win.addEventListener('resize', function () {
+        lastInnerScanAt = 0;
+        cachedDiscoveredInner = null;
+        applyPosition();
+        syncVisibility();
+      }, { passive: true });
+
+      document.addEventListener('fullscreenchange', function () {
+        if (isFullscreenNow()) stopAllScroll();
+        syncVisibility();
+      });
+      document.addEventListener('webkitfullscreenchange', function () {
+        if (isFullscreenNow()) stopAllScroll();
+        syncVisibility();
+      });
+      win.addEventListener('yt-navigate-finish', function () {
+        NATIVE.setTimeout(function () {
+          lastInnerScanAt = 0;
+          cachedDiscoveredInner = null;
+          syncVisibility();
+        }, 250);
+      });
+      win.addEventListener('load', function () {
+        lastInnerScanAt = 0;
+        cachedDiscoveredInner = null;
+        syncVisibility();
+      });
+
+      // 监听设置抽屉实时配置变更（免刷新即时生效）
+      document.addEventListener('__vtb_sc_cfg__', function () {
+        loadConfig();
+        if (!scEnabled) stopAllScroll();
+        if (!hoverEnabled) stopHoverScroll();
+        lastInnerScanAt = 0;
+        applyPosition();
+        reportState();
+        syncVisibility();
+      });
+
+      // 低频观测异步渲染后页面高度变化（如 SPA 路由懒加载）
+      if (typeof MutationObserver !== 'undefined') {
+        var domCheckPending = false;
+        var mo = new MutationObserver(function () {
+          if (domCheckPending) return;
+          domCheckPending = true;
+          NATIVE.setTimeout(function () {
+            domCheckPending = false;
+            lastInnerScanAt = 0;
+            syncVisibility();
+          }, 450);
+        });
+        try {
+          mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        } catch (e) {}
+      }
+
+      reportState();
+      syncVisibility();
+      NATIVE.setTimeout(syncVisibility, 400);
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAutoScroll);
+    else initAutoScroll();
+  })();
+
+  /* ═══════════ 模块G：共青春影院个人影片黑名单 ═══════════ */
+  // 只适配用户指定域名；不做内容识别，不跨站传输或共享数据。
+  var VTB_SYNC_CORE = (function(){
+/* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
+
+const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1;
+function validate(op){
+  if(!op || typeof op!=='object' || Array.isArray(op) || Object.keys(op).sort().join(',')!=='actor,clock,id,kind,title') throw Error('Invalid operation shape');
+  if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id');
+  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
+  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
+  if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
+  if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title');
+  return {actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+}
+function merge(...logs){
+  const map=new Map();let count=0;
+  for(const log of logs){
+    if(!Array.isArray(log))throw Error('Invalid operation log');
+    if(log.length>LIMIT)throw Error('Operation limit exceeded');
+    for(const raw of log){
+      if(++count>LIMIT*10)throw Error('Input limit exceeded');
+      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key);
+      if(prev&&JSON.stringify(prev)!==JSON.stringify(op))throw Error('Operation identity collision');
+      map.set(key,op);
+      if(map.size>LIMIT)throw Error('Operation limit exceeded');
+    }
+  }
+  return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
+}
+function append(log,actor,id,kind,title){
+  const safe=merge(log);let max=0;
+  for(const op of safe)max=Math.max(max,op.clock);
+  if(max>=MAX_CLOCK)throw Error('Clock exhausted');
+  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200)});
+  return merge(safe,[op]);
+}
+function materialize(log){
+  const latest=new Map();
+  for(const op of merge(log))latest.set(op.id,op);
+  return [...latest.values()].filter(x=>x.kind==='add').map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id));
+}
+return {validate,merge,append,materialize};
+
+})();
+  var VTB_SYNC_LEDGER = (function(){
+/* Single-record transactional local operation store; no token or cloud data. */
+
+class IndexedLedger {
+  constructor(indexedDB,dbName='vtb-sync-ledger-v1'){
+    if(!indexedDB||typeof indexedDB.open!=='function')throw Error('IndexedDB unavailable');
+    this.idb=indexedDB;this.dbName=dbName;this.opening=null;
+  }
+  async open(){
+    if(this.opening)return this.opening;
+    this.opening=new Promise((resolve,reject)=>{
+      const req=this.idb.open(this.dbName,1);
+      req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('state'))req.result.createObjectStore('state');};
+      req.onerror=()=>reject(req.error||Error('Database open failed'));
+      req.onblocked=()=>reject(Error('Database upgrade blocked'));
+      req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>{db.close();this.opening=null;};resolve(db);};
+    }).catch(e=>{this.opening=null;throw e});
+    return this.opening;
+  }
+  async transaction(fn){
+    if(typeof fn!=='function')throw Error('Invalid ledger transaction');
+    const db=await this.open();
+    return new Promise((resolve,reject)=>{
+      let tx,ret,internalError;
+      try{tx=db.transaction('state','readwrite');}catch(e){reject(e);return;}
+      tx.oncomplete=()=>resolve(ret);
+      tx.onerror=()=>{};
+      tx.onabort=()=>reject(internalError||tx.error||Error('Ledger transaction failed'));
+      const store=tx.objectStore('state'),get=store.get('ledger');
+      get.onerror=()=>{internalError=get.error||Error('Ledger read failed');};
+      get.onsuccess=()=>{
+        try{
+          const state=get.result===undefined?{operations:[]}:get.result;
+          if(!state||typeof state!=='object'||!Array.isArray(state.operations))throw Error('Ledger corrupted');
+          ret=fn(state);
+          if(ret && typeof ret.then==='function')throw Error('Transaction callback must be synchronous');
+          store.put(state,'ledger');
+        }catch(e){internalError=e;try{tx.abort()}catch(_){};}
+      };
+    });
+  }
+  async close(){if(this.opening){const db=await this.opening;db.close();this.opening=null;}}
+}
+return IndexedLedger;
+
+})();
+
+  var VTB_BLACKLIST = null;
+  (function () {
+    var isTop = false;
+    try { isTop = win.top === win; } catch (_) {}
+    if (!isTop || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
+    var KEY = 'vtb_gqc_blacklist_v1', OFF = 'vtb_gqc_blacklist_off';
+    var cards = new Map(), scheduled = 0, preview = false; // 临时预览仅在当前页面有效
+
+    function read() {
+      try {
+        var raw = localStorage.getItem(KEY);
+        if (raw === null) return [];
+        var data = JSON.parse(raw);
+        if (!Array.isArray(data) || !data.every(function (x) {
+          return x && typeof x.id === 'string' && /^\d+$/.test(x.id) && typeof x.title === 'string';
+        })) return null;
+        return data;
+      } catch (_) { return null; }
+    }
+    function save(items) {
+      try { localStorage.setItem(KEY, JSON.stringify(items)); return true; }
+      catch (_) { return false; }
+    }
+    function idFromURL(url, detailOnly) {
+      try {
+        var u = new URL(url, location.href);
+        if (u.origin !== location.origin) return null;
+        var m = u.pathname.match(detailOnly ? /^\/neirong\/(\d+)\.html$/ : /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/);
+        return m ? (m[1] || m[2]) : null;
+      } catch (_) { return null; }
+    }
+    function enabled() { return lsGet(OFF, '0') !== '1'; }
+    function findTitle(card, id) {
+      var links = card.querySelectorAll('a[href]'), fallback = '';
+      for (var i = 0; i < links.length; i++) {
+        var a = links[i];
+        if (idFromURL(a.href, true) !== id) continue;
+        var img = a.querySelector('img');
+        var name = (a.getAttribute('title') || (img && img.getAttribute('alt')) || '').trim();
+        if (name) return name.slice(0, 200);
+        var t = (a.textContent || '').trim().replace(/\s+/g, ' ');
+        if (t && !/^(?:\d{4})?(?:更新|第\d|HD|完结|全\d|\d+集)/i.test(t)) fallback = t;
+      }
+      return (fallback || '影片 #' + id).slice(0, 200);
+    }
+    function current() {
+      var id = idFromURL(location.href, false);
+      if (!id) return null;
+      var heading = document.querySelector('h1');
+      var title = heading && (heading.textContent || '').trim();
+      if (!title) title = (document.title || '').split(/[_|｜]/)[0].trim().replace(/第\d+集$/, '');
+      return { id: id, title: (title || '影片 #' + id).slice(0, 200) };
+    }
+    function tell() { try { document.dispatchEvent(new CustomEvent('__vtb_bl_change__')); } catch (_) {} }
+    // In sync mode, all edits and migrations must hold the same cross-tab Web Lock.
+    // Journal is written before legacy data; incomplete writes fail closed and can recover.
+    var journal = null;
+    function sameEntries(list,ops) {
+      var x=list.map(function(a){return {id:a.id,title:a.title};}).sort(function(a,b){return a.id.localeCompare(b.id);});
+      return JSON.stringify(x)===JSON.stringify(VTB_SYNC_CORE.materialize(ops));
+    }
+    function editActor() {
+      var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
+      return Array.from(bytes,function(x){return x.toString(16).padStart(2,'0');}).join('');
+    }
+    async function recoverJournal(store) {
+      var pending = await store.transaction(function(s){return s.pendingEdit||null;});
+      if (!pending) return;
+      if (!pending || !(typeof pending.before==='string'||pending.before===null) || typeof pending.after!=='string' || !Array.isArray(pending.operations)) throw Error('同步记录损坏');
+      VTB_SYNC_CORE.merge(pending.operations);
+      var intended=JSON.parse(pending.after);
+      if (!Array.isArray(intended) || !intended.every(function(x){return x && typeof x.id==='string' && /^\d+$/.test(x.id) && typeof x.title==='string';}) || !sameEntries(intended,pending.operations)) throw Error('同步记录损坏');
+      var current=localStorage.getItem(KEY);
+      if (current!==pending.before && current!==pending.after) throw Error('本地名单发生冲突，已停止同步');
+      if (current===pending.before && current!==pending.after) localStorage.setItem(KEY,pending.after);
+      await store.transaction(function(s){
+        if (JSON.stringify(s.pendingEdit)!==JSON.stringify(pending)||localStorage.getItem(KEY)!==pending.after) throw Error('本地名单发生冲突，已停止同步');
+        s.operations=pending.operations;delete s.pendingEdit;
+      });
+    }
+    async function change(id, title, remove) {
+      if (!/^\d+$/.test(String(id))) return false;
+      // No journal or new browser APIs required until the user enables sync.
+      if (localStorage.getItem('vtb_sync_enabled')!=='1') {
+        var list = read(); if (!list) return false;
+        list=list.filter(function(item){return item.id!==String(id);});
+        if (!remove) list.unshift({id:String(id),title:String(title||'影片 #'+id).slice(0,200),addedAt:Date.now()});
+        if (!save(list)) return false;
+        scan();tell();queueOnlineSync();return true;
+      }
+      try {
+        if (!win.navigator.locks || typeof win.navigator.locks.request!=='function' || !win.indexedDB) throw Error('浏览器不支持安全同步存储');
+        if (!journal) journal=new VTB_SYNC_LEDGER(win.indexedDB);
+        return await win.navigator.locks.request('vtb-blacklist-write-v1',async function(){
+          await recoverJournal(journal);
+          var before=localStorage.getItem(KEY), list=read();
+          if (!list) throw Error('无法读取本地名单');
+          var state=await journal.transaction(function(s){return s;});
+          if (!state.migrated || state.pendingMigration || !sameEntries(list,state.operations)) throw Error('本地名单与同步记录不一致');
+          var next=list.filter(function(item){return item.id!==String(id);});
+          var cleanTitle=String(title||'影片 #'+id).slice(0,200);
+          if (!remove) next.unshift({id:String(id),title:cleanTitle,addedAt:Date.now()});
+          var after=JSON.stringify(next),ops=VTB_SYNC_CORE.append(state.operations,editActor(),String(id),remove?'remove':'add',cleanTitle);
+          await journal.transaction(function(s){
+            if (s.pendingEdit||s.pendingMigration||!s.migrated||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||localStorage.getItem(KEY)!==before) throw Error('本地名单发生冲突');
+            s.pendingEdit={before:before,after:after,operations:ops};
+          });
+          if (localStorage.getItem(KEY)!==before) throw Error('本地名单发生冲突');
+          localStorage.setItem(KEY,after);
+          await recoverJournal(journal);
+          scan();tell();queueOnlineSync();return true;
+        });
+      } catch (_) { return false; }
+    }
+    async function bulkAdd(incoming){
+      function build(list){var known=new Set(list.map(function(x){return x.id;})),added=[];for(var i=0;i<incoming.length;i++){var x=incoming[i];if(!known.has(x.id)){known.add(x.id);added.push({id:x.id,title:x.title,addedAt:Date.now()});}}return {items:added.concat(list),added:added};}
+      try {
+        if(localStorage.getItem('vtb_sync_enabled')!=='1'){
+          var local=read();if(!local)return null;var result=build(local);if(!result.added.length)return 0;if(!save(result.items))return null;scan();tell();return result.added.length;
+        }
+        if(!win.navigator.locks||!win.indexedDB)return null;if(!journal)journal=new VTB_SYNC_LEDGER(win.indexedDB);
+        return await win.navigator.locks.request('vtb-blacklist-write-v1',async function(){
+          await recoverJournal(journal);var before=localStorage.getItem(KEY),local=read();if(!local)throw Error('名单无法读取');
+          var state=await journal.transaction(function(s){return s;});if(!state.migrated||state.pendingMigration||!sameEntries(local,state.operations))throw Error('同步记录不一致');
+          var result=build(local);if(!result.added.length)return 0;var previous=VTB_SYNC_CORE.merge(state.operations),clock=previous.length?previous[previous.length-1].clock:0,actor=editActor(),addOps=[];
+          result.added.forEach(function(x){addOps.push({actor:actor,clock:++clock,id:x.id,kind:'add',title:x.title});});
+          var ops=VTB_SYNC_CORE.merge(previous,addOps),after=JSON.stringify(result.items);
+          await journal.transaction(function(s){if(s.pendingEdit||s.pendingMigration||!s.migrated||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||localStorage.getItem(KEY)!==before)throw Error('名单冲突');s.pendingEdit={before:before,after:after,operations:ops};});
+          if(localStorage.getItem(KEY)!==before)throw Error('名单冲突');localStorage.setItem(KEY,after);await recoverJournal(journal);scan();tell();queueOnlineSync();return result.added.length;
+        });
+      }catch(_){return null;}
+    }
+
+    function cardId(card) {
+      var links = card.querySelectorAll('a[href]'), id = null, count = 0;
+      for (var i = 0; i < links.length; i++) {
+        var next = idFromURL(links[i].href, true);
+        if (!next) continue;
+        if (id && next !== id) return null;
+        id = next; count++;
+      }
+      return count ? id : null;
+    }
+    function findCard(a) {
+      // 仅处理清晰的影片列表项；不把详情正文、播放列表或大容器当成卡片隐藏。
+      var c = a.closest('li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box');
+      if (!c) return null;
+      // 卡片盒嵌套在列表项时隐藏整个列表项，避免留下空白网格。
+      var li = c.closest('li');
+      var linkId = idFromURL(a.href, true);
+      if (li && cardId(li) === linkId) c = li;
+      if (c.closest('header, nav, footer') || c.querySelector('h1')) return null;
+      var id = cardId(c);
+      if (!id) return null;
+      var parent = c.parentElement;
+      var looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src], [style*="background"]') ||
+        c.querySelectorAll('a[href*="/neirong/"]').length > 1 ||
+        (parent && parent.querySelectorAll('a[href*="/neirong/"]').length > 1);
+      return looksLikeCard ? c : null;
+    }
+    function clearHighlight(rec) {
+      if (!rec.highlight) return;
+      ['outline-width', 'outline-style', 'outline-color', 'outline-offset'].forEach(function (prop) {
+        var saved = rec.highlight[prop];
+        if (rec.el.style.getPropertyValue(prop) === saved.applied && rec.el.style.getPropertyPriority(prop) === 'important') {
+          if (saved.value) rec.el.style.setProperty(prop, saved.value, saved.priority);
+          else rec.el.style.removeProperty(prop);
+        }
+      });
+      rec.highlight = null;
+    }
+    function markHighlight(rec) {
+      if (rec.highlight) return;
+      var styles = { 'outline-width': '2px', 'outline-style': 'solid', 'outline-color': '#ff8d7c', 'outline-offset': '-2px' };
+      rec.highlight = {};
+      Object.keys(styles).forEach(function (prop) {
+        var saved = {value:rec.el.style.getPropertyValue(prop), priority:rec.el.style.getPropertyPriority(prop)};
+        rec.el.style.setProperty(prop, styles[prop], 'important');
+        saved.applied = rec.el.style.getPropertyValue(prop);
+        rec.highlight[prop] = saved;
+      });
+    }
+    function restore(rec) {
+      clearHighlight(rec);
+      if (rec.hidden) {
+        if (rec.el.style.getPropertyValue('display') === 'none' && rec.el.style.getPropertyPriority('display') === 'important') {
+          if (rec.oldDisplay) rec.el.style.setProperty('display', rec.oldDisplay, rec.oldDisplayPriority);
+          else rec.el.style.removeProperty('display');
+        }
+        rec.hidden = false;
+      }
+      if (rec.button && rec.button.parentNode) rec.button.remove();
+      rec.button = null;
+      if (rec.positioned) {
+        if (rec.el.style.getPropertyValue('position') === 'relative') {
+          if (rec.oldPosition) rec.el.style.setProperty('position', rec.oldPosition, rec.oldPositionPriority);
+          else rec.el.style.removeProperty('position');
+        }
+        rec.positioned = false;
+      }
+    }
+    function makeButton(rec, marked) {
+      rec.marked = marked;
+      if (rec.button && rec.button.parentNode === rec.el) {
+        if (rec.buttonMode !== marked) updateButton(rec);
+        return;
+      }
+      try {
+        if (!getComputedStyle(rec.el).position || getComputedStyle(rec.el).position === 'static') {
+          rec.oldPosition = rec.el.style.getPropertyValue('position');
+          rec.oldPositionPriority = rec.el.style.getPropertyPriority('position');
+          rec.el.style.setProperty('position', 'relative'); rec.positioned = true;
+        }
+      } catch (_) {}
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('data-vtb-blacklist-button', '');
+      b.style.cssText = 'position:absolute;top:6px;right:6px;z-index:99;padding:4px 7px;border:1px solid rgba(255,255,255,.35);border-radius:7px;background:rgba(20,29,35,.88);color:#fff;font:12px/1.3 sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3);';
+      b.addEventListener('click', async function (ev) {
+        ev.preventDefault(); ev.stopPropagation();
+        if (!await change(rec.id, rec.title, rec.marked)) win.alert('无法保存黑名单；请检查站点存储与同步状态。');
+      });
+      rec.el.appendChild(b); rec.button = b; updateButton(rec);
+    }
+    function updateButton(rec) {
+      var b = rec.button, marked = !!rec.marked;
+      if (!b) return;
+      rec.buttonMode = marked;
+      b.textContent = marked ? '已屏蔽 · 解除' : '屏蔽';
+      b.title = marked ? '点击解除屏蔽' : '将此影片加入个人黑名单';
+      b.setAttribute('aria-label', (marked ? '解除屏蔽：' : '屏蔽影片：') + rec.title);
+      b.style.background = marked ? 'rgba(137,49,43,.94)' : 'rgba(20,29,35,.88)';
+    }
+    function scan() {
+      scheduled = 0;
+      var list = read(), on = enabled();
+      var blocked = new Set((list || []).map(function (x) { return x.id; }));
+      var seen = new Set();
+      if (on) {
+        var links = document.querySelectorAll('a[href*="/neirong/"]');
+        for (var i = 0; i < links.length; i++) {
+          var link = links[i], id = idFromURL(link.href, true);
+          if (!id) continue;
+          var el = findCard(link);
+          if (!el || seen.has(el)) continue;
+          seen.add(el);
+          var rec = cards.get(el);
+          if (rec && rec.id !== id) { restore(rec); cards.delete(el); rec = null; }
+          if (!rec) { rec = {el:el, id:id, title:findTitle(el,id), hidden:false, button:null, positioned:false}; cards.set(el,rec); }
+          var marked = blocked.has(id);
+          if (marked && !preview) {
+            clearHighlight(rec);
+            if (!rec.hidden) {
+              rec.oldDisplay = el.style.getPropertyValue('display'); rec.oldDisplayPriority = el.style.getPropertyPriority('display');
+              el.style.setProperty('display', 'none', 'important'); rec.hidden = true;
+            }
+          } else {
+            if (rec.hidden) restore(rec);
+            if (marked) markHighlight(rec); else clearHighlight(rec);
+            makeButton(rec, marked);
+          }
+        }
+      }
+      cards.forEach(function (rec, el) {
+        if (!on || !el.isConnected || !seen.has(el)) { restore(rec); cards.delete(el); }
+      });
+    }
+    function schedule() { if (!scheduled) scheduled = NATIVE.setTimeout(scan, 100); }
+    VTB_BLACKLIST = { read:read, change:change, bulkAdd:bulkAdd, current:current, enabled:enabled, scan:scan, notify:tell,
+      preview:function () { return preview; },
+      setPreview:function (value) { preview = !!value; scan(); tell(); }
+    };
+
+    var onlineEngine=null,onlineTimer=null,onlinePoll=null,onlineRun=0,pendingConflicts=null,chosenResolution=null;
+    function onlineStatus(status,reason){
+      try { window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:status,reason:reason||''})})); } catch (_) {}
+    }
+    function queueOnlineSync(delay){
+      if(!onlineEngine)return;
+      if(onlineTimer)clearTimeout(onlineTimer);
+      onlineTimer=setTimeout(async function(){
+        onlineTimer=null;var run=onlineRun,engine=onlineEngine;
+        if(!engine)return;
+        onlineStatus('syncing');
+        try {
+          var result=await engine();if(run!==onlineRun)return;
+          pendingConflicts=null;chosenResolution=null;scan();tell();onlineStatus('synced');
+          if(result.pending)queueOnlineSync(3000);
+        }catch(e){if(run!==onlineRun)return;if(e&&e.name==='MigrationConflict'&&Array.isArray(e.ids)){pendingConflicts=e.ids.slice();chosenResolution=null;onlineStatus('sync-conflict',String(e.ids.length));}else onlineStatus('sync-error',String(e&&e.message||'同步失败'));}
+      },delay==null?3000:delay);
+    }
+    PRIVATE_SYNC.onReady=function(){
+      var session=PRIVATE_SYNC.session,send=PRIVATE_SYNC.send;
+      if(!session||typeof send!=='function')return;
+      if(!win.navigator.locks||!win.indexedDB||!crypto.subtle){onlineStatus('sync-error','浏览器缺少安全同步所需功能');return;}
+      if(!journal)journal=new VTB_SYNC_LEDGER(win.indexedDB);
+      function check(){if(PRIVATE_SYNC.session!==session||Date.now()>=PRIVATE_SYNC.expires)throw Error('Google 授权已过期，请重新连接');}
+      function checkedSend(command){check();return send(command).then(function(result){check();return result;});}
+      function locked(fn){return win.navigator.locks.request('vtb-blacklist-write-v1',async function(){check();return fn();});}
+      function sha(text){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)).then(function(buf){return Array.from(new Uint8Array(buf),function(x){return x.toString(16).padStart(2,'0');}).join('');});}
+      onlineRun++;onlineEngine=LIVE.createSync({send:checkedSend,store:journal,legacy:localStorage,lock:locked,sha256:sha,actor:editActor(),getResolution:function(){return chosenResolution;}});
+      if(onlinePoll)clearInterval(onlinePoll);onlinePoll=setInterval(function(){queueOnlineSync(0);},60000);
+      queueOnlineSync(0);
+    };
+    VTB_BLACKLIST.resolveSyncConflict=function(mode){
+      if(!pendingConflicts||!['local','cloud'].includes(mode))return false;
+      chosenResolution={mode:mode,ids:pendingConflicts.slice()};queueOnlineSync(0);return true;
+    };
+
+    function initBlacklist() {
+      scan();
+      if (typeof MutationObserver !== 'undefined') {
+        var observer = new MutationObserver(schedule);
+        try { observer.observe(document.body || document.documentElement, {childList:true, subtree:true, attributes:true, attributeFilter:['href']}); } catch (_) {}
+      }
+      win.addEventListener('storage', function (event) {
+        if (event.key === KEY || event.key === OFF || event.key === null) { if (!enabled()) preview = false; scan(); tell(); }
+      });
+      document.addEventListener('__vtb_bl_cfg__', function () { if (!enabled()) preview = false; scan(); tell(); });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initBlacklist);
+    else initBlacklist();
+  })();
+
+  /* ═══════════ 模块H：共青春影院动漫列表自动翻页 ═══════════ */
+  var VTB_PAGER = null;
+  (function () {
+    var top = false;
+    try { top = win.top === win; } catch (_) {}
+    if (!top || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
+    var OFF = 'vtb_gqc_pager_off';
+    var eligible = /^\/vodshow\/dongman(?:-|\.)[^/]*\.html$/i.test(location.pathname);
+    var list = null, marker = null, notice = null, action = null, next = null;
+    var phase = eligible ? '正在识别影片列表…' : '仅在动漫筛选列表生效';
+    var busy = false, ended = false, paused = false, autoChain = 0, generation = 0;
+    var requested = new Set(), ids = new Set(), aborter = null, observer = null, checkTimer = null;
+
+    function on() { return lsGet(OFF, '0') !== '1'; }
+    function changed() { try { document.dispatchEvent(new CustomEvent('__vtb_pager_change__')); } catch (_) {} }
+    function status() { return phase; }
+    function update(text, canContinue) {
+      phase = text;
+      if (notice) notice.textContent = text;
+      if (action) { action.hidden = !canContinue; action.textContent = paused ? '继续加载' : '重试加载'; }
+      changed();
+    }
+    function detailId(href, base) {
+      try {
+        var u = new URL(href, base), m = u.pathname.match(/^\/neirong\/(\d+)\.html$/);
+        return u.origin === location.origin && m ? m[1] : null;
+      } catch (_) { return null; }
+    }
+    function cardId(el, base) {
+      var found = null, anchors = el.querySelectorAll('a[href]');
+      for (var i = 0; i < anchors.length; i++) {
+        var id = detailId(anchors[i].getAttribute('href'), base);
+        if (!id) continue;
+        if (found && found !== id) return null;
+        found = id;
+      }
+      return found;
+    }
+    function findGroup(doc, base, expected) {
+      var groups = new Map(), anchors = doc.querySelectorAll('a[href*="/neirong/"]');
+      for (var i = 0; i < anchors.length; i++) {
+        var a = anchors[i], id = detailId(a.getAttribute('href'), base);
+        if (!id) continue;
+        var c = a.closest('li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box');
+        if (!c) continue;
+        var li = c.closest('li');
+        if (li && cardId(li, base) === id) c = li;
+        if (!c.parentElement || c.closest('header,nav,footer') || c.querySelector('h1') || cardId(c,base) !== id) continue;
+        var arr = groups.get(c.parentElement);
+        if (!arr) { arr = []; groups.set(c.parentElement, arr); }
+        if (!arr.some(function (x) { return x.el === c; })) arr.push({el:c, id:id});
+      }
+      var best = null;
+      groups.forEach(function (arr, parent) {
+        // 后续页面必须匹配原列表容器的标识，防止把历史记录或推荐栏误当作结果列表。
+        if (expected) {
+          if (parent.tagName !== expected.tagName) return;
+          if (expected.id && parent.id !== expected.id) return;
+          var classes = (expected.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean);
+          if (classes.some(function (name) { return !parent.classList.contains(name); })) return;
+        }
+        if (!best || arr.length > best.cards.length) best = {parent:parent, cards:arr};
+      });
+      return best;
+    }
+    function nextUrl(doc, base) {
+      var links = doc.querySelectorAll('a[href]');
+      for (var i = 0; i < links.length; i++) {
+        var text = (links[i].textContent || '').replace(/\s+/g, '').trim();
+        if (text !== '下页' && text !== '下一页') continue;
+        try {
+          var u = new URL(links[i].getAttribute('href'), base);
+          if (u.origin !== location.origin || !/^\/vodshow\/dongman(?:-|\.)[^/]*\.html$/i.test(u.pathname)) continue;
+          u.hash = '';
+          return u.href;
+        } catch (_) {}
+      }
+      return null;
+    }
+    function cleanCard(el, base) {
+      // 解析得到的页面是外部输入：只导入卡片，去掉可执行内容和危险 URL。
+      var copy = document.importNode(el, true);
+      copy.querySelectorAll('script,style,iframe,object,embed,form,link,meta,base').forEach(function (n) { n.remove(); });
+      var all = [copy].concat(Array.prototype.slice.call(copy.querySelectorAll('*')));
+      all.forEach(function (n) {
+        Array.prototype.slice.call(n.attributes || []).forEach(function (attr) {
+          var key = attr.name.toLowerCase();
+          if (/^on/.test(key) || key === 'srcdoc' || key === 'srcset') { n.removeAttribute(attr.name); return; }
+          if (key === 'style' && /expression\s*\(|javascript\s*:|@import/i.test(attr.value)) { n.removeAttribute(attr.name); return; }
+          if (key === 'href' || key === 'src' || key === 'poster') {
+            try {
+              var u = new URL(attr.value, base);
+              if (u.protocol !== 'http:' && u.protocol !== 'https:') n.removeAttribute(attr.name);
+              else n.setAttribute(attr.name, u.href);
+            } catch (_) { n.removeAttribute(attr.name); }
+          }
+        });
+        // 常见站点懒加载字段：追加后不依赖源页面脚本重新初始化。
+        var lazy = n.getAttribute && (n.getAttribute('data-original') || n.getAttribute('data-src') || n.getAttribute('data-lazy-src'));
+        if (lazy) {
+          try {
+            var img = new URL(lazy, base);
+            if (img.protocol === 'http:' || img.protocol === 'https:') {
+              if (n.tagName === 'IMG') n.setAttribute('src', img.href);
+              else if (!n.style.backgroundImage || n.style.backgroundImage === 'none') n.style.backgroundImage = 'url("' + img.href.replace(/["\\\n\r]/g, '') + '")';
+            }
+          } catch (_) {}
+        }
+      });
+      return copy;
+    }
+    function nearEnd() {
+      if (!marker || !marker.isConnected) return false;
+      var r = marker.getBoundingClientRect();
+      return r.top <= (win.innerHeight || document.documentElement.clientHeight || 0) + 600 && r.bottom >= -250;
+    }
+    function queueCheck() {
+      if (checkTimer) return;
+      checkTimer = NATIVE.setTimeout(function () { checkTimer = null; if (on() && !busy && !ended && !paused && nearEnd()) load(false); }, 200);
+    }
+    async function load(manual) {
+      if (!on() || !eligible || busy || ended || !next || !list || !list.isConnected) return;
+      if (paused && !manual) return;
+      if (manual) { paused = false; autoChain = 0; }
+      if (requested.has(next)) { ended = true; update('没有更多页面了', false); return; }
+      var target = next, myGen = generation;
+      busy = true; update('正在加载下一页…', false);
+      aborter = typeof AbortController === 'function' ? new AbortController() : null;
+      var controller = aborter;
+      var timer = NATIVE.setTimeout(function () { if (controller) controller.abort(); }, 20000);
+      try {
+        if (!NATIVE.fetch) throw new Error('浏览器不支持页面请求');
+        var opt = {credentials:'same-origin'};
+        if (controller) opt.signal = controller.signal;
+        var response = await Reflect.apply(NATIVE.fetch, win, [target, opt]);
+        if (!response.ok) throw new Error('请求失败（HTTP ' + response.status + '）');
+        var finalUrl = new URL(response.url || target, target);
+        var expected = new URL(target);
+        if (finalUrl.origin !== location.origin || finalUrl.pathname !== expected.pathname || finalUrl.search !== expected.search) throw new Error('页面跳转异常');
+        var type = response.headers && response.headers.get && response.headers.get('content-type');
+        if (type && !/text\/html|application\/xhtml\+xml/i.test(type)) throw new Error('返回内容不是网页');
+        var html = await response.text();
+        if (generation !== myGen || !on()) return;
+        // 受 Trusted Types 限制时停止并保留原分页，不创建放宽策略。
+        var parsed = new DOMParser().parseFromString(html, 'text/html');
+        var group = findGroup(parsed, target, list);
+        if (!group || !group.cards.length) throw new Error('未识别到影片卡片，可能遇到网站验证或页面结构变化');
+        // 单卡片页仅在列表容器与原列表标签一致时允许，避免错认页脚等其他链接。
+        if (group.cards.length === 1 && group.parent.tagName !== list.tagName) throw new Error('无法确认影片列表');
+        var following = nextUrl(parsed, target);
+        var fragment = document.createDocumentFragment(), added = 0, pendingIds = [];
+        group.cards.forEach(function (card) {
+          if (ids.has(card.id) || pendingIds.indexOf(card.id) !== -1) return;
+          fragment.appendChild(cleanCard(card.el, target)); pendingIds.push(card.id); added++;
+        });
+        if (generation !== myGen || !on() || !list.isConnected) return;
+        list.appendChild(fragment);
+        pendingIds.forEach(function (id) { ids.add(id); });
+        requested.add(target);
+        next = following;
+        if (VTB_BLACKLIST) VTB_BLACKLIST.scan();
+        if (!next || requested.has(next) || next === target) {
+          ended = true; update('已加载到最后一页', false);
+        } else {
+          autoChain++;
+          if (autoChain >= 3 && nearEnd()) { paused = true; update('已连续加载 3 页，点击继续', true); }
+          else { update('已追加 ' + added + ' 部影片，继续向下滚动', false); }
+        }
+      } catch (err) {
+        if (generation === myGen && on()) {
+          paused = true; update('加载未完成：' + ((err && err.name === 'AbortError') ? '请求超时' : (err && err.message || '请检查网络')), true);
+        }
+      } finally {
+        NATIVE.clearTimeout(timer);
+        if (generation === myGen) { busy = false; aborter = null; changed(); if (!paused && !ended) queueCheck(); }
+      }
+    }
+    function createMarker() {
+      marker = document.createElement('div');
+      marker.setAttribute('data-vtb-pager-marker', '');
+      marker.style.cssText = 'clear:both;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:16px 8px;font:13px/1.5 sans-serif;color:#8b9ea4;text-align:center;';
+      notice = document.createElement('span'); action = document.createElement('button'); action.type = 'button';
+      action.style.cssText = 'padding:6px 12px;border:1px solid rgba(115,205,188,.4);border-radius:8px;background:#1f3c3c;color:#e2fff8;font:12px sans-serif;cursor:pointer;';
+      action.hidden = true; action.addEventListener('click', function () { load(true); });
+      marker.appendChild(notice); marker.appendChild(action);
+      list.parentNode.insertBefore(marker, list.nextSibling);
+    }
+    function cfg() {
+      generation++; if (aborter) aborter.abort(); aborter = null; busy = false; paused = false; autoChain = 0;
+      if (marker) { marker.hidden = !on(); marker.style.display = on() ? 'flex' : 'none'; }
+      if (!eligible) update('仅在动漫筛选列表生效', false);
+      else if (!list) update('未识别到影片列表，可使用网站原分页', false);
+      else if (!on()) update('已暂停自动翻页，已加载内容保留', false);
+      else if (ended) update('已加载到最后一页', false);
+      else { update('自动翻页已开启，接近列表底部时加载', false); queueCheck(); }
+    }
+    function init() {
+      if (!eligible) { update('仅在动漫筛选列表生效', false); return; }
+      var group = findGroup(document, location.href);
+      if (!group || group.cards.length < 2) { update('未识别到影片列表，可使用网站原分页', false); return; }
+      list = group.parent;
+      group.cards.forEach(function (card) { ids.add(card.id); });
+      requested.add(new URL(location.href).href.split('#')[0]);
+      next = nextUrl(document, location.href);
+      if (!next || requested.has(next)) ended = true;
+      createMarker();
+      if (typeof IntersectionObserver === 'function') {
+        observer = new IntersectionObserver(function (entries) { if (entries.some(function (e) { return e.isIntersecting; })) queueCheck(); }, {rootMargin:'600px 0px'});
+        observer.observe(marker);
+      }
+      win.addEventListener('scroll', queueCheck, {passive:true});
+      win.addEventListener('resize', queueCheck, {passive:true});
+      // 页面滚动后若哨兵已经离开触发区，下一次靠近时重新计算连续自动加载次数。
+      win.addEventListener('scroll', function () { if (!nearEnd() && !paused) autoChain = 0; }, {passive:true});
+      cfg();
+    }
+    VTB_PAGER = {status:status, load:function () { load(true); }, canLoad:function () { return !!(on() && eligible && list && list.isConnected && next && !busy && !ended); }, configure:cfg};
+    document.addEventListener('__vtb_pager_cfg__', cfg);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  })();
+
+  /* ═══════════ 模块D：设置中心（悬浮按钮 + 设置抽屉，Trusted Types 兼容）═══════════ */
+  (function () {
+    'use strict';
+
+    var isTop = false;
+    try { isTop = win.top === win; } catch (e) { isTop = false; }
+    if (!isTop) return;
+
+    var fab = null, drawer = null, drawerOpen = false, peekTimer = null;
+    var uiMini = lsGet('vtb_ui_off', '0') === '1';
+    var lastRemote = { host: '', summary: '' };
+    var driveStatus = '未连接 Google；黑名单保存在本地';
+    try {
+      win.addEventListener('message', function (ev) {
+        try {
+          var d = ev.data;
+          if (d && typeof d === 'object' && d.type === '__vtb_state_push__') {
+            lastRemote.host = String(d.host || '');
+            lastRemote.summary = String(d.summary || '');
+            if (drawerOpen) updateAdjStatus();
+          }
+        } catch (e) {}
+      });
+    } catch (e) {}
+
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+
+    function injectStyle() {
+      if (drById(drRoot(), 'vtb-style')) return;
+      drInstallCSS('vtb-style', [
+        '#vtb-fab{color-scheme:dark;pointer-events:auto;position:fixed;right:18px;bottom:18px;z-index:2147483646;width:46px;height:46px;',
+        'display:flex;align-items:center;justify-content:center;cursor:pointer;',
+        'color:#dfe6ee;background:linear-gradient(135deg,rgba(46,52,62,.92),rgba(22,24,30,.94));',
+        'border:1px solid rgba(255,255,255,.14);border-radius:50%;',
+        'box-shadow:0 6px 22px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.1);',
+        'backdrop-filter:blur(10px);opacity:.55;transition:opacity .2s,transform .2s;}',
+        '#vtb-fab:hover{opacity:1;transform:scale(1.06);}',
+        '#vtb-fab svg{width:22px;height:22px;}',
+        '#vtb-fab.vtb-mini{transform:scale(.26);opacity:.3;}',
+        '#vtb-fab.vtb-mini:hover{transform:scale(1);opacity:1;}',
+        '#vtb-fab.vtb-mini.vtb-peek{transform:scale(1);opacity:1;}',
+        '#vtb-mask{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.35);opacity:0;pointer-events:none;transition:opacity .25s;}',
+        '#vtb-mask.vtb-show{opacity:1;pointer-events:auto;}',
+        '#vtb-drawer{color-scheme:dark;pointer-events:auto;position:fixed;top:0;right:0;bottom:0;z-index:2147483647;width:340px;max-width:88vw;',
+        'display:flex;flex-direction:column;color:#eef1f5;overflow:hidden;',
+        'background:linear-gradient(180deg,rgba(26,28,34,.97),rgba(14,15,19,.98));',
+        'border-left:1px solid rgba(255,255,255,.1);box-shadow:-14px 0 44px rgba(0,0,0,.5);',
+        'backdrop-filter:blur(16px) saturate(140%);',
+        'transform:translateX(105%);transition:transform .28s cubic-bezier(.32,.72,.28,1);',
+        'font-family:-apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;}',
+        '#vtb-drawer.vtb-show{transform:translateX(0);}',
+        '#vtb-drawer .vtb-head{display:flex;align-items:center;justify-content:space-between;',
+        'padding:14px 16px 12px;border-bottom:1px solid rgba(255,255,255,.08);}',
+        '#vtb-drawer .vtb-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:#eef1f5;}',
+        '#vtb-drawer .vtb-title svg{width:20px;height:20px;color:#7cc4ff;}',
+        '#vtb-drawer .vtb-ver{font-size:10px;font-weight:400;color:#8b95a5;background:rgba(255,255,255,.08);',
+        'padding:2px 7px;border-radius:20px;}',
+        '#vtb-drawer .vtb-x{width:30px;height:30px;display:grid;place-items:center;cursor:pointer;font-family:inherit;',
+        'background:rgba(255,255,255,.07);color:#cfd6df;border:none;border-radius:9px;}',
+        '#vtb-drawer .vtb-x:hover{background:rgba(255,255,255,.16);}',
+        '#vtb-drawer .vtb-x svg{width:16px;height:16px;}',
+        '#vtb-drawer .vtb-body{flex:1;overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:12px;}',
+        '#vtb-drawer .vtb-sec{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.07);',
+        'border-radius:13px;padding:10px 12px;}',
+        '#vtb-drawer .vtb-sec-t{font-size:11px;color:#9aa4b2;letter-spacing:1px;margin-bottom:8px;}',
+        '#vtb-drawer .vtb-more{background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.07);border-radius:13px;padding:10px 12px;}',
+        '#vtb-drawer .vtb-more > summary,#vtb-drawer .vtb-sub > summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+        '#vtb-drawer .vtb-more > summary::-webkit-details-marker,#vtb-drawer .vtb-sub > summary::-webkit-details-marker{display:none;}',
+        '#vtb-drawer .vtb-more > summary::after,#vtb-drawer .vtb-sub > summary::after{content:"⌄";font-size:17px;color:#9aa4b2;transition:transform .2s;}',
+        '#vtb-drawer .vtb-more[open] > summary::after,#vtb-drawer .vtb-sub[open] > summary::after{transform:rotate(180deg);}',
+        '#vtb-drawer .vtb-more > summary{font-size:13px;color:#d6e0ec;font-weight:600;padding:2px 0;}',
+        '#vtb-drawer .vtb-more-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;}',
+        '#vtb-drawer .vtb-sub > summary{font-size:12px;color:#aeb8c6;letter-spacing:.3px;}',
+        '#vtb-drawer .vtb-sub[open] > summary{margin-bottom:8px;}',
+        '#vtb-drawer summary:focus-visible{outline:2px solid #7cc4ff;outline-offset:3px;border-radius:4px;}',
+        '#vtb-drawer .vtb-row{display:flex;align-items:center;justify-content:space-between;gap:10px;',
+        'padding:7px 0;font-size:13px;}',
+        '#vtb-drawer .vtb-row + .vtb-row{border-top:1px solid rgba(255,255,255,.05);}',
+        '#vtb-drawer .vtb-name{flex:1;color:#eef1f5;}',
+        '#vtb-drawer .vtb-name small{display:block;font-size:11px;color:#8b95a5;margin-top:1px;}',
+        '#vtb-drawer .vtb-kv{font-size:12px;color:#aeb8c6;text-align:right;}',
+        '#vtb-drawer .vtb-kv b{color:#e8edf3;font-weight:600;}',
+        '#vtb-drawer .vtb-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;}',
+        '#vtb-drawer .vtb-ok{background:#3ddc84;box-shadow:0 0 8px rgba(61,220,132,.8);}',
+        '#vtb-drawer .vtb-warn{background:#ffb020;box-shadow:0 0 8px rgba(255,176,32,.8);}',
+        '#vtb-drawer .vtb-off{background:#5b6470;}',
+        '#vtb-drawer .vtb-sw{position:relative;flex:none;width:42px;height:23px;cursor:pointer;',
+        'background:#4a5260;border:none;border-radius:20px;transition:background .2s;padding:0;}',
+        '#vtb-drawer .vtb-sw::after{content:"";position:absolute;top:3px;left:3px;width:17px;height:17px;',
+        'background:#fff;border-radius:50%;transition:left .2s;}',
+        '#vtb-drawer .vtb-sw.vtb-on{background:linear-gradient(135deg,#3ea6ff,#6f7bff);}',
+        '#vtb-drawer .vtb-sw.vtb-on::after{left:22px;}',
+        '#vtb-drawer .vtb-num{width:56px;padding:5px 6px;font-size:12px;color:#e8edf3;text-align:center;',
+        'background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.14);border-radius:8px;outline:none;}',
+        '#vtb-drawer .vtb-num:focus{border-color:#3ea6ff;}',
+        '#vtb-drawer textarea.vtb-hosts{width:100%;box-sizing:border-box;min-height:64px;resize:vertical;',
+        'padding:7px 8px;font-size:12px;line-height:1.7;color:#e8edf3;font-family:inherit;',
+        'background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.14);border-radius:9px;outline:none;}',
+        '#vtb-drawer textarea.vtb-hosts:focus{border-color:#3ea6ff;}',
+        '#vtb-drawer .vtb-btnrow{display:flex;gap:8px;margin-top:8px;}',
+        '#vtb-drawer .vtb-act{flex:1;padding:7px 0;font-size:12px;cursor:pointer;color:#e7ebf0;font-family:inherit;',
+        'background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);border-radius:9px;}',
+        '#vtb-drawer .vtb-act:hover{background:rgba(124,196,255,.16);border-color:rgba(124,196,255,.4);}',
+        '#vtb-drawer .vtb-act.vtb-sel{background:rgba(62,166,255,.22);border-color:rgba(124,196,255,.55);color:#fff;font-weight:600;}',
+        '#vtb-drawer .vtb-act.vtb-primary{background:linear-gradient(135deg,#3ea6ff,#6f7bff);border:none;color:#fff;}',
+        '#vtb-drawer .vtb-act.vtb-primary:hover{filter:brightness(1.1);}',
+        '#vtb-drawer .vtb-slider{display:flex;align-items:center;gap:10px;padding:6px 0 2px;}',
+        '#vtb-drawer input.vtb-range{flex:1;margin:0;cursor:pointer;accent-color:#3ea6ff;height:5px;}',
+        '#vtb-drawer .vtb-badge{min-width:44px;text-align:right;font-size:12px;font-weight:600;color:#7cc4ff;font-variant-numeric:tabular-nums;}',
+        '#vtb-drawer .vtb-tip{font-size:11px;color:#8b95a5;line-height:1.7;}',
+        '#vtb-drawer .vtb-tip b{color:#c6cfda;font-weight:600;}',
+        '#vtb-drawer .vtb-reload{display:none;margin:0 16px 12px;padding:8px 10px;font-size:12px;text-align:center;',
+        'color:#ffd88a;background:rgba(255,176,32,.1);border:1px solid rgba(255,176,32,.35);border-radius:10px;}',
+        '#vtb-drawer .vtb-reload a{color:#ffd88a;text-decoration:underline;}',
+        '#vtb-drawer .vtb-reload.vtb-show{display:block;}',
+        '#vtb-toast{position:fixed;left:50%;bottom:80px;z-index:2147483647;transform:translateX(-50%);',
+        'padding:8px 16px;font-size:13px;line-height:1.5;color:#fff;background:rgba(20,20,20,.88);border-radius:9px;',
+        'font-family:-apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;',
+        'box-shadow:0 4px 16px rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:opacity .25s;}',
+        // 视觉层：统一的深海色调、清晰的操作分组与紧凑响应式布局。
+        '#vtb-fab{color:#bff4e9;background:linear-gradient(145deg,#203c49,#111e2b);border:1px solid rgba(126,232,215,.3);box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.1);}',
+        '#vtb-fab:hover{box-shadow:0 8px 25px rgba(0,0,0,.45),0 0 0 4px rgba(92,219,197,.12);}',
+        '#vtb-mask{background:rgba(2,7,12,.55);}',
+        '#vtb-drawer{width:390px;max-width:calc(100vw - 12px);background:linear-gradient(165deg,#13232e 0%,#0b151e 48%,#0a121a 100%);border-left:1px solid rgba(154,218,213,.13);box-shadow:-20px 0 60px rgba(0,0,0,.42);}',
+        '#vtb-drawer .vtb-head{padding:20px 20px 17px;border-bottom:1px solid rgba(170,220,219,.1);}',
+        '#vtb-drawer .vtb-brand{display:flex;align-items:center;gap:11px;min-width:0;}',
+        '#vtb-drawer .vtb-brand-icon{display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:13px;color:#86efda;background:linear-gradient(145deg,rgba(88,215,195,.22),rgba(47,143,160,.12));border:1px solid rgba(114,225,207,.25);}',
+        '#vtb-drawer .vtb-brand-icon svg{width:20px;height:20px;}',
+        '#vtb-drawer .vtb-brand-copy{display:flex;flex-direction:column;gap:4px;}',
+        '#vtb-drawer .vtb-eyebrow{font-size:9px;font-weight:700;letter-spacing:2px;color:#76bfba;}',
+        '#vtb-drawer .vtb-title{font-size:15px;letter-spacing:.3px;gap:8px;color:#f0fbf8;}',
+        '#vtb-drawer .vtb-ver{font-size:10px;color:#9bbab9;background:rgba(130,206,197,.09);border:1px solid rgba(130,206,197,.12);padding:2px 7px;}',
+        '#vtb-drawer .vtb-x{width:34px;height:34px;border-radius:11px;color:#a8bfc4;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.07);}',
+        '#vtb-drawer .vtb-x:hover{color:#fff;background:rgba(117,220,205,.14);}',
+        '#vtb-drawer .vtb-body{padding:18px 16px 24px;gap:12px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#40565d transparent;}',
+        '#vtb-drawer .vtb-intro{padding:1px 4px 6px;}',
+        '#vtb-drawer .vtb-intro-title{font-size:19px;font-weight:700;letter-spacing:.5px;color:#f0fbf8;}',
+        '#vtb-drawer .vtb-spark{display:inline-block;margin-left:8px;font-size:14px;color:#79dec9;}',
+        '#vtb-drawer .vtb-intro-desc{font-size:12px;color:#91a9ac;margin-top:5px;}',
+        '#vtb-drawer .vtb-sec{background:rgba(145,199,196,.045);border:1px solid rgba(169,217,210,.1);border-radius:16px;padding:14px;}',
+        '#vtb-drawer .vtb-main-sec{background:linear-gradient(145deg,rgba(144,202,199,.09),rgba(145,199,196,.035));box-shadow:inset 0 1px 0 rgba(255,255,255,.025);}',
+        '#vtb-drawer .vtb-card-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;}',
+        '#vtb-drawer .vtb-card-icon{width:36px;height:36px;display:grid;place-items:center;flex:none;border-radius:11px;font-size:20px;color:#8fead6;background:rgba(85,212,190,.11);border:1px solid rgba(113,225,205,.16);}',
+        '#vtb-drawer .vtb-scroll-icon{color:#a6cfff;background:rgba(100,160,237,.12);border-color:rgba(131,186,255,.16);}',
+        '#vtb-drawer .vtb-card-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px;}',
+        '#vtb-drawer .vtb-card-title{font-size:14px;font-weight:700;color:#eef8f7;}',
+        '#vtb-drawer .vtb-card-sub{font-size:11px;color:#91a9ac;}',
+        '#vtb-drawer .vtb-live{white-space:nowrap;font-size:10px;color:#83d5c2;background:rgba(94,211,186,.09);border:1px solid rgba(94,211,186,.14);padding:4px 7px;border-radius:20px;}',
+        '#vtb-drawer .vtb-status-line{padding:7px 9px;margin-bottom:5px;color:#a9c2bf;background:rgba(0,0,0,.15);border-radius:8px;}',
+        '#vtb-drawer .vtb-group-label{font-size:10px;font-weight:600;letter-spacing:.6px;color:#789397;margin:13px 1px 4px;}',
+        '#vtb-drawer .vtb-btnrow{gap:6px;margin-top:6px;}',
+        '#vtb-drawer .vtb-act{min-width:0;min-height:34px;padding:7px 2px;font-size:12px;line-height:1.2;color:#d7e7e7;background:rgba(201,235,230,.06);border:1px solid rgba(178,223,216,.09);border-radius:9px;transition:background .16s,border-color .16s,transform .16s;}',
+        '#vtb-drawer .vtb-act:hover{color:#f2fffc;background:rgba(100,221,197,.14);border-color:rgba(100,221,197,.35);}',
+        '#vtb-drawer .vtb-act:active{transform:scale(.97);}',
+        '#vtb-drawer .vtb-act.vtb-sel{background:rgba(84,206,183,.16);border-color:rgba(112,227,205,.48);color:#a5f4df;}',
+        '#vtb-drawer .vtb-row{padding:10px 0;}',
+        '#vtb-drawer .vtb-name{font-size:12px;font-weight:600;color:#dcebe9;}',
+        '#vtb-drawer .vtb-name small{font-size:11px;font-weight:400;color:#8da6a9;line-height:1.45;margin-top:3px;}',
+        '#vtb-drawer .vtb-sw{width:40px;height:23px;background:#394c52;}',
+        '#vtb-drawer .vtb-sw.vtb-on{background:linear-gradient(135deg,#45cbb2,#40aeb0);}',
+        '#vtb-drawer .vtb-sw.vtb-on::after{left:20px;}',
+        '#vtb-drawer .vtb-badge{color:#8ee9d1;background:rgba(89,217,194,.09);border:1px solid rgba(89,217,194,.13);border-radius:8px;padding:5px 7px;text-align:center;}',
+        '#vtb-drawer .vtb-slider{padding:8px 2px 12px;}',
+        '#vtb-drawer input.vtb-range{accent-color:#66dcc3;}',
+        '#vtb-drawer .vtb-tip{color:#91a9ac;}',
+        '#vtb-drawer .vtb-more{background:rgba(145,199,196,.025);border:1px solid rgba(169,217,210,.1);border-radius:16px;padding:14px;}',
+        '#vtb-drawer .vtb-more > summary{padding:0;color:#e1eeec;}',
+        '#vtb-drawer .vtb-more-title{display:block;font-size:13px;font-weight:700;}',
+        '#vtb-drawer .vtb-more-desc{display:block;margin-top:4px;font-size:11px;font-weight:400;color:#8da6a9;}',
+        '#vtb-drawer .vtb-more-list{gap:7px;margin-top:14px;}',
+        '#vtb-drawer .vtb-sub{padding:11px 12px;border-radius:11px;}',
+        '#vtb-drawer .vtb-sub > summary{color:#b9cdcd;}',
+        '#vtb-drawer button:focus-visible,#vtb-drawer input:focus-visible,#vtb-drawer summary:focus-visible{outline:2px solid #83e5d0;outline-offset:3px;}',
+        '@media (prefers-reduced-motion:reduce){#vtb-drawer,#vtb-mask,#vtb-fab,#vtb-drawer .vtb-act{transition:none;}}',
+        // 应用启动台：网格入口、单面板展开及各功能专属颜色。
+        '#vtb-drawer .vtb-app-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 3px;margin:0 -3px 1px;}',
+        '#vtb-drawer .vtb-app{min-width:0;padding:9px 2px 8px;display:flex;flex-direction:column;align-items:center;gap:0;cursor:pointer;font-family:inherit;color:#dcebe9;background:transparent;border:1px solid transparent;border-radius:14px;transition:background .16s,border-color .16s,transform .16s;}',
+        '#vtb-drawer .vtb-app:hover{background:rgba(180,233,224,.06);border-color:rgba(180,233,224,.1);}',
+        '#vtb-drawer .vtb-app:active{transform:scale(.96);}',
+        '#vtb-drawer .vtb-app.vtb-app-selected{background:rgba(107,223,202,.09);border-color:rgba(107,223,202,.26);}',
+        '#vtb-drawer .vtb-app-icon{width:48px;height:48px;display:grid;place-items:center;border-radius:15px;font-size:24px;font-weight:600;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 5px 12px rgba(0,0,0,.15);}',
+        '#vtb-drawer .vtb-app-name{margin-top:7px;font-size:11px;font-weight:700;white-space:nowrap;color:#e7f2f0;}',
+        '#vtb-drawer .vtb-app-hint{margin-top:3px;font-size:10px;line-height:1;color:#829a9d;}',
+        '#vtb-drawer .vtb-color-mint{color:#a7f7db;background:linear-gradient(145deg,#217c72,#194a55);border:1px solid rgba(172,251,223,.22);}',
+        '#vtb-drawer .vtb-color-amber{color:#ffe1a0;background:linear-gradient(145deg,#937344,#514232);border:1px solid rgba(255,226,167,.2);}',
+        '#vtb-drawer .vtb-color-blue{color:#c5e5ff;background:linear-gradient(145deg,#3c759a,#284861);border:1px solid rgba(182,225,255,.2);}',
+        '#vtb-drawer .vtb-color-purple{color:#e6d3ff;background:linear-gradient(145deg,#715898,#463c65);border:1px solid rgba(226,208,255,.2);}',
+        '#vtb-drawer .vtb-color-rose{color:#ffdcdd;background:linear-gradient(145deg,#a25d6a,#623e4f);border:1px solid rgba(255,211,217,.2);}',
+        '#vtb-drawer .vtb-color-cyan{color:#b8f3f0;background:linear-gradient(145deg,#347f87,#25535f);border:1px solid rgba(180,245,237,.2);}',
+        '#vtb-drawer .vtb-color-slate{color:#d9e9f8;background:linear-gradient(145deg,#647a8d,#384e5f);border:1px solid rgba(218,236,250,.2);}',
+        '#vtb-drawer .vtb-color-grey{color:#dde8e8;background:linear-gradient(145deg,#667576,#414f51);border:1px solid rgba(225,240,239,.18);}',
+        '#vtb-drawer .vtb-app-empty{display:flex;align-items:center;gap:10px;margin-top:3px;padding:15px;border:1px dashed rgba(161,214,206,.18);border-radius:14px;color:#8fa9a8;font-size:12px;}',
+        '#vtb-drawer .vtb-empty-mark{font-size:20px;color:#80d7c5;}',
+        '#vtb-drawer .vtb-app-panel[hidden],#vtb-drawer .vtb-app-empty[hidden]{display:none;}',
+        '#vtb-drawer .vtb-app-panel{margin-top:3px;}',
+        '#vtb-drawer .vtb-app-panel .vtb-card-icon{font-size:19px;}',
+        '#vtb-drawer .vtb-debug-sub{margin-top:8px;}',
+        '@media (max-width:330px){#vtb-drawer .vtb-app-icon{width:42px;height:42px;border-radius:13px;font-size:21px;}#vtb-drawer .vtb-app-name{font-size:10px;}#vtb-drawer .vtb-app-hint{display:none;}}',
+        '#vtb-drawer .vtb-bl-note{margin:8px 0 2px;line-height:1.65;}',
+        '#vtb-drawer .vtb-bl-restore{display:flex;align-items:stretch;gap:8px;margin-top:10px;}',
+        '#vtb-drawer .vtb-bl-restore input{min-width:0;flex:2;padding:7px 9px;border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.18);font:12px sans-serif;}',
+        '#vtb-drawer .vtb-bl-restore .vtb-act{flex:1;}',
+        '#vtb-drawer .vtb-bl-list-item{display:flex;align-items:center;gap:8px;padding:9px 0;border-top:1px solid rgba(255,255,255,.06);}',
+        '#vtb-drawer .vtb-bl-name{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px;line-height:1.45;color:#e0eeeb;}',
+        '#vtb-drawer .vtb-bl-id{display:block;font-size:10px;color:#8da6a9;margin-top:2px;}',
+        '#vtb-drawer .vtb-bl-remove{flex:none;padding:6px 9px;border:1px solid rgba(178,223,216,.16);border-radius:8px;color:#b9dfd7;background:rgba(201,235,230,.06);font-size:11px;cursor:pointer;}',
+        '#vtb-drawer .vtb-bl-remove:hover{background:rgba(100,221,197,.14);}',
+        '#vtb-drawer .vtb-act:disabled{opacity:.45;cursor:not-allowed;}',
+        '#vtb-toast.vtb-show{opacity:1;}'
+      ].join('\n'));
+    }
+
+    var ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/>' +
+      '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 ' +
+      '1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83 ' +
+      'l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 ' +
+      '1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09 ' +
+      'a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+    var ICON_CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+    function state() {
+      var s = { a: {}, b: {}, c: {}, e: {}, f: {} };
+      try { if (win.__VTB__) s = win.__VTB__; } catch (e) {}
+      return s;
+    }
+
+    function dot(cls) { return '<span class="vtb-dot ' + cls + '"></span>'; }
+
+    function statusHtml() {
+      var s = state();
+      var a = s.a || {}, b = s.b || {}, c = s.c || {}, e = s.e || {}, f = s.f || {};
+      var h = '';
+
+      // A. 破音修复 + 声音守护 + 屏幕常亮
+      if (a.fixOn === false) {
+        h += row('破音修复', dot('vtb-off') + '已关闭');
+      } else if (a.skippedYt) {
+        h += row('破音修复', dot('vtb-off') + 'YouTube 原生流（无需此项）');
+      } else {
+        var hlsInfo;
+        if (a.takenOver) {
+          hlsInfo = 'hls 新版 v' + esc(a.newVer || '?') + ' 已接管';
+          if (a.intercepted > 0) hlsInfo += '，拦截旧版 ×' + a.intercepted;
+        } else if (a.newVer) {
+          hlsInfo = '新版 v' + esc(a.newVer) + ' 已预载';
+        } else {
+          hlsInfo = '新版加载失败，守护兜底中';
+        }
+        h += row('破音修复', dot(a.takenOver || a.newVer ? 'vtb-ok' : 'vtb-warn') + esc(hlsInfo));
+      }
+
+      if (a.fixOn === false) {
+        h += row('声音守护', dot('vtb-off') + '已关闭');
+      } else if (a.skippedYt) {
+        h += row('声音守护', dot('vtb-off') + 'YouTube 无需此项');
+      } else {
+        var wd = a.watchdog
+          ? '监听中' + (a.healCount > 0 ? '，已修复 ×' + a.healCount : '')
+          : (a.hostMatch === false ? '本域名不在名单' : '待命中（等音频出现）');
+        h += row('声音守护', dot(a.watchdog ? 'vtb-ok' : 'vtb-off') + esc(wd));
+      }
+
+      if (a.nosleep === false) {
+        h += row('屏幕常亮', dot('vtb-off') + '已关闭');
+      } else if (a.wakeLock) {
+        h += row('屏幕常亮', dot('vtb-ok') + (a.wakeMode === 'fallback' ? '生效中（兼容模式）' : '生效中'));
+      } else {
+        h += row('屏幕常亮', dot('vtb-off') + '待命中（播放时开启）');
+      }
+
+      // B. 画面调整
+      if (!b.enabled) {
+        h += row('画面调整', dot('vtb-off') + '已关闭');
+      } else {
+        h += row('画面调整', dot('vtb-ok') + (b.bound ? '已绑定视频' + (b.summary ? '（' + esc(b.summary) + '）' : '') : '待命中（等视频出现）'));
+      }
+
+      // C. YT 原声
+      if (!c.enabled) {
+        h += row('YT 原声', dot('vtb-off') + (isYouTube ? '已关闭' : '仅 YouTube 生效'));
+      } else {
+        var ytInfo = c.patched ? '播放器已接管' : '守护就绪';
+        if (c.stripped > 0) ytInfo += '，剔除配音 ×' + c.stripped;
+        if (c.forced > 0) ytInfo += '，切回原声 ×' + c.forced;
+        h += row('YT 原声', dot(c.patched || c.stripped > 0 ? 'vtb-ok' : 'vtb-off') + esc(ytInfo));
+      }
+
+      // E. YT 去广告
+      if (!e.enabled) {
+        h += row('YT 去广告', dot('vtb-off') + (isYouTube ? '已关闭' : '仅 YouTube 生效'));
+      } else if (e.premium) {
+        h += row('YT 去广告', dot('vtb-ok') + 'Premium 免广告（自动让行）');
+      } else {
+        var adParts = ['守护中（' + esc(e.stage || 'oaeb') + '）'];
+        if (e.pruned > 0) adParts.push('净化 ×' + e.pruned);
+        if (e.blocked > 0) adParts.push('拦请求 ×' + e.blocked);
+        if (e.skipped > 0) adParts.push('跳过 ×' + e.skipped);
+        if (e.sabrRecovered > 0) adParts.push('秒恢复 ×' + e.sabrRecovered);
+        h += row('YT 去广告', dot('vtb-ok') + adParts.join(' · '));
+      }
+
+      // F. 自动滚屏
+      if (f.enabled === false) {
+        h += row('自动滚屏', dot('vtb-off') + '已关闭');
+      } else {
+        var scParts = [];
+        if (f.scrollable) {
+          scParts.push(f.innerScroller ? '已激活（SPA 内层）' : '已激活');
+        } else {
+          scParts.push('待命中（无滚动条）');
+        }
+        scParts.push((f.hoverOn === false ? '仅点击' : '速度 ' + esc(f.speed || 20) + 'px'));
+        if (f.posLabel) scParts.push(esc(f.posLabel));
+        h += row('自动滚屏', dot(f.scrollable ? 'vtb-ok' : 'vtb-off') + scParts.join(' · '));
+      }
+
+      return h;
+    }
+
+    function row(name, valHtml) {
+      return '<div class="vtb-row"><span class="vtb-name">' + esc(name) + '</span>' +
+        '<span class="vtb-kv">' + valHtml + '</span></div>';
+    }
+
+    function swRow(key, name, desc, positive, invert) {
+      var on = positive ? lsGet(key, '0') === '1' : lsGet(key, '0') !== '1';
+      if (invert) on = !on;
+      return '<div class="vtb-row"><span class="vtb-name">' + esc(name) +
+        '<small>' + esc(desc) + '</small></span>' +
+        '<button class="vtb-sw' + (on ? ' vtb-on' : '') + '" data-vtb-sw="' + key + '" aria-label="' + esc(name) + '"></button></div>';
+    }
+
+    function normHost(h) { return String(h || '').trim().toLowerCase(); }
+
+    function getCustomHosts() {
+      try {
+        var raw = lsGet('hlsfix_hosts', null);
+        if (!raw) return null;
+        var arr = NATIVE.jsonParse ? NATIVE.jsonParse(raw) : JSON.parse(raw);
+        if (!Array.isArray(arr)) return null;
+        return arr.map(normHost).filter(Boolean);
+      } catch (e) { return null; }
+    }
+
+    function effectiveWdHosts() {
+      var c = getCustomHosts();
+      if (c) return c;
+      try {
+        var d = state().a.defaultHosts;
+        if (Array.isArray(d)) return d.map(normHost).filter(Boolean);
+      } catch (e) {}
+      return [];
+    }
+
+    function wdHostMatches(list, h) {
+      h = normHost(h);
+      if (!h) return false;
+      for (var i = 0; i < list.length; i++) {
+        var d = normHost(list[i]);
+        if (!d) continue;
+        if (d === '*') return true;
+        if (h === d || (h.length > d.length && h.slice(-(d.length + 1)) === '.' + d)) return true;
+      }
+      return false;
+    }
+
+    function refreshWdUI() {
+      if (!drawer) return;
+      var h = normHost(location.hostname);
+      var mh = drawer.querySelector('#vtb-myhost');
+      if (mh) mh.textContent = h || '(未知域名)';
+      var eff = effectiveWdHosts();
+      var allMode = eff.indexOf('*') !== -1;
+      var sw = drawer.querySelector('#vtb-wdsw');
+      if (sw) sw.classList.toggle('vtb-on', wdHostMatches(eff, h));
+      var lt = drawer.querySelector('#vtb-wdlist');
+      if (lt) {
+        if (!eff.length) lt.textContent = '当前名单：空（守护全关）';
+        else if (allMode) lt.textContent = '当前名单：全站模式（*）';
+        else {
+          var shown = eff.slice(0, 6).join('、');
+          lt.textContent = '当前名单（' + eff.length + '）：' + shown + (eff.length > 6 ? ' …' : '') +
+            (getCustomHosts() ? '' : '（内置）');
+        }
+      }
+    }
+
+    function onWdToggle() {
+      var h = normHost(location.hostname);
+      if (!h) { vtbToast('拿不到当前域名'); return; }
+      if (isYouTubeDomain) {
+        vtbToast('YouTube 使用原生流，无需开启 hls 声音守护');
+        return;
+      }
+      var eff = effectiveWdHosts();
+      if (eff.indexOf('*') !== -1) {
+        vtbToast('当前为全站模式，如需逐站控制请先恢复内置名单');
+        return;
+      }
+      if (wdHostMatches(eff, h)) {
+        var kept = eff.filter(function (d) {
+          d = normHost(d);
+          return !(h === d || (h.length > d.length && h.slice(-(d.length + 1)) === '.' + d));
+        });
+        lsSet('hlsfix_hosts', JSON.stringify(kept));
+        vtbToast('已关闭本域名守护（刷新生效）');
+      } else {
+        eff.push(h);
+        var seen = {}, out = [];
+        eff.forEach(function (d) {
+          d = normHost(d);
+          if (d && !seen[d]) { seen[d] = 1; out.push(d); }
+        });
+        lsSet('hlsfix_hosts', JSON.stringify(out));
+        vtbToast('本域名已加入，守护开启（刷新生效）');
+      }
+      refreshWdUI();
+      markReload();
+    }
+
+    function adjBtn(act, label) {
+      return '<button class="vtb-act" data-vtb-act="adj:' + act + '">' + esc(label) + '</button>';
+    }
+    function sendAct(act) {
+      if (VT_OFF) { vtbToast('画面调整已在功能开关中关闭'); return; }
+      try { document.dispatchEvent(new CustomEvent('__vtb_act__', { detail: { act: act } })); } catch (e) {}
+      try {
+        var frs = document.getElementsByTagName('iframe');
+        for (var i = 0; i < frs.length; i++) {
+          try { frs[i].contentWindow.postMessage({ type: '__vtb_act__', act: act }, '*'); } catch (e2) {}
+        }
+      } catch (e3) {}
+      NATIVE.setTimeout(updateAdjStatus, 350);
+    }
+    function pullRemoteState() {
+      try {
+        var frs = document.getElementsByTagName('iframe');
+        for (var i = 0; i < frs.length; i++) {
+          try { frs[i].contentWindow.postMessage({ type: '__vtb_state_pull__' }, '*'); } catch (e2) {}
+        }
+      } catch (e) {}
+    }
+    function updateAdjStatus() {
+      if (!drawer) return;
+      var box = drawer.querySelector('#vtb-adjstat');
+      if (!box) return;
+      var h = '';
+      var bound = false, local = '';
+      try { bound = !!(state().b && state().b.bound); local = (state().b && state().b.summary) || ''; } catch (e) {}
+      if (VT_OFF) h += '本页：画面调整已关闭';
+      else if (bound && local) h += '本页：' + esc(local);
+      else h += '本页：未绑定视频';
+      if (lastRemote.summary) {
+        h += '<br>内嵌框' + (lastRemote.host ? '（' + esc(lastRemote.host) + '）' : '') + '：' + esc(lastRemote.summary);
+      }
+      setSafeHTML(box, h);
+    }
+
+    // App 启动台：每个入口只控制对应面板，不更改任何功能状态。
+    function appTile(id, icon, name, hint, color) {
+      return '<button type="button" class="vtb-app" id="vtb-app-' + id + '" data-vtb-app="' + id + '"' +
+        ' aria-controls="vtb-panel-' + id + '" aria-expanded="false">' +
+        '<span class="vtb-app-icon vtb-color-' + color + '" aria-hidden="true">' + icon + '</span>' +
+        '<span class="vtb-app-name">' + esc(name) + '</span><span class="vtb-app-hint">' + esc(hint) + '</span></button>';
+    }
+    function panelHead(icon, name, description, effect, color) {
+      return '<div class="vtb-card-head"><span class="vtb-card-icon vtb-color-' + color + '" aria-hidden="true">' + icon + '</span>' +
+        '<span class="vtb-card-copy"><span class="vtb-card-title">' + esc(name) + '</span><span class="vtb-card-sub">' + esc(description) + '</span></span>' +
+        (effect ? '<span class="vtb-live">' + esc(effect) + '</span>' : '') + '</div>';
+    }
+
+    function buildDrawer() {
+      drawer = document.createElement('div');
+      drawer.id = 'vtb-drawer';
+      setSafeHTML(drawer,
+        '<div class="vtb-head"><div class="vtb-brand"><span class="vtb-brand-icon">' + ICON_GEAR + '</span>' +
+        '<span class="vtb-brand-copy"><span class="vtb-eyebrow">VIDEO TOOLBOX</span>' +
+        '<span class="vtb-title">工具箱设置 <span class="vtb-ver">v' + esc(VTB_VERSION) + '</span></span></span></div>' +
+        '<button class="vtb-x" type="button" data-vtb-act="close" title="关闭" aria-label="关闭设置">' + ICON_CLOSE + '</button></div>' +
+        '<div class="vtb-body">' +
+        '<div class="vtb-intro"><div class="vtb-intro-title">你的工具，随心使用<span class="vtb-spark">✳</span></div>' +
+        '<div class="vtb-intro-desc">点击图标，展开对应功能的开关与设置。</div></div>' +
+        '<div class="vtb-app-grid" aria-label="功能列表">' +
+        appTile('fix', '◉', '破音修复', '音频', 'mint') +
+        appTile('awake', '☼', '屏幕常亮', '播放', 'amber') +
+        appTile('picture', '▣', '画面调整', '画面', 'blue') +
+        appTile('original', '♫', 'YT 原声', '音轨', 'purple') +
+        appTile('adblock', '✦', 'YT 去广告', '净化', 'rose') +
+        appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
+        (VTB_BLACKLIST ? appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose') : '') +
+        (VTB_BLACKLIST ? appTile('drive', '☁', '云端备份', 'Google', 'blue') : '') +
+        (VTB_PAGER ? appTile('pager', '⤓', '无限翻页', '自动加载', 'blue') : '') +
+        appTile('interface', '◐', '界面', '外观', 'slate') +
+        appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
+        '</div>' +
+        '<div class="vtb-app-empty" id="vtb-app-empty"><span class="vtb-empty-mark">✧</span><span>选择上方功能，查看详细设置</span></div>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-fix" data-vtb-panel="fix" aria-labelledby="vtb-app-fix" hidden>' +
+        panelHead('◉', '破音修复', '旧版 HLS 修复与站点声音守护', '刷新生效', 'mint') +
+        swRow('hlsfix_off', '破音修复', '升级旧版 hls，并启用声音守护') +
+        '<div class="vtb-group-label">声音守护</div>' +
+        '<div class="vtb-row"><span class="vtb-name">本域名守护<small id="vtb-myhost"></small></span>' +
+        '<button class="vtb-sw" id="vtb-wdsw" aria-label="本域名守护"></button></div>' +
+        '<div class="vtb-tip" id="vtb-wdlist" style="margin:2px 0"></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" data-vtb-act="reset-hosts">恢复内置名单</button></div>' +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-awake" data-vtb-panel="awake" aria-labelledby="vtb-app-awake" hidden>' +
+        panelHead('☼', '屏幕常亮', '播放时保持屏幕唤醒', '刷新生效', 'amber') +
+        swRow('hlsfix_nosleep_off', '屏幕常亮', '视频播放时保持屏幕常亮') +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-picture" data-vtb-panel="picture" aria-labelledby="vtb-app-picture" hidden>' +
+        panelHead('▣', '画面调整', '缩放、旋转和位置', '即时操作', 'blue') +
+        swRow('vt_off', '画面调整', '功能开关更改后需刷新页面') +
+        '<div class="vtb-tip vtb-status-line" id="vtb-adjstat"></div>' +
+        '<div class="vtb-group-label">缩放与镜像</div>' +
+        '<div class="vtb-btnrow">' + adjBtn('zoom-in', '＋ 放大') + adjBtn('zoom-out', '－ 缩小') + adjBtn('reset', '还原') + '</div>' +
+        '<div class="vtb-btnrow">' + adjBtn('flip-h', '左右镜像') + adjBtn('flip-v', '上下镜像') + '</div>' +
+        '<div class="vtb-group-label">旋转</div>' +
+        '<div class="vtb-btnrow">' + adjBtn('rot90-ccw', '⟲ 90°') + adjBtn('rot90-cw', '⟳ 90°') + adjBtn('rot-ccw', '↺ 5°') + adjBtn('rot-cw', '↻ 5°') + '</div>' +
+        '<div class="vtb-group-label">拉伸与移动</div>' +
+        '<div class="vtb-btnrow">' + adjBtn('str-w-out', '压扁') + adjBtn('str-w-in', '拉宽') + adjBtn('str-h-out', '压低') + adjBtn('str-h-in', '拉高') + '</div>' +
+        '<div class="vtb-btnrow">' + adjBtn('move-up', '↑ 上移') + adjBtn('move-down', '↓ 下移') + adjBtn('move-left', '← 左移') + adjBtn('move-right', '→ 右移') + '</div>' +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-original" data-vtb-panel="original" aria-labelledby="vtb-app-original" hidden>' +
+        panelHead('♫', 'YT 原声', '保留创作者的原始音轨', '刷新生效', 'purple') +
+        swRow('ytorig_off', 'YT 原声', '仅在 YouTube 生效，过滤自动配音') +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-adblock" data-vtb-panel="adblock" aria-labelledby="vtb-app-adblock" hidden>' +
+        panelHead('✦', 'YT 去广告', 'YouTube 播放与页面净化', '刷新生效', 'rose') +
+        swRow('ytad_off', 'YT 去广告', '仅在 YouTube 生效，含 SABR 恢复') +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-scroll" data-vtb-panel="scroll" aria-labelledby="vtb-app-scroll" hidden>' +
+        panelHead('↕', '自动滚屏', '让浏览随心而行', '即时生效', 'cyan') +
+        swRow('vtb_sc_off', '悬浮滚屏按钮', '页面可滚动时显示 ↑ / ↓（可按住自由拖拽）') +
+        swRow('vtb_sc_hover_off', '悬停自动滚动', '鼠标停留在 ↑ / ↓ 上连续平滑滚动') +
+        '<div class="vtb-row" style="padding-bottom:2px"><span class="vtb-name">悬停滚动速度<small>无级调节（2 ~ 100 像素/帧）</small></span>' +
+        '<span class="vtb-badge" id="vtb-sc-speed-val">' + esc(lsGet('vtb_sc_speed', '20')) + ' px</span></div>' +
+        '<div class="vtb-slider"><input type="range" class="vtb-range" id="vtb-sc-speed" aria-label="悬停滚动速度" min="2" max="100" step="1" value="' + esc(lsGet('vtb_sc_speed', '20')) + '"></div>' +
+        '<div class="vtb-tip" id="vtb-sc-pos-tip" style="margin-top:4px">按钮位置（支持直接按住按钮拖拽）</div>' +
+        '<div class="vtb-btnrow">' +
+        '<button class="vtb-act" data-vtb-act="sc-pos:bottom-right">右下角</button>' +
+        '<button class="vtb-act" data-vtb-act="sc-pos:right-center">右侧居中</button>' +
+        '<button class="vtb-act" data-vtb-act="sc-pos:left-bottom">左下角</button>' +
+        '</div></section>' +
+
+        (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-blacklist" data-vtb-panel="blacklist" aria-labelledby="vtb-app-blacklist" hidden>' +
+        panelHead('⊘', '影片黑名单', '只屏蔽自己标记的影片', '即时生效', 'rose') +
+        swRow('vtb_gqc_blacklist_off', '启用黑名单', '关闭后显示所有影片，不删除名单') +
+        '<div class="vtb-tip vtb-bl-note">在影片列表卡片点击「屏蔽」，或在详情、播放页标记当前影片。按影片编号隐藏整部作品，不阻止直接访问。</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-current" id="vtb-bl-current">标记当前影片</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-preview" id="vtb-bl-preview" aria-pressed="false">暂时显示已屏蔽影片</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">预览时以边框标记，点卡片上的「已屏蔽 · 解除」即可撤销；刷新后恢复隐藏。</div>' +
+        '<div class="vtb-group-label">已屏蔽 <span id="vtb-bl-count">0</span> 部影片</div>' +
+        '<div class="vtb-tip vtb-bl-note" id="vtb-bl-info">名单不在工具箱中展开显示。</div>' +
+        '<div class="vtb-bl-restore"><input id="vtb-bl-id" type="text" inputmode="numeric" aria-label="影片编号" placeholder="输入影片编号">' +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-remove">解除屏蔽</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单；可先导出副本。</div><div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button></div><div class="vtb-btnrow"><input type="file" id="vtb-bl-import" accept="application/json,.json" hidden><button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本（只增加）</button></div></section>' : '') +
+
+        (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
+        panelHead('☁', 'Google Drive', '连接自己的 Google 账号', '同步测试版', 'blue') +
+        '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">未连接 Google；黑名单保存在本地</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-connect">连接 Google</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">连接后会把黑名单同步到你的 Google Drive。短期令牌保存在脚本管理器中；过期后请重新连接。初次合并若遇到删除冲突，将暂停并保留本地数据。</div></section>' : '') +
+
+        (VTB_PAGER ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
+        panelHead('⤓', '无限翻页', '共青春影院动漫筛选列表', '即时生效', 'blue') +
+        swRow('vtb_gqc_pager_off', '自动加载下一页', '接近影片列表底部时自动追加') +
+        '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。</div></section>' : '') +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-interface" data-vtb-panel="interface" aria-labelledby="vtb-app-interface" hidden>' +
+        panelHead('◐', '界面', '调整工具箱按钮的外观', '即时生效', 'slate') +
+        swRow('vtb_ui_off', '迷你按钮', '缩成小圆点，点一下就展开', false, true) +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-diagnostics" data-vtb-panel="diagnostics" aria-labelledby="vtb-app-diagnostics" hidden>' +
+        panelHead('⋯', '状态调试', '查看运行情况与维护工具', '', 'grey') +
+        '<details class="vtb-sec vtb-sub"><summary>运行状态 · 本页</summary><div id="vtb-status"></div></details>' +
+        '<details class="vtb-sec vtb-sub vtb-debug-sub"><summary>调试与重置</summary>' +
+        swRow('hlsfix_debug', '调试日志', '在控制台打印各模块调试日志', true) +
+        '<div class="vtb-btnrow"><button class="vtb-act" data-vtb-act="reset-all">恢复全部默认</button></div></details>' +
+        '</section>' +
+        '</div>' +
+        '<div class="vtb-reload" id="vtb-reload">设置已更改，<a href="#" data-vtb-act="reload">点此刷新页面</a>生效</div>'
+      );
+      drAppend(drawer);
+
+      var mask = document.createElement('div');
+      mask.id = 'vtb-mask';
+      mask.addEventListener('click', closeDrawer);
+      drAppend(mask);
+
+      bindDrawer();
+      refreshStatus();
+      refreshWdUI();
+      refreshScUI();
+      refreshBlacklistUI();
+      refreshPagerUI();
+      refreshDriveUI();
+    }
+
+    function refreshBlacklistUI() {
+      if (!drawer || !VTB_BLACKLIST) return;
+      var count = drawer.querySelector('#vtb-bl-count');
+      var info = drawer.querySelector('#vtb-bl-info');
+      var currentBtn = drawer.querySelector('#vtb-bl-current');
+      var previewBtn = drawer.querySelector('#vtb-bl-preview');
+      if (previewBtn) {
+        var showing = VTB_BLACKLIST.preview();
+        previewBtn.disabled = !VTB_BLACKLIST.enabled();
+        previewBtn.setAttribute('aria-pressed', showing ? 'true' : 'false');
+        previewBtn.classList.toggle('vtb-sel', showing);
+        previewBtn.textContent = showing ? '退出预览，恢复隐藏' : '暂时显示已屏蔽影片';
+      }
+      if (!count || !currentBtn) return;
+      var items = VTB_BLACKLIST.read();
+      count.textContent = items ? String(items.length) : '不可读取';
+      if (info) info.textContent = items ? '名单不在工具箱中展开显示。可输入详情页链接中的影片编号解除屏蔽。' : '黑名单无法读取，请检查站点存储；现有数据不会被覆盖。';
+      var current = VTB_BLACKLIST.current();
+      var already = !!(current && items && items.some(function (x) { return x.id === current.id; }));
+      currentBtn.disabled = !current || !items || already;
+      currentBtn.textContent = !current ? '请在影片详情或播放页标记' : (already ? '当前影片已在黑名单' : '标记当前影片');
+    }
+
+    function refreshDriveUI() {
+      var box = drawer && drawer.querySelector('#vtb-drive-status');
+      if (box) box.textContent = driveStatus;
+    }
+    function driveDisconnected() {
+      win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel'));
+      driveStatus = '已断开本次连接；未撤销 Google 授权，本地名单保留'; refreshDriveUI();
+    }
+    function openDriveAuth() {
+      driveStatus = '正在打开 Google 授权；如无反应，请检查弹窗与脚本权限'; refreshDriveUI();
+      win.dispatchEvent(new CustomEvent('vtb-google-bridge-connect'));
+    }
+    win.addEventListener('vtb-google-bridge-status', function(ev) {
+      try {
+        var d = JSON.parse(ev.detail);
+        if (d.status === 'opened') driveStatus = '请在 Google 页面选择账号并授权';
+        else if (d.status === 'working') driveStatus = '授权成功，正在检查文件夹…';
+        else if (d.status === 'created') driveStatus = 'Google 已连接；正在准备同步';
+        else if (d.status === 'existing') driveStatus = 'Google 已连接；正在准备同步';
+        else if (d.status === 'syncing') driveStatus = '正在同步黑名单…';
+        else if (d.status === 'synced') driveStatus = '黑名单同步完成';
+        else if (d.status === 'sync-conflict') driveStatus = '首次同步有 ' + String(d.reason || '') + ' 部影片的屏蔽状态冲突，请选择处理方式';
+        else if (d.status === 'sync-error') driveStatus = '同步暂停：' + String(d.reason || '请重试');
+        else if (d.status === 'error') driveStatus = '操作未完成：' + String(d.reason || '请重试');
+        else return;
+        if (drawer) drawer.querySelectorAll('.vtb-drive-conflict').forEach(function(x){x.hidden=d.status!=='sync-conflict';});
+        refreshDriveUI();
+      } catch (_) {}
+    });
+
+    function refreshPagerUI() {
+      if (!drawer || !VTB_PAGER) return;
+      var st = drawer.querySelector('#vtb-pager-status');
+      var btn = drawer.querySelector('#vtb-pager-load');
+      if (st) st.textContent = VTB_PAGER.status();
+      if (btn) btn.disabled = !VTB_PAGER.canLoad();
+    }
+
+    function notifyAutoScrollCfg() {
+      try { document.dispatchEvent(new CustomEvent('__vtb_sc_cfg__')); } catch (e) {}
+    }
+
+    function refreshScUI() {
+      if (!drawer) return;
+      var curPos = lsGet('vtb_sc_pos', 'bottom-right');
+      var btns = drawer.querySelectorAll('[data-vtb-act^="sc-pos:"]');
+      for (var i = 0; i < btns.length; i++) {
+        var p = btns[i].getAttribute('data-vtb-act').slice(7);
+        btns[i].classList.toggle('vtb-sel', p === curPos);
+      }
+      var tip = drawer.querySelector('#vtb-sc-pos-tip');
+      if (tip) {
+        tip.textContent = curPos === 'custom'
+          ? '按钮位置：当前为自由拖拽坐标（点下方可复位预设）'
+          : '按钮位置（支持直接按住 ↑ / ↓ 自由拖拽）';
+      }
+      var sp = parseInt(lsGet('vtb_sc_speed', '20'), 10);
+      if (!Number.isFinite(sp)) sp = 20;
+      sp = Math.min(100, Math.max(2, sp));
+      var rng = drawer.querySelector('#vtb-sc-speed');
+      if (rng && document.activeElement !== rng) rng.value = String(sp);
+      var badge = drawer.querySelector('#vtb-sc-speed-val');
+      if (badge) badge.textContent = sp + ' px';
+    }
+
+    function vtbToast(msg) {
+      var t = drById(drRoot(), 'vtb-toast');
+      if (!t) {
+        t = document.createElement('div');
+        t.id = 'vtb-toast';
+        if (!drAppend(t)) return;
+      }
+      t.textContent = msg;
+      t.classList.add('vtb-show');
+      NATIVE.clearTimeout(t._timer);
+      t._timer = NATIVE.setTimeout(function () { t.classList.remove('vtb-show'); }, 2200);
+    }
+
+    function markReload() {
+      var r = drawer ? drawer.querySelector('#vtb-reload') : null;
+      if (r) r.classList.add('vtb-show');
+    }
+
+    function bindDrawer() {
+      var wdsw = drawer.querySelector('#vtb-wdsw');
+      if (wdsw) wdsw.addEventListener('click', onWdToggle);
+      var scRange = drawer.querySelector('#vtb-sc-speed');
+      if (scRange) {
+        scRange.addEventListener('input', function () {
+          var v = parseInt(scRange.value, 10);
+          if (!Number.isFinite(v)) v = 20;
+          v = Math.min(100, Math.max(2, v));
+          lsSet('vtb_sc_speed', String(v));
+          var badge = drawer.querySelector('#vtb-sc-speed-val');
+          if (badge) badge.textContent = v + ' px';
+          notifyAutoScrollCfg();
+        });
+      }
+      drawer.addEventListener('change', async function(e){
+        var target=e.target;
+        if(!target||target.id!=='vtb-bl-import'||!VTB_BLACKLIST||!target.files||!target.files[0])return;
+        var file=target.files[0];target.value='';
+        if(file.size>64*1024*1024){vtbToast('副本过大，未导入');return;}
+        var incoming;
+        try {incoming=JSON.parse(await file.text());} catch (_) {vtbToast('副本格式无效，未导入');return;}
+        if(!Array.isArray(incoming)||incoming.length>100000||!incoming.every(function(x){return x&&typeof x.id==='string'&&/^\d{1,32}$/.test(x.id)&&typeof x.title==='string'&&x.title.length<=200;})){vtbToast('副本内容无效，未导入');return;}
+        var added=await VTB_BLACKLIST.bulkAdd(incoming);
+        if(added===null){vtbToast('导入未完成，原有名单未被删除');return;}
+        vtbToast('已增加 '+added+' 部影片；未删除原有名单');
+      });
+      drawer.addEventListener('click', async function (e) {
+        var app = e.target.closest('[data-vtb-app]');
+        if (app && drawer.contains(app)) {
+          var chosen = app.getAttribute('data-vtb-app');
+          var opening = app.getAttribute('aria-expanded') !== 'true';
+          var tiles = drawer.querySelectorAll('[data-vtb-app]');
+          var panels = drawer.querySelectorAll('[data-vtb-panel]');
+          for (var i = 0; i < tiles.length; i++) {
+            var selected = opening && tiles[i] === app;
+            tiles[i].setAttribute('aria-expanded', selected ? 'true' : 'false');
+            tiles[i].classList.toggle('vtb-app-selected', selected);
+          }
+          for (var j = 0; j < panels.length; j++) {
+            panels[j].hidden = !(opening && panels[j].getAttribute('data-vtb-panel') === chosen);
+          }
+          var empty = drawer.querySelector('#vtb-app-empty');
+          if (empty) empty.hidden = opening;
+          return;
+        }
+        var sw = e.target.closest('[data-vtb-sw]');
+        if (sw) {
+          var key = sw.getAttribute('data-vtb-sw');
+          if (key === 'hlsfix_debug') {
+            var on = lsGet(key, '0') !== '1';
+            if (on) lsSet(key, '1'); else lsDel(key);
+            sw.classList.toggle('vtb-on', on);
+            vtbToast(on ? '调试日志已开启（刷新后生效）' : '调试日志已关闭');
+          } else if (key === 'vtb_ui_off') {
+            var toMini = lsGet(key, '0') !== '1';
+            if (toMini) lsSet(key, '1'); else lsDel(key);
+            sw.classList.toggle('vtb-on', toMini);
+            uiMini = toMini;
+            applyMini();
+            vtbToast(toMini ? '已切换为迷你按钮，点圆点可展开' : '已恢复标准按钮');
+          } else if (key === 'vtb_gqc_pager_off' && VTB_PAGER) {
+            var pagerWasOff = lsGet(key, '0') === '1';
+            try {
+              if (pagerWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', pagerWasOff);
+              document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
+              vtbToast(pagerWasOff ? '自动翻页已开启' : '自动翻页已暂停');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_gqc_blacklist_off' && VTB_BLACKLIST) {
+            var blWasOff = lsGet(key, '0') === '1';
+            try {
+              if (blWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', blWasOff);
+              document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
+              vtbToast(blWasOff ? '影片黑名单已启用' : '影片黑名单已暂停，名单仍保留');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_sc_off' || key === 'vtb_sc_hover_off') {
+            var wasOff = lsGet(key, '0') === '1';
+            if (wasOff) { lsDel(key); sw.classList.add('vtb-on'); }
+            else { lsSet(key, '1'); sw.classList.remove('vtb-on'); }
+            notifyAutoScrollCfg();
+            refreshStatus();
+            if (key === 'vtb_sc_off') {
+              vtbToast(wasOff ? '自动滚屏按钮已开启' : '自动滚屏按钮已隐藏');
+            } else {
+              vtbToast(wasOff ? '悬停自动滚动已开启' : '已切换为仅点击直达模式');
+            }
+          } else {
+            var off = lsGet(key, '0') === '1';
+            if (off) { lsDel(key); sw.classList.add('vtb-on'); }
+            else { lsSet(key, '1'); sw.classList.remove('vtb-on'); }
+            markReload();
+          }
+          return;
+        }
+        var act = e.target.closest('[data-vtb-act]');
+        if (!act) return;
+        var a = act.getAttribute('data-vtb-act');
+        if (a === 'close') closeDrawer();
+        else if (a === 'drive-connect' && VTB_BLACKLIST) { openDriveAuth(); }
+        else if (a === 'drive-disconnect' && VTB_BLACKLIST) { driveDisconnected(); }
+        else if ((a === 'drive-choose-local' || a === 'drive-choose-cloud') && VTB_BLACKLIST) { var mode=a==='drive-choose-local'?'local':'cloud'; var msg=mode==='local'?'冲突影片将重新加入屏蔽并同步到云端，确定？':'冲突影片将按云端记录解除屏蔽，确定？'; if(win.confirm(msg)) VTB_BLACKLIST.resolveSyncConflict(mode); }
+        else if (a === 'pager-load' && VTB_PAGER) { VTB_PAGER.load(); }
+        else if (a === 'bl-preview' && VTB_BLACKLIST) {
+          if (!VTB_BLACKLIST.enabled()) { vtbToast('请先启用黑名单'); return; }
+          var showingBlocked = !VTB_BLACKLIST.preview();
+          VTB_BLACKLIST.setPreview(showingBlocked);
+          if (showingBlocked) closeDrawer();
+          vtbToast(showingBlocked ? '已显示并标记屏蔽影片，点击卡片上的解除按钮' : '已退出预览，屏蔽影片重新隐藏');
+        }
+        else if (a === 'bl-remove' && VTB_BLACKLIST) {
+          var input = drawer.querySelector('#vtb-bl-id');
+          var id = input ? input.value.trim() : '';
+          var stored = VTB_BLACKLIST.read();
+          if (!/^\d+$/.test(id)) vtbToast('请输入影片编号，例如 359525');
+          else if (!stored) vtbToast('黑名单无法读取，请检查站点存储');
+          else if (!stored.some(function (x) { return x.id === id; })) vtbToast('黑名单中没有这个影片编号');
+          else if (await VTB_BLACKLIST.change(id, '', true)) { input.value = ''; vtbToast('已解除该影片的屏蔽'); }
+          else vtbToast('无法保存黑名单，请检查站点存储');
+        }
+        else if (a === 'bl-import' && VTB_BLACKLIST) { var fileInput=drawer.querySelector('#vtb-bl-import'); if(fileInput)fileInput.click(); }
+        else if (a === 'bl-export' && VTB_BLACKLIST) {
+          var backup=VTB_BLACKLIST.read();
+          if(!backup){vtbToast('名单无法读取，未导出');return;}
+          try {
+            var blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+            link.href=url;link.download='video-toolbox-blacklist-backup.json';link.style.display='none';document.body.appendChild(link);link.click();link.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);
+            vtbToast('已导出本地名单副本');
+          } catch (_) { vtbToast('导出失败，请检查浏览器下载权限'); }
+        }
+        else if (a === 'bl-current' && VTB_BLACKLIST) {
+          var cur = VTB_BLACKLIST.current();
+          if (cur && await VTB_BLACKLIST.change(cur.id, cur.title, false)) vtbToast('已标记当前影片，列表中将隐藏');
+          else vtbToast('无法标记，请检查站点存储');
+        }
+        else if (a.indexOf('adj:') === 0) sendAct(a.slice(4));
+        else if (a.indexOf('sc-pos:') === 0) {
+          var nextPos = a.slice(7);
+          lsSet('vtb_sc_pos', nextPos);
+          lsDel('vtb_sc_xy');
+          notifyAutoScrollCfg();
+          refreshScUI();
+          refreshStatus();
+          var posNames = { 'bottom-right': '右下角', 'right-center': '右侧居中', 'left-bottom': '左下角' };
+          vtbToast('滚屏按钮已移至：' + (posNames[nextPos] || nextPos));
+        }
+        else if (a === 'reload') { e.preventDefault(); location.reload(); }
+        else if (a === 'reset-hosts') {
+          lsDel('hlsfix_hosts');
+          refreshWdUI();
+          vtbToast('已恢复内置名单（刷新生效）');
+          markReload();
+        }
+        else if (a === 'reset-all') {
+          ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
+           'hlsfix_hosts', 'hlsfix_debug', 'vtb_ui_off',
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off'].forEach(lsDel);
+          uiMini = false;
+          applyMini();
+          ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off'].forEach(function (k) {
+            var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
+            if (btn) btn.classList.add('vtb-on');
+          });
+          var dbg = drawer.querySelector('[data-vtb-sw="hlsfix_debug"]');
+          if (dbg) dbg.classList.remove('vtb-on');
+          var mini = drawer.querySelector('[data-vtb-sw="vtb_ui_off"]');
+          if (mini) mini.classList.remove('vtb-on');
+          notifyAutoScrollCfg();
+          if (VTB_BLACKLIST) document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
+          if (VTB_PAGER) document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
+          refreshWdUI();
+          refreshScUI();
+          refreshStatus();
+          vtbToast('设置已恢复默认；黑名单保留（部分刷新生效）');
+          markReload();
+        }
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && drawerOpen) closeDrawer();
+      });
+      document.addEventListener('__vtb_bl_change__', refreshBlacklistUI);
+      document.addEventListener('__vtb_pager_change__', refreshPagerUI);
+      document.addEventListener('__vtb_state__', function () {
+        if (drawerOpen) { refreshStatus(); updateAdjStatus(); refreshScUI(); }
+      });
+    }
+
+    function refreshStatus() {
+      var box = drawer && drawer.querySelector('#vtb-status');
+      if (box) setSafeHTML(box, statusHtml());
+    }
+
+    function openDrawer() {
+      if (!drawer) buildDrawer();
+      refreshStatus();
+      refreshScUI();
+      refreshBlacklistUI();
+      refreshPagerUI();
+      refreshDriveUI();
+      lastRemote.host = ''; lastRemote.summary = '';
+      updateAdjStatus();
+      pullRemoteState();
+      drawer.classList.add('vtb-show');
+      var mask = drById(drRoot(), 'vtb-mask');
+      if (mask) mask.classList.add('vtb-show');
+      if (uiMini && fab) fab.classList.add('vtb-peek');
+      drawerOpen = true;
+    }
+    function closeDrawer() {
+      if (drawer) drawer.classList.remove('vtb-show');
+      var mask = drById(drRoot(), 'vtb-mask');
+      if (mask) mask.classList.remove('vtb-show');
+      drawerOpen = false;
+      if (uiMini && fab) fab.classList.remove('vtb-peek');
+    }
+
+    function applyMini() {
+      if (!fab) return;
+      fab.classList.toggle('vtb-mini', uiMini);
+      if (!uiMini) fab.classList.remove('vtb-peek');
+      fab.title = uiMini ? '视频工具箱设置（点一下展开）' : '视频工具箱设置';
+    }
+
+    function init() {
+      injectStyle();
+      fab = document.createElement('div');
+      fab.id = 'vtb-fab';
+      setSafeHTML(fab, ICON_GEAR);
+      fab.addEventListener('click', function () {
+        if (uiMini && !fab.classList.contains('vtb-peek')) {
+          fab.classList.add('vtb-peek');
+          return;
+        }
+        if (drawerOpen) closeDrawer(); else openDrawer();
+      });
+      fab.addEventListener('mouseenter', function () {
+        if (!uiMini) return;
+        if (peekTimer) { NATIVE.clearTimeout(peekTimer); peekTimer = null; }
+        fab.classList.add('vtb-peek');
+      });
+      fab.addEventListener('mouseleave', function () {
+        if (!uiMini || drawerOpen) return;
+        if (peekTimer) NATIVE.clearTimeout(peekTimer);
+        peekTimer = NATIVE.setTimeout(function () {
+          if (!drawerOpen && fab) fab.classList.remove('vtb-peek');
+        }, 350);
+      });
+      drAppend(fab);
+      applyMini();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  })();
+
+  try { console.log('[视频工具箱] 已加载 v' + VTB_VERSION + '：破音修复 · 屏幕常亮 · 画面调整 · YT 原声 · YT 去广告 · 自动滚屏（右下角齿轮打开设置）'); } catch (e) {}
+})();
+
+})();
