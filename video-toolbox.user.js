@@ -2,9 +2,9 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.12.2
-// @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
-// @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
+// @version      3.13.0
+// @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
+// @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
@@ -419,7 +419,7 @@ const {acceptInTrustedFrame}=HANDOFF;
 const {startWorker}=MAIL;
 const {buildWorker}=WORKER;
 function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,allowTop}){
-  if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox-auth/callback.html')throw Error('Refused untrusted frame');
+  if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox/callback.html')throw Error('Refused untrusted frame');
   // A top-level worker runs only in the dedicated background tab this script opened
   // for its own callback origin; the token still never leaves that origin.
   if(isTop&&allowTop!==true)throw Error('Refused untrusted frame');
@@ -724,9 +724,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 /* Trusted OAuth callback and hidden worker. No token enters the site DOM. */
 (function(){
  const CLIENT='948903110874-lo5bq1ghngv9sljhbt18f2j2jfpeu1lo.apps.googleusercontent.com';
- const REDIRECT='https://gt-not-gd.github.io/video-toolbox-auth/callback.html';
+ const REDIRECT='https://gt-not-gd.github.io/video-toolbox/callback.html';
  const SCOPE='https://www.googleapis.com/auth/drive.file',PENDING='oauth_pending',RESULT='oauth_result';
- const callback=location.origin==='https://gt-not-gd.github.io'&&location.pathname==='/video-toolbox-auth/callback.html';
+ const callback=location.origin==='https://gt-not-gd.github.io'&&location.pathname==='/video-toolbox/callback.html';
  const SITE_HOST=/^(?:www\.)?gqc2\.top$/i;
  const STATE_KEY='vtb_drive_state_v1',LINKED_KEY='vtb_drive_linked_v1';
  let top=false;try{top=window.top===window;}catch(_){}
@@ -854,7 +854,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      workerFallback=null;
      if(PRIVATE_SYNC.send)return;
      try{createWorkerTab(wid);}catch(_){}
-   },4500);
+   },2500);
    return wid;
  }
  // 只在共青春影院提前挂好内嵌框架；其它站点按需创建，避免多余请求。
@@ -884,7 +884,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    let wid=existingWid;
    if(!wid){
      // 共青春影院可挂隐藏框架；其它站点（含 Google）直接用后台标签页，避免主题页面 CSP 造成重复通道。
-     try{wid=(silent||!SITE_HOST.test(location.hostname))?createWorkerTab():armWorker();}
+     // 一律先挂隐藏 iframe；只有框架被页面 CSP 拦下时，armWorker 才退回后台标签页。
+   try{wid=armWorker();}
      catch(_){emit({status:'error',reason:'无法创建后台连接'});return null;}
    }
    try{GM_setValue(PENDING,{state:state,created:Date.now(),worker:wid,silent:!!silent});}catch(_){}
@@ -980,7 +981,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      // 授权记录还在浏览器里：静默续期，不需要用户再点一次「连接 Google」。
      const ready=waitReady(Math.max(wait,20000),true);
      let wid;
-     try{wid=createWorkerTab();}catch(e){return Promise.reject(e);}
+     try{wid=armWorker();}catch(e){return Promise.reject(e);}
      startAuth(true,wid);
      return ready;
    }
@@ -1000,9 +1001,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 (function () {
   'use strict';
 
-  if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
+  if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.12.2';
+  var VTB_VERSION = '3.13.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
