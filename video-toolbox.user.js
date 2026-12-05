@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.11.1
+// @version      3.12.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -972,7 +972,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.11.1';
+  var VTB_VERSION = '3.12.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6412,8 +6412,9 @@ return IndexedLedger;
     function record(el) {
       var rec = recs.get(el);
       if (!rec) {
-        rec = { el: el, sig: '', action: '', hidden: false, oldDisplay: '', oldPriority: '', chip: null, btn: null,
-          positioned: false, oldPosition: '', oldPositionPriority: '', outlined: false, oldOutline: '', oldOutlinePriority: '', oldOffset: '', oldOffsetPriority: '' };
+        rec = { el: el, sig: '', action: '', hidden: false, oldDisplay: '', oldPriority: '', undo: null, btn: null,
+          positioned: false, oldPosition: '', oldPositionPriority: '', outlined: false, outlineColor: '',
+          oldOutline: '', oldOutlinePriority: '', oldOffset: '', oldOffsetPriority: '' };
         recs.set(el, rec);
       }
       return rec;
@@ -6433,19 +6434,24 @@ return IndexedLedger;
       }
       rec.hidden = false;
     }
-    function outline(rec, on) {
+    function outline(rec, on, color) {
+      var want = color || '#6f7bff';
       if (on) {
-        if (rec.outlined) return;
-        rec.oldOutline = rec.el.style.getPropertyValue('outline');
-        rec.oldOutlinePriority = rec.el.style.getPropertyPriority('outline');
-        rec.oldOffset = rec.el.style.getPropertyValue('outline-offset');
-        rec.oldOffsetPriority = rec.el.style.getPropertyPriority('outline-offset');
-        rec.el.style.setProperty('outline', '2px solid #6f7bff', 'important');
+        if (rec.outlined && rec.outlineColor === want) return;
+        if (!rec.outlined) {
+          rec.oldOutline = rec.el.style.getPropertyValue('outline');
+          rec.oldOutlinePriority = rec.el.style.getPropertyPriority('outline');
+          rec.oldOffset = rec.el.style.getPropertyValue('outline-offset');
+          rec.oldOffsetPriority = rec.el.style.getPropertyPriority('outline-offset');
+          rec.outlined = true;
+        }
+        rec.el.style.setProperty('outline', '2px solid ' + want, 'important');
         rec.el.style.setProperty('outline-offset', '2px', 'important');
-        rec.outlined = true;
+        rec.outlineColor = want;
         return;
       }
       if (!rec.outlined) return;
+      rec.outlineColor = '';
       if (rec.el.style.getPropertyPriority('outline') === 'important') {
         if (rec.oldOutline) rec.el.style.setProperty('outline', rec.oldOutline, rec.oldOutlinePriority);
         else rec.el.style.removeProperty('outline');
@@ -6462,23 +6468,43 @@ return IndexedLedger;
       applyRules(list.join('\n'));
       return true;
     }
-    function setChip(rec, item) {
-      if (rec.chip || !item.urls.length) return;
+    function ensurePositioned(rec) {
+      if (rec.positioned) return;
+      var cs = null;
+      try { cs = getComputedStyle(rec.el).position; } catch (_) {}
+      if (!cs || cs === 'static') {
+        rec.oldPosition = rec.el.style.getPropertyValue('position');
+        rec.oldPositionPriority = rec.el.style.getPropertyPriority('position');
+        rec.el.style.setProperty('position', 'relative');
+        rec.positioned = true;
+      }
+    }
+    function releasePosition(rec) {
+      if (!rec.positioned) return;
+      if (rec.el.style.getPropertyValue('position') === 'relative') {
+        if (rec.oldPosition) rec.el.style.setProperty('position', rec.oldPosition, rec.oldPositionPriority);
+        else rec.el.style.removeProperty('position');
+      }
+      rec.positioned = false;
+    }
+    // 预览模式下，被屏蔽条目右上角直接给一个「解除」按钮，不再插入提示条。
+    function setUndo(rec, item) {
+      if (rec.undo || !item.urls.length) return;
       var host = hostOf(item.urls[0]);
-      var chip = document.createElement('div');
-      chip.setAttribute('data-vtb-ubl-chip', '');
-      chip.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 6px;padding:6px 10px;border:1px dashed rgba(150,150,150,.45);border-radius:8px;font:12px/1.4 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;color:#8a8f98;';
-      var label = document.createElement('span');
-      label.textContent = '已屏蔽：' + (host || '命中的站点');
-      chip.appendChild(label);
-      var undo = document.createElement('button');
-      undo.type = 'button';
-      undo.textContent = '解除';
-      undo.style.cssText = 'padding:2px 8px;border:1px solid rgba(150,150,150,.5);border-radius:6px;background:transparent;color:inherit;font:11px sans-serif;cursor:pointer;';
-      undo.addEventListener('click', function (ev) {
+      if (!host) return;
+      ensurePositioned(rec);
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = '解除';
+      b.title = '解除 ' + host + ' 的屏蔽';
+      b.setAttribute('data-vtb-ubl-undo', '');
+      b.style.cssText = 'position:absolute;top:6px;right:6px;z-index:61;padding:3px 10px;border-radius:999px;' +
+        'border:1px solid rgba(240,138,75,.55);background:rgba(255,249,242,.96);color:#8a4a17;' +
+        'font:11px/1.4 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;cursor:pointer;' +
+        'box-shadow:0 1px 4px rgba(0,0,0,.18);';
+      b.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        if (!host) return;
         var exact = matchingBlockLines(item.urls[0], item.title).filter(function (line) {
           return line === '*://*.' + host + '/*' || line === '*://' + host + '/*';
         });
@@ -6490,14 +6516,13 @@ return IndexedLedger;
           vtbToastLocal('已解除 ' + host + '，规则已加入「解除屏蔽」');
         }
       });
-      chip.appendChild(undo);
-      var parent = rec.el.parentNode;
-      if (parent) parent.insertBefore(chip, rec.el.nextSibling);
-      rec.chip = chip;
+      rec.el.appendChild(b);
+      rec.undo = b;
     }
-    function clearChip(rec) {
-      if (rec.chip && rec.chip.parentNode) rec.chip.parentNode.removeChild(rec.chip);
-      rec.chip = null;
+    function clearUndo(rec) {
+      if (rec.undo && rec.undo.parentNode) rec.undo.parentNode.removeChild(rec.undo);
+      rec.undo = null;
+      if (!rec.btn) releasePosition(rec);
     }
     function vtbToastLocal(msg) {
       try { document.dispatchEvent(new CustomEvent('__vtb_ubl_toast__', { detail: String(msg) })); } catch (_) {}
@@ -6506,16 +6531,7 @@ return IndexedLedger;
       if (rec.btn || !item.urls.length) return;
       var host = hostOf(item.urls[0]);
       if (!host) return;
-      if (!rec.positioned) {
-        var cs = null;
-        try { cs = getComputedStyle(rec.el).position; } catch (_) {}
-        if (!cs || cs === 'static') {
-          rec.oldPosition = rec.el.style.getPropertyValue('position');
-          rec.oldPositionPriority = rec.el.style.getPropertyPriority('position');
-          rec.el.style.setProperty('position', 'relative');
-          rec.positioned = true;
-        }
-      }
+      ensurePositioned(rec);
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = '⊘';
@@ -6537,34 +6553,28 @@ return IndexedLedger;
     function clearButton(rec) {
       if (rec.btn && rec.btn.parentNode) rec.btn.parentNode.removeChild(rec.btn);
       rec.btn = null;
-      if (rec.positioned) {
-        if (rec.el.style.getPropertyValue('position') === 'relative') {
-          if (rec.oldPosition) rec.el.style.setProperty('position', rec.oldPosition, rec.oldPositionPriority);
-          else rec.el.style.removeProperty('position');
-        }
-        rec.positioned = false;
-      }
+      if (!rec.undo) releasePosition(rec);
     }
 
     function applyAction(rec, action, item) {
       var images = VTB_GOOGLE.category() === 'images';
       if (action === 'block') {
         if (preview) {
-          // 预览：不隐藏，只描边提示，方便逐条确认是否解除。
+          // 预览：条目带琥珀描边回来，右上角直接给「解除」，不在页面上另占一行。
           show(rec);
-          outline(rec, true);
+          outline(rec, true, '#f08a4b');
           clearButton(rec);
-          if (!images) setChip(rec, item);
+          if (!images) setUndo(rec, item);
         } else {
           // 平时彻底隐藏：不留下任何「已屏蔽」提示条，需要时用预览开关再看。
           hide(rec);
           outline(rec, false);
           clearButton(rec);
-          clearChip(rec);
+          clearUndo(rec);
         }
       } else {
         show(rec);
-        clearChip(rec);
+        clearUndo(rec);
         outline(rec, action === 'highlight');
         if (buttonsOn()) setButton(rec, item);
         else clearButton(rec);
@@ -6591,8 +6601,8 @@ return IndexedLedger;
           if (rec.sig !== sig) {
             rec.sig = sig;
             applyAction(rec, action, item);
-          } else if (rec.action === 'block' && preview && !rec.chip && VTB_GOOGLE.category() !== 'images') {
-            setChip(rec, item);
+          } else if (rec.action === 'block' && preview && !rec.undo && VTB_GOOGLE.category() !== 'images') {
+            setUndo(rec, item);
           } else if (rec.action !== 'block' && buttonsOn() && !rec.btn) {
             setButton(rec, item);
           }
@@ -6603,7 +6613,7 @@ return IndexedLedger;
           if (!on || !el.isConnected || !seen.has(el)) {
             show(rec);
             outline(rec, false);
-            clearChip(rec);
+            clearUndo(rec);
             clearButton(rec);
             recs.delete(el);
           }
@@ -7686,7 +7696,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-status-line" id="vtb-ubl-status">正在读取规则…</div>' +
         '<div class="vtb-row"><div class="vtb-name">暂时显示被屏蔽的结果<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
         '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示被屏蔽的结果" data-vtb-act="ubl-preview" id="vtb-ubl-preview"></button></div>' +
-        '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」。被屏蔽的条目平时整条隐藏，想解除时先打开上面的预览，它们会带着「解除」出现。规则内容与备份统一放在「云端备份」里。</div>' +
+        '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」。被屏蔽的条目平时整条隐藏，想解除时先打开上面的预览，被屏蔽条目的右上角会出现「解除」按钮。规则内容与备份统一放在「云端备份」里。</div>' +
         '</section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
         ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
