@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.11.0
+// @version      3.11.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -972,7 +972,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.11.0';
+  var VTB_VERSION = '3.11.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6556,10 +6556,11 @@ return IndexedLedger;
           clearButton(rec);
           if (!images) setChip(rec, item);
         } else {
+          // 平时彻底隐藏：不留下任何「已屏蔽」提示条，需要时用预览开关再看。
           hide(rec);
           outline(rec, false);
           clearButton(rec);
-          if (!images) setChip(rec, item);
+          clearChip(rec);
         }
       } else {
         show(rec);
@@ -6590,7 +6591,7 @@ return IndexedLedger;
           if (rec.sig !== sig) {
             rec.sig = sig;
             applyAction(rec, action, item);
-          } else if (rec.action === 'block' && !rec.chip && VTB_GOOGLE.category() !== 'images') {
+          } else if (rec.action === 'block' && preview && !rec.chip && VTB_GOOGLE.category() !== 'images') {
             setChip(rec, item);
           } else if (rec.action !== 'block' && buttonsOn() && !rec.btn) {
             setButton(rec, item);
@@ -7685,7 +7686,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-status-line" id="vtb-ubl-status">正在读取规则…</div>' +
         '<div class="vtb-row"><div class="vtb-name">暂时显示被屏蔽的结果<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
         '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示被屏蔽的结果" data-vtb-act="ubl-preview" id="vtb-ubl-preview"></button></div>' +
-        '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」，或在被屏蔽的条目里点「解除」。规则内容与备份统一放在「云端备份」里，这里不再单独保留编辑器和同步入口。</div>' +
+        '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」。被屏蔽的条目平时整条隐藏，想解除时先打开上面的预览，它们会带着「解除」出现。规则内容与备份统一放在「云端备份」里。</div>' +
         '</section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
         ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
