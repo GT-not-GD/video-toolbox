@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.21.0
+// @version      3.21.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -695,8 +695,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *
  * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E·M 仅在 YouTube 生效。
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
- * YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满浏览器窗口，顶栏隐藏、鼠标移到顶部才出现，
- *   Esc 临时退出（再点一次影院模式即恢复）。配置键：vtb_yt_webfs_off（值为 1 关闭）。
+ * YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满第一屏，继续往下滚就能看到简介和评论区；
+ *   顶栏隐藏、鼠标移到顶部才出现，Esc 临时退出（再点一次影院模式即恢复）。
+ *   配置键：vtb_yt_webfs_off（值为 1 关闭）。
  * YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
  *   列表上方一条提示里带「显示看过的 / 显示会员专享」按钮，可临时显示。
  *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
@@ -1184,7 +1185,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.21.0';
+  var VTB_VERSION = '3.21.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7334,22 +7335,27 @@ return IndexedLedger;
 
     var OFF = 'vtb_yt_webfs_off';
     var active = false, suppressed = false, barTimer = null, box = null, painted = [], paintedSig = '';
+    // 播放器占满第一屏但留在正常文档流里：继续往下滚就能看到简介和评论。
     var BOX_PROPS = {
-      position: 'fixed', top: '0', left: '0', right: '0', bottom: '0',
+      position: 'relative', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto',
       width: '100vw', height: '100vh', 'max-width': 'none', 'max-height': 'none',
-      margin: '0', 'border-radius': '0', 'z-index': '2147482000', background: '#000'
+      margin: '0', 'border-radius': '0', 'z-index': '0', background: '#000'
     };
     var FILL_PROPS = { width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none', 'border-radius': '0' };
     var CSS =
-      'html.vtb-webfs{overflow:hidden!important;}' +
+      'html.vtb-webfs{overflow-x:hidden!important;overflow-y:auto!important;}' +
       'html.vtb-webfs #masthead-container{position:fixed!important;top:0!important;left:0!important;right:0!important;' +
         'width:auto!important;z-index:2147482400!important;opacity:0!important;pointer-events:none!important;' +
         'transition:opacity .16s ease!important;}' +
       'html.vtb-webfs.vtb-bar #masthead-container{opacity:1!important;pointer-events:auto!important;}' +
       'html.vtb-webfs ytd-masthead{background:#0f0f0f!important;}' +
       'html.vtb-webfs #page-manager{margin-top:0!important;}' +
+      'html.vtb-webfs ytd-watch-flexy #primary,html.vtb-webfs ytd-watch-flexy #primary-inner{' +
+        'width:100%!important;max-width:100%!important;}' +
+      'html.vtb-webfs ytd-watch-flexy #below{' +
+        'display:block!important;width:100%!important;max-width:1400px!important;margin:0 auto!important;' +
+        'padding:0 24px!important;box-sizing:border-box!important;}' +
       'html.vtb-webfs ytd-watch-flexy #secondary,' +
-      'html.vtb-webfs ytd-watch-flexy #below,' +
       'html.vtb-webfs ytd-watch-flexy #chat,' +
       'html.vtb-webfs ytd-watch-flexy #chat-container,' +
       'html.vtb-webfs ytd-watch-flexy #related{display:none!important;}';
@@ -7432,6 +7438,11 @@ return IndexedLedger;
         ensureStyle();
         try { de.classList.add('vtb-webfs'); } catch (_) {}
         paintPlayer();
+        // 让 YouTube 按新尺寸重算画面，否则偶尔会留一块黑边。
+        try {
+          win.dispatchEvent(new Event('resize'));
+          NATIVE.setTimeout(function () { try { win.dispatchEvent(new Event('resize')); } catch (_) {} }, 300);
+        } catch (_) {}
       } else {
         unpaintAll();
         box = null;
