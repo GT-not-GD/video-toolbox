@@ -7,7 +7,7 @@
 ## 安装脚本
 
 1. 在浏览器中安装并启用 [Tampermonkey](https://www.tampermonkey.net/)。
-2. 点击 **[安装视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js)**，在 Tampermonkey 页面确认安装。
+2. 点击 **[安装视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js)**，在 Tampermonkey 页面确认安装。
 3. 如果之前安装过视频工具箱，请更新或覆盖原脚本，不要同时启用两个版本。脚本带有 `@updateURL`／`@downloadURL`，每次发布都会提高 `@version`，Tampermonkey 会按自身设置（默认每 24 小时一次）自动检查更新；也可以在管理面板里点「检查更新」立即拉取。更新是否生效，看设置抽屉最下方「诊断」里的**脚本版本**。
 
 也可以先在仓库中[查看脚本源码](./video-toolbox.user.js)。脚本包含视频画面调整、屏幕常亮、自动滚屏、YouTube 相关功能、Google 搜索页的无限翻页与站点屏蔽，以及共青春影院的影片黑名单和动漫列表自动翻页。脚本会在多个网站运行；具体功能按站点生效。
@@ -46,7 +46,9 @@
 3. 选择自己的 Google 账号，阅读权限说明后授权。
 4. 返回工具箱，查看连接和同步状态。授权回调标签页通常会自动关闭；如果没有关闭，可以手动关闭。
 
-> 授权过程中如果标签页一闪而过的是 GitHub 的 404 页面：那只是回调页的地址（仓库曾改名，旧的 Pages 路径不再有真实页面），工具箱的脚本仍会在这个地址上完成握手，并把页面换成自己的提示页；连接本身不受影响。想彻底去掉这个 404，可以在 Google Cloud Console 为 OAuth 客户端补上新的回调地址 `https://gt-not-gd.github.io/video-toolbox/callback.html`（或把 `video-toolbox-auth` 这个仓库名的 Pages 重新建起来），然后更新脚本里的回调地址。
+> 回调页现在是 `https://gt-not-gd.github.io/video-toolbox/callback.html`（仓库改名后 Pages 地址同步变化），授权完成后该标签页会自己关闭。如果页面偶然 404，工具箱的脚本仍会在同一地址完成握手，并把 404 换成自己的提示页，连接不受影响。
+>
+> 后台同步优先在**隐藏 iframe** 里进行，不会给你新开标签页；只有当页面的安全策略拦下跨域框架时，才会退回一个静默的后台标签页（不抢焦点，用完自动关闭）。
 
 **每个浏览器只需连接一次。** 授权结果保存在脚本管理器存储里，同一浏览器里的所有网站共用这一次连接，换页面不需要重新连接。短期令牌过期后，工具箱会自动在后台向 Google 静默续期；只有 Google 明确要求重新授权（例如撤销过授权、清除浏览器数据或更换 Google 账号）时，才需要再点一次「连接 Google」。「检查续期」可以手动确认当前授权是否仍然可用。
 
@@ -85,7 +87,7 @@
 这个项目使用 Web 应用 OAuth 客户端。开发者需要启用 Google Drive API，并在 Google Cloud 中配置：
 
 - **已获授权的 JavaScript 来源：**`https://gt-not-gd.github.io`
-- **已获授权的重定向 URI：**`https://gt-not-gd.github.io/video-toolbox-auth/callback.html`
+- **已获授权的重定向 URI：**`https://gt-not-gd.github.io/video-toolbox/callback.html`
 
 重定向 URI 必须与脚本中的地址完全一致。若 OAuth 应用仍处于测试状态，还需要将测试账号加入 Google Cloud 的测试用户列表。不要把客户端密钥、访问令牌或密码提交到仓库。
 
