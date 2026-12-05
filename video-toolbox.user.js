@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.16.0
+// @version      3.17.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -418,7 +418,7 @@ const FRAME=(function(){
 const {acceptInTrustedFrame}=HANDOFF;
 const {startWorker}=MAIL;
 const {buildWorker}=WORKER;
-function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,allowTop,bootstrap}){
+function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,allowTop}){
   if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox/callback.html')throw Error('Refused untrusted frame');
   // A top-level worker runs only in the dedicated background tab this script opened
   // for its own callback origin; the token still never leaves that origin.
@@ -448,16 +448,8 @@ function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,all
     expiryTimer=setTimeout(()=>{if(stopWorker)stopWorker();stopWorker=null;const c=gm.get('vtb_token_cache_v1',null);if(c&&c.expires<=Date.now())gm.del('vtb_token_cache_v1');},Math.max(0,expires-Date.now()));
   }
   const stopHandoff=acceptInTrustedFrame(gm,workerId,true,initialize);
-  // 授权标签页在没有现成 worker 时，会用 bootstrap 直接把自己变成 worker。
-  const booted=bootstrap&&typeof bootstrap.token==='string'&&bootstrap.token&&
-    Number.isSafeInteger(bootstrap.expires)&&bootstrap.expires>Date.now();
-  if(booted){
-    initialize(bootstrap.token,bootstrap.session,bootstrap.expires)
-      .then(()=>gm.set('vtb_token_ack_v1_'+workerId,{worker:workerId,session:bootstrap.session,status:'ready',expires:bootstrap.expires}))
-      .catch(()=>{});
-  }
   // Only this trusted frame reads the short-lived extension-storage token cache.
-  const cached=booted?null:gm.get('vtb_token_cache_v1',null);
+  const cached=gm.get('vtb_token_cache_v1',null);
   if(cached&&typeof cached.token==='string'&&cached.token&&Number.isSafeInteger(cached.expires)&&cached.expires>Date.now()&&cached.expires<=Date.now()+3600000&&typeof random==='function'){
     const session=random();
     initialize(cached.token,session,cached.expires).then(()=>gm.set('vtb_token_ack_v1_'+workerId,{worker:workerId,session,status:'ready',expires:cached.expires})).catch(()=>{});
@@ -737,7 +729,6 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  const REDIRECT='https://gt-not-gd.github.io/video-toolbox/callback.html';
  const SCOPE='https://www.googleapis.com/auth/drive.file',PENDING='oauth_pending',RESULT='oauth_result';
  const callback=location.origin==='https://gt-not-gd.github.io'&&location.pathname==='/video-toolbox/callback.html';
- const SITE_HOST=/^(?:www\.)?gqc2\.top$/i;
  const STATE_KEY='vtb_drive_state_v1',LINKED_KEY='vtb_drive_linked_v1';
  let top=false;try{top=window.top===window;}catch(_){}
  // Google 拒绝授权请求时会停在自己的错误页（例如回调地址没登记）：
@@ -797,12 +788,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      }
    }catch(_){}
  }
- // 授权标签页自己当 worker 时不自动关闭，等工具箱不用了再关。
- let keepAlive=false,authFailed=false;
+ let authFailed=false,silentAuth=false;
  const report=(status,reason)=>{
    GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
    if(status==='error'){authFailed=true;sayCallback('授权未完成'+(reason?'：'+reason:''),'请回到工具箱重新点「连接 Google」。（此标签页不会自动关闭）');}
-   else if(keepAlive)sayCallback('已连接，正在后台同步','这个标签页由工具箱沿用，同步结束或闲置后会自动关闭，也可以手动关闭。');
    else sayCallback('连接完成，正在关闭标签页','可以回到工具箱查看同步状态。');
  };
  const sha=async str=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str))),x=>x.toString(16).padStart(2,'0')).join('');
@@ -825,7 +814,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  async function callbackTop(){
    const p=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'',location.pathname);
    const pending=GM_getValue(PENDING,null),state=p.get('state');
-   if(!pending||pending.state!==state||Date.now()-pending.created>600000||!/^[a-f0-9]{32}$/.test(pending.worker)){
+   silentAuth=!!(pending&&pending.silent);
+   if(!pending||pending.state!==state||Date.now()-pending.created>600000){
      document.title='视频工具箱 · 授权未完成';
      authFailed=true;
      sayCallback('没有可用的授权信息，请回到工具箱重新点「连接 Google」');
@@ -841,50 +831,51 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      let res=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/files?'+query,headers:{Authorization:'Bearer '+token}});
      if(res.status!==200)throw Error('Drive HTTP '+res.status);let data=JSON.parse(res.text);
      if(!Array.isArray(data.files)||data.files.length>1||data.nextPageToken)throw Error('无法确认唯一的工具箱文件夹');
-     let state='existing';
+     let state='existing',folderId=(data.files[0]&&data.files[0].id)||'';
      if(!data.files.length){
        res=await request({method:'POST',url:'https://www.googleapis.com/drive/v3/files?fields=id,name',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({name:'视频工具箱',mimeType:'application/vnd.google-apps.folder',appProperties:{vtbFolder:'v1'}})});
-       if(res.status<200||res.status>=300||!JSON.parse(res.text).id)throw Error('创建文件夹失败或结果不明确');state='created';
+       const made=res.status>=200&&res.status<300?JSON.parse(res.text):null;
+       if(!made||!made.id)throw Error('创建文件夹失败或结果不明确');
+       folderId=made.id;state='created';
      }
      let sec=Number(p.get('expires_in'));if(!Number.isFinite(sec)||sec<1)throw Error('Google 未返回有效令牌时效');
-     const session=random(),expires=Date.now()+Math.min(sec,3590)*1000;
+     const expires=Date.now()+Math.min(sec,3590)*1000;
      GM_setValue('vtb_token_cache_v1',{token,expires});
-     let handed=false;
-     try{await HANDOFF.offerAndWait(gm,pending.worker,session,token,expires,1500);handed=true;}catch(_){}
-     if(!handed){
-       // 隐藏框架被页面 CSP 挡掉、也没有后台标签页：直接用这个授权标签页当 worker。
-       // 这样一次连接最多只多出「一个」页面，而且就是用户正在看的这个。
-       try{
-         FRAME.startTrustedFrame({
-           location:{origin:location.origin,pathname:location.pathname},isTop:true,allowTop:true,
-           workerId:pending.worker,gm,request,sha256:sha,random,
-           bootstrap:{token,session,expires}
-         });
-         keepAlive=true;
-         document.title='视频工具箱 · 后台同步';
-       }catch(_){keepAlive=false;}
-     }
+     // 各页面据此直接判定「已连接」，不必等后台页面回报。
+     GM_setValue(STATE_KEY,{expires:Math.round(expires),at:Date.now()});
+     GM_setValue(LINKED_KEY,true);
+     // 记下账号与备份文件夹：之后页面自己就能用 GM 请求直接访问 Drive，不必再开后台页面。
+     try{
+       const about=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)',headers:{Authorization:'Bearer '+token}});
+       const acc=about.status===200?JSON.parse(about.text).user.permissionId:'';
+       if(/^[A-Za-z0-9_-]{1,256}$/.test(acc||'')&&/^[A-Za-z0-9_-]{1,256}$/.test(folderId||''))GM_setValue('vtb_drive_scope_v1',{account:acc,folder:folderId});
+     }catch(_){}
      report(state);
    }catch(e){report('error',e&&e.message||'连接未完成');}
  }
- // 连接成功后倒数 5 秒再关；失败或转为后台同步时留在原地，让用户看清状态。
- function countdownClose(sec){
+ // 连接成功后倒数 5 秒再关；用户主动发起的失败留在原地，让用户看清状态。
+ function countdownClose(sec,headline,note){
+   const done=headline||'连接完成';
    let left=sec;
    (function tick(){
      if(left>0){
-       sayCallback('连接完成，'+left+' 秒后自动关闭','现在可以回到工具箱查看连接和同步状态。');
+       sayCallback(done+'，'+left+' 秒后自动关闭',note||'现在可以回到工具箱查看连接和同步状态。');
        left--;setTimeout(tick,1000);
        return;
      }
      try{window.close();}catch(_){}
-     setTimeout(()=>sayCallback('连接完成，可以关闭这个标签页','浏览器不允许脚本关闭它，手动关掉即可。'),400);
+     setTimeout(()=>sayCallback(done+'，可以关闭这个标签页','浏览器不允许脚本关闭它，手动关掉即可。'),400);
    })();
  }
  if(callback){
    dressCallbackPage();
    callbackTop().finally(()=>{
-     if(keepAlive)return;
-     if(authFailed){sayCallback('授权未完成','这个标签页不会自动关闭；处理完再手动关闭即可。');return;}
+     if(authFailed){
+       sayCallback('授权未完成',silentAuth?'静默续期没拿到新令牌；这个后台标签页会自行关闭，回到工具箱手动点「连接 Google」即可。':'这个标签页不会自动关闭；处理完再手动关闭即可。');
+       // 静默续期是工具箱自己开的页面，失败也别把它留在标签栏里。
+       if(silentAuth)countdownClose(5,'授权未完成（静默续期）','静默续期没拿到新令牌，回到工具箱手动点「连接 Google」即可。');
+       return;
+     }
      countdownClose(5);
    });
    return;
@@ -929,9 +920,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    if(workerFallback){clearTimeout(workerFallback);workerFallback=null;}
    if(helloWatch!==null){try{gm.removeListener(helloWatch);}catch(_){}helloWatch=null;}
  }
- function armWorker(allowTab){
-   // 先试隐藏内嵌框架，多数站点允许。框架真的跑起来会写 hello，这时绝不再开标签页；
-   // 只有确认框架被 CSP 拦下、且这次没有授权标签页可以兜底（allowTab!==false）时才开后台标签页。
+ function armWorker(){
+   // 只在拿不到本地直连（缺少文件夹信息）时才用：先挂隐藏框架，
+   // 框架真的跑起来会写 hello，确认没跑起来才退回一个静默后台标签页。
    const wid=createWorkerFrame();
    cancelFallback();
    const helloKey='vtb_worker_hello_'+wid;
@@ -939,12 +930,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      if(gm.get(helloKey,null))return wid;
      helloWatch=gm.listen(helloKey,(_k,_old,value,remote)=>{
        if(!remote||!value)return;
-       // 由标签页充当 worker 时记下来，释放会话时顺手把它关掉。
        if(value.tab===1)PRIVATE_SYNC.usedTab=true;
        cancelFallback();
      });
    }catch(_){}
-   if(allowTab===false)return wid;
    workerFallback=setTimeout(function(){
      workerFallback=null;
      if(PRIVATE_SYNC.send)return;
@@ -952,11 +941,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    },2500);
    return wid;
  }
- // 只在共青春影院提前挂好内嵌框架；其它站点按需创建，避免多余请求。
- if(SITE_HOST.test(location.hostname)){
-   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{try{createWorkerFrame();}catch(_){}});
-   else try{createWorkerFrame();}catch(_){}
- }
+ // 页面自己就能用脚本存储里的令牌访问 Drive，所以任何站点都不再预挂隐藏框架：
+ // 多一个页面就多一次请求，也更容易和授权标签页抢会话。
 
  function readDriveState(){
    try{
@@ -974,15 +960,11 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    try{GM_deleteValue(STATE_KEY);GM_setValue(LINKED_KEY,false);}catch(_){}
  }
  function linkedOnce(){try{return GM_getValue(LINKED_KEY,false)===true;}catch(_){return false;}}
- function startAuth(silent,existingWid){
+ function startAuth(silent){
    const state=random();
-   let wid=existingWid;
-   if(!wid){
-     // 先挂隐藏 iframe；框架被页面 CSP 拦下时由授权标签页自己当 worker，不再多开页面。
-     try{wid=armWorker(false);}
-     catch(_){emit({status:'error',reason:'无法创建后台连接'});return null;}
-   }
-   try{GM_setValue(PENDING,{state:state,created:Date.now(),worker:wid,silent:!!silent});}catch(_){}
+   // 授权标签页拿到令牌后会写进脚本存储，页面之后直接用 GM 请求访问 Drive，
+   // 所以这里不需要预开隐藏框架或后台标签页。
+   try{GM_setValue(PENDING,{state:state,created:Date.now(),silent:!!silent});}catch(_){}
    const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
    for(const [k,v] of Object.entries({client_id:CLIENT,redirect_uri:REDIRECT,response_type:'token',scope:SCOPE,state:state,include_granted_scopes:'true'}))url.searchParams.set(k,v);
    // 静默续期：浏览器里已有 Google 登录与授权记录时，不再打扰用户。
@@ -996,7 +978,28 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      emit({status:'error',reason:'无法打开 Google 授权窗口'});
      return null;
    }
-   return wid;
+   watchToken();
+   return null;
+ }
+ // 授权标签页只负责把令牌与文件夹写进脚本存储然后自行关闭；
+ // 本地页面这边轮询这几项存储，拿到就立刻切成「已连接」。
+ let tokenWatch=null;
+ function watchToken(){
+   if(tokenWatch){clearInterval(tokenWatch);tokenWatch=null;}
+   const deadline=Date.now()+180000;
+   tokenWatch=setInterval(()=>{
+     if(Date.now()>deadline){clearInterval(tokenWatch);tokenWatch=null;return;}
+     let ready=false;
+     try{
+       const c=GM_getValue('vtb_token_cache_v1',null),sc=GM_getValue('vtb_drive_scope_v1',null);
+       ready=!!(c&&Number(c.expires)>Date.now()+30000&&sc&&typeof sc.folder==='string'&&sc.folder&&typeof sc.account==='string'&&sc.account);
+     }catch(_){ready=false;}
+     if(!ready)return;
+     clearInterval(tokenWatch);tokenWatch=null;
+     // 令牌与文件夹都在：顺手补写连接状态，面板不必等授权页的其它字段。
+     try{markConnected(Number(GM_getValue('vtb_token_cache_v1',null).expires));}catch(_){}
+     emit({status:'connected'});
+   },700);
  }
  PRIVATE_SYNC.waiters=PRIVATE_SYNC.waiters||[];
  PRIVATE_SYNC.authWaiters=PRIVATE_SYNC.authWaiters||[];
@@ -1061,26 +1064,104 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    }catch(_){}
  })();
 
+ // 令牌与备份文件夹都在脚本存储里：直接用 GM 请求访问 Drive，不必再开任何后台页面。
+ // 令牌只在扩展存储与本函数之间流动，不会进入网页 DOM。
+ const ID_OK=/^[A-Za-z0-9_-]{1,256}$/;
+ function tokenNow(){
+   try{
+     const c=GM_getValue('vtb_token_cache_v1',null),exp=c&&Number(c.expires);
+     if(!c||typeof c.token!=='string'||!c.token)return null;
+     if(!Number.isFinite(exp)||exp<Date.now()+60000)return null;
+     return {token:c.token,expires:exp};
+   }catch(_){return null;}
+ }
+ function scopeNow(){
+   try{
+     const sc=GM_getValue('vtb_drive_scope_v1',null);
+     if(!sc||typeof sc.account!=='string'||typeof sc.folder!=='string')return null;
+     return ID_OK.test(sc.account)&&ID_OK.test(sc.folder)?{account:sc.account,folder:sc.folder}:null;
+   }catch(_){return null;}
+ }
+ function localSend(){
+   const t=tokenNow(),sc=scopeNow();
+   if(!t||!sc)return null;
+   let handler=null;
+   return async function(command){
+     if(Date.now()>t.expires)throw Error('Authorization expired');
+     if(!handler)handler=WORKER.buildWorker(request,t.token,sc.folder,sc.account,sha);
+     return handler(command);
+   };
+ }
+ // 旧版本只留了令牌、没留文件夹信息时，页面自己补查一次，仍然不用开后台页面。
+ async function repairScope(){
+   const t=tokenNow();
+   if(!t)return false;
+   try{
+     const about=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)',headers:{Authorization:'Bearer '+t.token}});
+     const acc=about.status===200?JSON.parse(about.text).user.permissionId:'';
+     const q="trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='vtbFolder' and value='v1' }";
+     const res=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams({q:q,fields:'nextPageToken,files(id)',pageSize:'100'}),headers:{Authorization:'Bearer '+t.token}});
+     if(res.status!==200)return false;
+     const data=JSON.parse(res.text);
+     const files=Array.isArray(data.files)?data.files:[];
+     const folder=files.length===1&&!data.nextPageToken&&files[0]?files[0].id:'';
+     if(!ID_OK.test(acc||'')||!ID_OK.test(folder||''))return false;
+     GM_setValue('vtb_drive_scope_v1',{account:acc,folder:folder});
+     return true;
+   }catch(_){return false;}
+ }
+ let repairing=null,repairAt=0;
+ function waitForLocal(ms){
+   return new Promise((resolve,reject)=>{
+     const deadline=Date.now()+ms;
+     (function tick(){
+       const send=localSend();
+       if(send)return resolve(send);
+       if(Date.now()>=deadline)return reject(Error('Google 授权未完成或已过期'));
+       // 缺文件夹信息时补查一次即可，失败也别每 400 毫秒捶一次 Google。
+       if(!scopeNow()&&tokenNow()&&!repairing&&Date.now()-repairAt>4000){
+         repairAt=Date.now();
+         repairing=repairScope().then(ok=>{repairing=null;return ok;}).catch(()=>{repairing=null;return false;});
+       }
+       setTimeout(tick,400);
+     })();
+   });
+ }
+
  /* 会话获取：先用浏览器里留存的授权，过期后自动静默续期。 */
  PRIVATE_SYNC.ensureSession=function(timeout){
-   if(PRIVATE_SYNC.send&&PRIVATE_SYNC.session)return Promise.resolve(PRIVATE_SYNC.send);
+   if(PRIVATE_SYNC.send&&PRIVATE_SYNC.session){
+     // 直连会话跟着令牌走：令牌快过期或已过期就作废，走下面的续期流程。
+     if(PRIVATE_SYNC.session==='local'&&!(tokenNow()&&scopeNow())){PRIVATE_SYNC.send=null;PRIVATE_SYNC.session=null;}
+     else return Promise.resolve(PRIVATE_SYNC.send);
+   }
    const wait=Number.isSafeInteger(timeout)?Math.min(90000,Math.max(4000,timeout)):25000;
-   const st=readDriveState();
-   if(st&&st.expires>Date.now()+120000){
-     const ready=waitReady(wait,false);
-     try{armWorker();}catch(e){cancelFallback();return Promise.reject(e);}
-     return ready;
+   const direct=localSend();
+   if(direct){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=direct;return Promise.resolve(direct);}
+   if(tokenNow()){
+     // 有令牌但缺文件夹信息（旧版本留下的数据）：页面自己补齐后再直连。
+     return repairScope().then(ok=>{
+       const send=ok?localSend():null;
+       if(send){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;return send;}
+       return legacySession(wait);
+     });
    }
    if(linkedOnce()){
-     // 授权记录还在浏览器里：静默续期，不需要用户再点一次「连接 Google」。
-     const ready=waitReady(Math.max(wait,20000),true);
-     let wid;
-     try{wid=armWorker(false);}catch(e){return Promise.reject(e);}
-     startAuth(true,wid);
-     return ready;
+     // 授权记录还在浏览器里：开一个静默授权页拿新令牌，回调页会补齐令牌与文件夹信息。
+     const ready=waitForLocal(Math.max(wait,20000));
+     startAuth(true);
+     return ready.then(send=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;return send;});
    }
+   const st=readDriveState();
+   if(st&&st.expires>Date.now()+120000)return legacySession(wait);
    return Promise.reject(Error('尚未连接 Google，请先在「云端备份」里连接一次'));
  };
+ // 只有旧数据完全拿不到令牌时才需要后台页面（隐藏框架，必要时退回静默标签页）。
+ function legacySession(wait){
+   const ready=waitReady(wait,false);
+   try{armWorker();}catch(e){cancelFallback();return Promise.reject(e);}
+   return ready;
+ }
  PRIVATE_SYNC.readState=readDriveState;
  PRIVATE_SYNC.connect=function(silent){return startAuth(!!silent);};
  PRIVATE_SYNC.releaseSession=function(){
@@ -1097,7 +1178,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.16.0';
+  var VTB_VERSION = '3.17.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
