@@ -2,7 +2,9 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.8.0
+// @version      3.9.0
+// @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
+// @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
@@ -970,7 +972,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.6.0';
+  var VTB_VERSION = '3.9.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7407,7 +7409,7 @@ return IndexedLedger;
     function statusHtml() {
       var s = state();
       var a = s.a || {}, b = s.b || {}, c = s.c || {}, e = s.e || {}, f = s.f || {};
-      var h = '';
+      var h = row('脚本版本', dot('vtb-ok') + esc(String((win.VTB && win.VTB.version) || VTB_VERSION)) + '<small>更新后这里会变</small>');
 
       // A. 破音修复 + 声音守护 + 屏幕常亮
       if (a.fixOn === false) {
