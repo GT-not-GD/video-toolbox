@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.12.1
+// @version      3.12.2
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1002,7 +1002,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.12.1';
+  var VTB_VERSION = '3.12.2';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6070,18 +6070,24 @@ return IndexedLedger;
       return uniq(urls);
     }
 
+    // 只放行图片类型的 data: URL（图标、占位图），其余 data:/blob: 一律丢弃。
+    var SAFE_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)[;,]?[^"'<>]*$/i;
     function sanitize(copy, base) {
       // 追加的页面来自外部请求：只留下展示所需内容，去掉可执行代码与危险 URL。
       copy.querySelectorAll('script,style,iframe,object,embed,form,link,meta,base,noscript,template').forEach(function (n) { n.remove(); });
       var all = [copy].concat(Array.prototype.slice.call(copy.querySelectorAll('*')));
       all.forEach(function (n) {
         if (!n.attributes) return;
+        // 有的结果只给 srcset（没有 src），先记下来，剔掉 srcset 后从里面挑一个当 src。
+        var rawSrcset = n.getAttribute('srcset') || n.getAttribute('imagesrcset') || '';
         Array.prototype.slice.call(n.attributes).forEach(function (attr) {
           var key = attr.name.toLowerCase();
           if (/^on/.test(key) || key === 'srcdoc') { n.removeAttribute(attr.name); return; }
           if (key === 'srcset' || key === 'imagesrcset') { n.removeAttribute(attr.name); return; }
           if (key === 'style' && /expression\s*\(|javascript\s*:|@import/i.test(attr.value)) { n.removeAttribute(attr.name); return; }
           if (key === 'href' || key === 'src' || key === 'poster' || key === 'action') {
+            // Google 把结果站点图标直接内联成 data:image/... 的 base64，剔掉的话第 2 页起图标就空了。
+            if (SAFE_DATA_URL.test(attr.value) && (key === 'src' || key === 'poster')) return;
             try {
               var u = new URL(attr.value, base);
               if (u.protocol !== 'http:' && u.protocol !== 'https:') n.removeAttribute(attr.name);
@@ -6092,9 +6098,20 @@ return IndexedLedger;
         var lazy = n.getAttribute && (n.getAttribute('data-src') || n.getAttribute('data-lazy-src') || n.getAttribute('data-original'));
         if (lazy) {
           try {
-            var img = new URL(lazy, base);
-            if ((img.protocol === 'http:' || img.protocol === 'https:') && n.tagName === 'IMG' && !n.getAttribute('src')) n.setAttribute('src', img.href);
+            var img = new URL(lazy, base), now = n.getAttribute('src');
+            // 图片搜索结果常放一个 data: 占位图 + data-src 真图，占位图要让位给真图。
+            if ((img.protocol === 'http:' || img.protocol === 'https:') && n.tagName === 'IMG' && (!now || /^data:/i.test(now))) n.setAttribute('src', img.href);
           } catch (_) {}
+        }
+        if (n.tagName === 'IMG' && !n.getAttribute('src') && rawSrcset) {
+          var first = String(rawSrcset).split(',')[0].trim().split(/\s+/)[0];
+          if (SAFE_DATA_URL.test(first)) n.setAttribute('src', first);
+          else {
+            try {
+              var fromSet = new URL(first, base);
+              if (fromSet.protocol === 'http:' || fromSet.protocol === 'https:') n.setAttribute('src', fromSet.href);
+            } catch (_) {}
+          }
         }
       });
     }
