@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.23.1
+// @version      3.23.2
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1188,7 +1188,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.23.1';
+  var VTB_VERSION = '3.23.2';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7540,7 +7540,7 @@ return IndexedLedger;
     var painted = [], margins = null, recalcAt = 0, pickKind = '', greeted = false, settled = false;
     // CSS 变量(--vtb-ml/--vtb-my)当前替我们挪了多少像素，量位置时要加回去
     var cssApplied = { left: 0, top: 0 };
-    var cssZoom = 1;
+    var cssZoom = 1, forceInline = false, activateAt = 0, selfChecked = false;
     var zoomedEl = null, zoomScale = 1;
 
     // 播放器外面那个筐：常见模板写法先猜一遍；猜不到就退回「页面里最大的 iframe / video」。
@@ -7585,7 +7585,7 @@ return IndexedLedger;
         'border-radius:0!important;background:#000!important;overflow:hidden!important;position:relative!important;' +
         'z-index:5!important;box-sizing:border-box!important;margin:0!important;' +
         'margin-left:var(--vtb-ml,0px)!important;margin-top:var(--vtb-my,0px)!important;}' +
-      'html.vtb-gqc-play:not(.vtb-gqc-selffs) .fed-play-player>iframe{position:absolute!important;right:auto!important;bottom:auto!important;' +
+      'html.vtb-gqc-play:not(.vtb-gqc-selffs) .fed-play-player iframe{position:absolute!important;right:auto!important;bottom:auto!important;' +
         'left:var(--vtb-lx,0px)!important;top:var(--vtb-ly,0px)!important;' +
         'width:var(--vtb-wf,100%)!important;height:var(--vtb-hf,100vh)!important;' +
         'min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;' +
@@ -7599,15 +7599,62 @@ return IndexedLedger;
     function vw() { return win.innerWidth || document.documentElement.clientWidth || 0; }
     function vh() { return win.innerHeight || document.documentElement.clientHeight || 0; }
 
-    function ensureStyle() {
+    // 把一整串 CSS 切成一条条规则（认引号和花括号，@media 也能整段切开）
+    function splitRules(css) {
+      var out = [], depth = 0, start = 0, q = 0;
+      for (var i = 0; i < css.length; i++) {
+        var c = css.charAt(i);
+        if (q) { if (c === '\\') i++; else if (c === q) q = 0; continue; }
+        if (c === '"' || c === "'") { q = c; continue; }
+        if (c === '{') depth++;
+        else if (c === '}') { depth--; if (depth === 0) { out.push(css.slice(start, i + 1)); start = i + 1; } }
+      }
+      return out;
+    }
+    function styleState() {
+      var out = { has: false, n: 0, hit: false };
       try {
-        if (document.getElementById(CSS_ID)) return;
-        var st = document.createElement('style');
-        st.id = CSS_ID;
-        st.className = 'stylus';
-        st.textContent = CSS;
-        (document.head || document.documentElement).appendChild(st);
+        var st = document.getElementById(CSS_ID);
+        out.has = !!st;
+        var sh = st && st.sheet, list = sh && sh.cssRules;
+        if (!list) return out;
+        out.n = list.length;
+        for (var i = 0; i < out.n; i++) {
+          var sel = '';
+          try { sel = list[i].selectorText || ''; } catch (_) {}
+          if (sel.indexOf('vtb-gqc-play') >= 0) { out.hit = true; break; }
+        }
       } catch (_) {}
+      return out;
+    }
+    function ensureStyle() {
+      var st = null;
+      try { st = document.getElementById(CSS_ID); } catch (_) { st = null; }
+      if (!st) {
+        try {
+          st = document.createElement('style');
+          st.id = CSS_ID;
+          st.className = 'stylus';
+          (document.head || document.documentElement).appendChild(st);
+        } catch (_) { return; }
+      }
+      var rules = splitRules(CSS), sh = null;
+      try { sh = st.sheet; } catch (_) { sh = null; }
+      if (!sh) {
+        // 拿不到 sheet（被 CSP 拦、或浏览器怪）：退化成整段文本
+        try { if (!st.textContent) st.textContent = CSS; } catch (_) {}
+        return;
+      }
+      var have = 0;
+      try { have = sh.cssRules ? sh.cssRules.length : 0; } catch (_) { have = 0; }
+      if (have >= rules.length) return;
+      for (var i = have; i < rules.length; i++) {
+        // 一条一条插：哪条有语法问题只丢那一条，不会把后面的规则整段带走
+        try { sh.insertRule(rules[i], sh.cssRules.length); } catch (_) {}
+      }
+      if (!sh.cssRules || !sh.cssRules.length) {
+        try { st.textContent = CSS; } catch (_) {}
+      }
     }
     function rectOf(el) {
       try { return el && el.getBoundingClientRect ? el.getBoundingClientRect() : null; } catch (_) { return null; }
@@ -7741,7 +7788,7 @@ return IndexedLedger;
     function naturalPos(box) {
       var de = document.documentElement;
       var sy = win.pageYOffset || de.scrollTop || 0, lx = 0, ty = 0;
-      if (isDirect() && isTplBox(box)) {
+      if (cssOwns(box)) {
         setVar('--vtb-ml', '0px');
         setVar('--vtb-my', '0px');
         var r0 = rectOf(box);
@@ -7883,10 +7930,15 @@ return IndexedLedger;
     function isTplBox(el) {
       try { return !!(el && el.classList && el.classList.contains('fed-play-player')); } catch (_) { return false; }
     }
+    function isTplPage() {
+      try { return !!document.querySelector('.fed-play-player'); } catch (_) { return false; }
+    }
+    // 几何到底归谁管：模板直连那段 CSS 说了算，除非它没生效（forceInline）
+    function cssOwns(el) { return !forceInline && isDirect() && isTplBox(el); }
     function appliedMargin(el) {
       var out = { left: 0, top: 0 };
       // 模板直连那段用了 !important，会把内联 margin 盖掉，所以真正生效的是变量里的值
-      if (isDirect() && isTplBox(el)) return { left: cssApplied.left, top: cssApplied.top };
+      if (cssOwns(el)) return { left: cssApplied.left, top: cssApplied.top };
       try {
         out.left = parseFloat(el.style.getPropertyValue('margin-left')) || 0;
         out.top = parseFloat(el.style.getPropertyValue('margin-top')) || 0;
@@ -7911,7 +7963,7 @@ return IndexedLedger;
       if (!boxEl) return;
       // 模板直连那段 CSS 全权负责外框和里面 iframe 的几何。
       // 这里再写一遍内联样式没有意义（!important 会盖掉内联），而且两套数字会互相踩。
-      if (isDirect() && isTplBox(boxEl)) {
+      if (cssOwns(boxEl)) {
         if (painted.length) unpaint();
         return;
       }
@@ -7939,7 +7991,8 @@ return IndexedLedger;
         var m = media[i], cs = null;
         try { cs = getComputedStyle(m); } catch (_) { cs = null; }
         if (cs && cs.position === 'fixed') continue;
-        var zf = m.tagName === 'IFRAME' ? zoomFit(m) : null;
+        var zf = null;
+        try { zf = m.tagName === 'IFRAME' ? zoomFit(m) : null; } catch (e) { noteErr('放大画面', e); zf = null; }
         if (zf) {
           setProps(m, zf.props);
           if (zoomedEl !== m) { painted.push({ el: m, props: zf.props }); zoomedEl = m; }
@@ -7964,33 +8017,52 @@ return IndexedLedger;
         document.documentElement.classList.remove('vtb-gqcfs', 'vtb-gqc-bar-show', 'vtb-gqc-play', 'vtb-gqc-selffs');
       } catch (_) {}
       cssApplied = { left: 0, top: 0 };
+      forceInline = false;
+      selfChecked = false;
       hideHint();
     }
     function showBar(show) {
       try { document.documentElement.classList.toggle('vtb-gqc-bar-show', !!(active && show)); } catch (_) {}
     }
+    var shownErrs = {};
+    function noteErr(where, e) {
+      var msg = String((e && e.message) || e);
+      if (shownErrs[where]) return;
+      shownErrs[where] = 1;
+      try { console.warn('[视频工具箱] 影院模式「' + where + '」出错：' + msg); } catch (_) {}
+    }
     function apply() {
+      // 任何一步失手都不能挡住「铺满」这一步，所以每一步单独兜住
+      try { applyInner(); } catch (e) { noteErr('总流程', e); }
+    }
+    function applyInner() {
       var want = !!(on() && !suppressed && isPlay());
       if (!want) { if (active) teardown(); return; }
-      ensureStyle();
+      try { ensureStyle(); } catch (e) { noteErr('注入样式', e); }
       if (!active) {
         active = true;
+        activateAt = Date.now();
+        selfChecked = false;
         unpaint();
         try { document.documentElement.classList.add('vtb-gqcfs'); } catch (_) {}
       }
-      // 模板直连：手动指定过的元素优先（那时关掉直连，只按用户点的那个来）
-      try { document.documentElement.classList.toggle('vtb-gqc-play', !picked()); } catch (_) {}
+      // 模板直连：只要是 vfed 模板页就挂上。
+      // 旧版「手动指定」存过的选择器一旦失效，会把整页废掉 —— 这里不再让它挡路。
+      try { document.documentElement.classList.toggle('vtb-gqc-play', isTplPage()); } catch (_) {}
       try { document.documentElement.classList.toggle('vtb-gqc-selffs', selfFullscreen()); } catch (_) {}
       if (!isDirect()) cssApplied = { left: 0, top: 0 };
-      syncVars();
+      try { syncVars(); } catch (e) { noteErr('算位置', e); }
       if (!barEl) {
         barEl = findBar();
         if (barEl) { try { barEl.classList.add('vtb-gqc-bar'); } catch (_) {} }
       }
-      var found = findBox();
+      try { verify(); } catch (e) { noteErr('自检兜底', e); }   // 直连 CSS 没吃进去就切内联兜底
+      try { selfCheck(); } catch (e) { noteErr('日志', e); }    // 一次性把关键数字打到控制台
+      var found = null;
+      try { found = findBox(); } catch (e) { noteErr('找播放器', e); }
       if (found && found !== boxEl) { unpaint(); boxEl = found; }
       if (!boxEl) return;
-      paint();
+      try { paint(); } catch (e) { noteErr('铺满', e); }
       if (!greeted && (margins || isDirect())) {
         greeted = true;
         flash('影院模式已开启（Esc 退出）');
@@ -8008,6 +8080,55 @@ return IndexedLedger;
           }
         }
       }
+    }
+
+    /* 直连 CSS 真生效了吗？量一把外框：宽度还不到窗口 80% 就说明样式没落到页面上，
+       立刻退回内联样式（那条路 3.22.x 就在用），至少不会什么都看不见。 */
+    function verify() {
+      if (!active || forceInline || !isDirect()) return;
+      if (Date.now() - activateAt < 1500) return;      // 等版式稳定
+      if (selfFullscreen()) return;                     // 站点自己全屏时不量
+      var box = null;
+      try { box = document.querySelector('.fed-play-player'); } catch (_) { box = null; }
+      if (!box) return;
+      var r = rectOf(box);
+      if (!r || !r.width || !r.height) return;          // 量不到就不瞎判断
+      var w = vw();
+      // 优先看浏览器算出来的宽度：真浏览器给的是像素，拿不到像素（jsdom 之类的解析环境）
+      // 就退回量矩形，别拿环境差异当失败。
+      var cs = null;
+      try { cs = win.getComputedStyle ? win.getComputedStyle(box) : null; } catch (_) { cs = null; }
+      var cw = cs ? String(cs.width || '') : '';
+      var ok;
+      if (/^[\d.]+px$/.test(cw)) ok = parseFloat(cw) >= w * 0.8;
+      else if (/vw/.test(cw)) ok = true;
+      else ok = r.width >= w * 0.8;
+      if (ok) return;
+      forceInline = true;
+      try { document.documentElement.classList.remove('vtb-gqc-play'); } catch (_) {}
+      unpaint();
+      boxEl = box;
+      paint();
+      try {
+        console.warn('[视频工具箱] 模板直连的 CSS 没落到页面上（外框实测 ' + Math.round(r.width) + 'px／窗口 ' + w +
+          'px），已改用内联样式兜底；请把 VTB_GQCFS.diag() 的结果反馈。');
+      } catch (_) {}
+    }
+    function selfCheck() {
+      if (selfChecked || !active) return;
+      if (Date.now() - activateAt < 2000) return;
+      selfChecked = true;
+      try {
+        var stt = styleState(), box = document.querySelector('.fed-play-player'), r = rectOf(box);
+        var st = document.documentElement.style;
+        console.log('[视频工具箱] 自检 v' + VTB_VERSION +
+          ' 画面=' + (isDirect() ? '模板直连' : (forceInline ? '内联兜底' : '未直连')) +
+          ' 样式表=' + (stt.has ? '在' : '没了') + '/' + stt.n + '条' + (stt.hit ? '/含直连规则' : '/缺直连规则') +
+          ' 外框=' + (r && r.width ? Math.round(r.width) + '×' + Math.round(r.height) : '量不到') +
+          ' 窗口=' + vw() + '×' + vh() +
+          ' 变量 ml=' + st.getPropertyValue('--vtb-ml') + ' my=' + st.getPropertyValue('--vtb-my') +
+          ' wf=' + st.getPropertyValue('--vtb-wf') + ' z=' + st.getPropertyValue('--vtb-z'));
+      } catch (_) {}
     }
 
     /* ── 手动指定：自动认不出来时，点「指定播放器 / 指定顶栏」后再在页面上点一下 ── */
@@ -8080,6 +8201,8 @@ return IndexedLedger;
     function reset() {
       lsDel(KEY_BOX);
       lsDel(KEY_BAR);
+      forceInline = false;
+      selfChecked = false;
       if (barEl) { try { barEl.classList.remove('vtb-gqc-bar'); } catch (_) {} }
       barEl = null;
       unpaint();
@@ -8189,7 +8312,23 @@ return IndexedLedger;
               ' origin=' + ci.transformOrigin;
           }
         } catch (_) {}
-        try { console.log('[视频工具箱] 诊断', o); } catch (_) {}
+        o.模板页 = isTplPage();
+        o.内联兜底 = forceInline;
+        try {
+          var stt = styleState();
+          o.样式表文件 = stt.has ? ('在，' + stt.n + ' 条规则') : '没了';
+          o.直连规则 = stt.hit ? '在' : '缺';
+        } catch (_) {}
+        try {
+          var b2 = document.querySelector('.fed-play-player'), r2 = rectOf(b2);
+          if (r2) o.外框实测 = Math.round(r2.width) + '×' + Math.round(r2.height) + ' @' + Math.round(r2.left) + ',' + Math.round(r2.top);
+        } catch (_) {}
+        try {
+          var kv = [];
+          for (var kk in o) if (Object.prototype.hasOwnProperty.call(o, kk)) kv.push(kk + '=' + o[kk]);
+          console.log('[视频工具箱] 诊断 ' + kv.join(' | '));
+        } catch (_) {}
+        try { console.log('[视频工具箱] 诊断（对象）', o); } catch (_) {}
         return o;
       },
       status: function () {
