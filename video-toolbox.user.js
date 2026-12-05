@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.12.0
+// @version      3.12.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -735,7 +735,33 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  if(!callback&&!top)return;
  const gm={get:(k,d)=>GM_getValue(k,d),set:(k,v)=>GM_setValue(k,v),del:k=>GM_deleteValue(k),listen:(k,f)=>GM_addValueChangeListener(k,f),removeListener:id=>GM_removeValueChangeListener(id)};
  const random=()=>{const a=new Uint8Array(16);crypto.getRandomValues(a);return Array.from(a,x=>x.toString(16).padStart(2,'0')).join('');};
- const report=(status,reason)=>GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
+ // 授权回调页真正的 HTML 放在仓库里；仓库改名后旧 Pages 路径会返回 GitHub 的 404，
+ // 而脚本仍会在这个 URL 上运行。这里把 404 换成自己的提示页，避免用户看到 GitHub 404。
+ function dressCallbackPage(){
+   try{
+     if(!document.body){document.addEventListener('DOMContentLoaded',dressCallbackPage,{once:true});return;}
+     if(/视频工具箱/.test(document.title||''))return; // 仓库提供的真页面，不覆盖
+     var style='<style>html{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;'+
+       'background:#f3f8f6;color:#173e35;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}'+
+       'main{width:min(100%,480px);padding:30px;border:1px solid #d4e6df;border-radius:18px;background:#fff;box-shadow:0 12px 38px #173e3510}'+
+       '.l{margin:0 0 12px;color:#488c79;font-size:12px;font-weight:700;letter-spacing:.12em}'+
+       'h1{margin:0 0 14px;font-size:24px;line-height:1.3}p{margin:10px 0;line-height:1.75;color:#47675e}'+
+       '@media (prefers-color-scheme:dark){body{background:#0d1b19}main{background:#172a25;border-color:#315348}'+
+       'h1{color:#e7f4ed}p{color:#bdd2c8}}</style>';
+     document.head.innerHTML='<meta charset="utf-8"><meta name="referrer" content="no-referrer">'+style;
+     document.title='视频工具箱 · Google 授权';
+     document.body.innerHTML='<main><p class="l">视频工具箱 · GOOGLE DRIVE</p>'+
+       '<h1 id="vtb-oauth-h">正在完成 Google 连接</h1>'+
+       '<p id="vtb-oauth-p">这个标签页通常会自动关闭；如果没关闭，请确认上面的结果后手动关闭。</p></main>';
+   }catch(_){}
+ }
+ function sayCallback(text){
+   try{var h=document.getElementById('vtb-oauth-h');if(h&&text)h.textContent=text;}catch(_){}
+ }
+ const report=(status,reason)=>{
+   GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
+   sayCallback(status==='error'?('授权未完成'+(reason?'：'+reason:'')):'连接完成，正在关闭标签页');
+ };
  const sha=async str=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str))),x=>x.toString(16).padStart(2,'0')).join('');
  const request=o=>new Promise((resolve,reject)=>GM_xmlhttpRequest({method:o.method,url:o.url,headers:o.headers,data:o.body,timeout:20000,onload:r=>resolve({status:r.status,text:r.responseText}),onerror:()=>reject(Error('网络连接失败')),ontimeout:()=>reject(Error('网络超时'))}));
  if(callback&&!top){
@@ -756,7 +782,11 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  async function callbackTop(){
    const p=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'',location.pathname);
    const pending=GM_getValue(PENDING,null),state=p.get('state');
-   if(!pending||pending.state!==state||Date.now()-pending.created>600000||!/^[a-f0-9]{32}$/.test(pending.worker)){document.title='授权未完成';return;}
+   if(!pending||pending.state!==state||Date.now()-pending.created>600000||!/^[a-f0-9]{32}$/.test(pending.worker)){
+     document.title='视频工具箱 · 授权未完成';
+     sayCallback('没有可用的授权信息，请回到工具箱重新点「连接 Google」');
+     return;
+   }
    GM_deleteValue(PENDING);
    const token=p.get('access_token'),scope=p.get('scope')||'';
    const gerr=p.get('error');
@@ -779,7 +809,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      report(state);
    }catch(e){report('error',e&&e.message||'连接未完成');}
  }
- if(callback){callbackTop().finally(()=>setTimeout(()=>window.close(),350));return;}
+ if(callback){dressCallbackPage();callbackTop().finally(()=>setTimeout(()=>window.close(),350));return;}
  function emit(v){if(v&&typeof v.status==='string')window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:v.status,reason:v.reason||''})}));}
  let activeFrame=null,ackListener=null;
  function resetWorkerSession(){PRIVATE_SYNC.session=null;PRIVATE_SYNC.send=null;PRIVATE_SYNC.expires=null;}
@@ -972,7 +1002,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.12.0';
+  var VTB_VERSION = '3.12.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
