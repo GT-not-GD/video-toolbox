@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.21.5
+// @version      3.22.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -693,12 +693,14 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
  *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
  *
- * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E·M 仅在 YouTube 生效。
+ * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E·M 仅在 YouTube 生效；Q 仅在共青春影院生效。
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
  * YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满第一屏，继续往下滚就能看到简介和评论区；
  *   新版 full-bleed 布局会把 title/简介叠在画面上，这里统一改回「播放器在上、简介评论在下」的排版；
  *   顶栏隐藏、鼠标移到顶部才出现，Esc 临时退出（再点一次影院模式即恢复）。
  *   配置键：vtb_yt_webfs_off（值为 1 关闭）。
+ * 共青春影院影院模式：播放页（/bofang/…）自动铺满第一屏，顶栏藏起来（鼠标靠上才出现），往下滚看简介与剧集；
+ *   播放器与顶栏按面积/位置自动识别，Esc 可临时退出。配置键：vtb_gqc_webfs_off（值为 1 关闭）。
  * YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
  *   列表上方只留「显示看过的 / 显示会员专享」两个按钮（不再显示统计文字），点一下可临时显示。
  *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
@@ -1186,7 +1188,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.21.5';
+  var VTB_VERSION = '3.22.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7521,6 +7523,243 @@ return IndexedLedger;
     };
   })();
 
+  /* ═══════════ 模块Q：共青春影院播放页 → 网页全屏（顶栏藏起来，可下滑看简介）═══════════ */
+  var VTB_GQCFS = null;
+  (function () {
+    var top = false;
+    try { top = win.top === win; } catch (_) {}
+    if (!top) return;
+    var host = '';
+    try { host = String(location.hostname || '').toLowerCase(); } catch (_) {}
+    if (!/^(?:www\.)?gqc2\.top$/.test(host)) return;
+
+    var OFF = 'vtb_gqc_webfs_off', CSS_ID = 'vtb-gqcfs-css';
+    var PLAY = /^\/bofang\/\d+-\d+-\d+\.html$/i;
+    var active = false, suppressed = false, boxEl = null, barEl = null, barTimer = null;
+    var painted = [], margins = null, recalcAt = 0;
+
+    // 播放器外面那个筐：常见模板写法各猜一遍，最后按面积挑最大的那个。
+    var BOX_SELECTORS = [
+      '#playleft', '.stui-player__video', '.myui-player__video', '.embed-responsive',
+      '.play-content', '.player-content', '.player-box', '.play-box', '.video-player',
+      '.dplayer', '.mx-player', '.ff-player', '.art-video-player', '.player-wrap',
+      '#player', '.player', 'video', 'iframe[allowfullscreen]'
+    ];
+    var BAR_SELECTORS = ['.stui-header__top', '.myui-header__top', '.mx-header', '#header', 'header', '.header', '.topbar'];
+
+    var CSS =
+      'html.vtb-gqcfs{overflow-x:hidden!important;}' +
+      'html.vtb-gqcfs body{overflow-x:hidden!important;}' +
+      'html.vtb-gqcfs .vtb-gqc-bar{position:fixed!important;top:0!important;left:0!important;right:0!important;' +
+        'width:auto!important;z-index:2147483000!important;transform:translateY(-100%)!important;opacity:0!important;' +
+        'pointer-events:none!important;transition:transform .22s ease,opacity .22s ease!important;}' +
+      'html.vtb-gqcfs.vtb-gqc-bar-show .vtb-gqc-bar{transform:translateY(0)!important;opacity:1!important;' +
+        'pointer-events:auto!important;}' +
+      'html.vtb-gqcfs .vtb-gqc-fill{width:100%!important;height:100%!important;max-width:none!important;' +
+        'max-height:none!important;padding:0!important;margin:0!important;border-radius:0!important;border:0!important;}' +
+      'html.vtb-gqcfs .vtb-gqc-fill video{width:100%!important;height:100%!important;object-fit:contain!important;}';
+
+    function on() { return lsGet(OFF, '0') !== '1'; }
+    function isPlay() { try { return PLAY.test(location.pathname || ''); } catch (_) { return false; } }
+    function vw() { return win.innerWidth || document.documentElement.clientWidth || 0; }
+    function vh() { return win.innerHeight || document.documentElement.clientHeight || 0; }
+
+    function ensureStyle() {
+      try {
+        if (document.getElementById(CSS_ID)) return;
+        var st = document.createElement('style');
+        st.id = CSS_ID;
+        st.className = 'stylus';
+        st.textContent = CSS;
+        (document.head || document.documentElement).appendChild(st);
+      } catch (_) {}
+    }
+    function rectOf(el) {
+      try { return el && el.getBoundingClientRect ? el.getBoundingClientRect() : null; } catch (_) { return null; }
+    }
+    function hasMedia(el) {
+      try {
+        if (!el) return false;
+        if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME') return true;
+        return !!el.querySelector('video,iframe');
+      } catch (_) { return false; }
+    }
+    // 找出播放器本体：面积最大、且里面装着 video/iframe 的那个。
+    function findBox() {
+      var best = null, bestScore = 0;
+      for (var i = 0; i < BOX_SELECTORS.length; i++) {
+        var list = [];
+        try { list = document.querySelectorAll(BOX_SELECTORS[i]); } catch (_) { list = []; }
+        for (var j = 0; j < list.length; j++) {
+          var el = list[j];
+          if (!el || el === document.body || el === document.documentElement) continue;
+          if (el.closest && el.closest('#vtb-fab, #vtb-drawer, #vtb-scroll')) continue;
+          var r = rectOf(el);
+          var area = r ? Math.max(0, r.width) * Math.max(0, r.height) : 0;
+          var score = area * (hasMedia(el) ? 2 : 1);
+          if (score > bestScore) { bestScore = score; best = el; }
+        }
+      }
+      if (!best) return null;
+      // 往上再收一两层：把「只有播放器」的外框一起铺开，别只铺里面那层。
+      var cur = best, rc = rectOf(cur);
+      for (var k = 0; k < 3 && rc; k++) {
+        var p = cur.parentElement;
+        if (!p || p === document.body || p === document.documentElement) break;
+        var pr = rectOf(p);
+        if (!pr) break;
+        if (pr.height > rc.height * 1.35 + 24) break;
+        if (pr.width < rc.width * 0.9) break;
+        cur = p; rc = pr;
+      }
+      return cur;
+    }
+    function findBar() {
+      for (var i = 0; i < BAR_SELECTORS.length; i++) {
+        var el = null;
+        try { el = document.querySelector(BAR_SELECTORS[i]); } catch (_) { el = null; }
+        if (!el) continue;
+        var r = rectOf(el);
+        if (!r || r.width < vw() * 0.5 || r.height > 220 || r.height < 20) continue;
+        return el;
+      }
+      return null;
+    }
+    function setProps(el, props) {
+      if (!el || !el.style || !el.style.setProperty) return;
+      for (var k in props) if (Object.prototype.hasOwnProperty.call(props, k)) el.style.setProperty(k, props[k], 'important');
+    }
+    function unpaint() {
+      for (var i = 0; i < painted.length; i++) {
+        try {
+          var props = painted[i].props;
+          for (var k in props) if (Object.prototype.hasOwnProperty.call(props, k)) painted[i].el.style.removeProperty(k);
+        } catch (_) {}
+      }
+      painted = [];
+      margins = null;
+      recalcAt = 0;
+      var fills = [];
+      try { fills = document.querySelectorAll('.vtb-gqc-fill'); } catch (_) { fills = []; }
+      for (var j = 0; j < fills.length; j++) {
+        try { fills[j].classList.remove('vtb-gqc-fill'); } catch (_) {}
+      }
+    }
+    // 顶部栏先藏起来，再量播放器的位置，把它拉到窗口左上角。
+    function computeMargins(el) {
+      var r = rectOf(el);
+      if (!r) return { 'margin-left': '0', 'margin-top': '0' };
+      var sy = win.pageYOffset || document.documentElement.scrollTop || 0;
+      var left = Math.round(-(r.left || 0));
+      var top = Math.round(-((r.top || 0) + sy));
+      if (!Number.isFinite(left)) left = 0;
+      if (!Number.isFinite(top)) top = 0;
+      return { 'margin-left': left + 'px', 'margin-top': top + 'px' };
+    }
+    function paint() {
+      if (!boxEl) return;
+      if (!margins) margins = computeMargins(boxEl);
+      var props = {
+        position: 'relative', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto',
+        width: '100vw', height: '100vh', 'max-width': 'none', 'max-height': 'none',
+        padding: '0', 'border-radius': '0', background: '#000', 'z-index': '5'
+      };
+      props['margin-left'] = margins['margin-left'];
+      props['margin-top'] = margins['margin-top'];
+      props['margin-right'] = '0';
+      props['margin-bottom'] = '0';
+      setProps(boxEl, props);
+      if (!painted.length) painted.push({ el: boxEl, props: props });
+      // 里面的 iframe / video 也要跟着撑满，否则还是原来的小窗口。
+      var media = [];
+      try { media = boxEl.querySelectorAll('iframe, video'); } catch (_) { media = []; }
+      for (var i = 0; i < media.length; i++) {
+        try { media[i].classList.add('vtb-gqc-fill'); } catch (_) {}
+      }
+      if (boxEl.tagName === 'VIDEO' || boxEl.tagName === 'IFRAME') {
+        try { boxEl.classList.add('vtb-gqc-fill'); } catch (_) {}
+      }
+    }
+    function teardown() {
+      active = false;
+      suppressed = false;
+      unpaint();
+      boxEl = null;
+      if (barEl) {
+        try { barEl.classList.remove('vtb-gqc-bar'); } catch (_) {}
+        barEl = null;
+      }
+      try { document.documentElement.classList.remove('vtb-gqcfs', 'vtb-gqc-bar-show'); } catch (_) {}
+      if (barTimer) { NATIVE.clearTimeout(barTimer); barTimer = null; }
+    }
+    function showBar(show) {
+      try { document.documentElement.classList.toggle('vtb-gqc-bar-show', !!(active && show)); } catch (_) {}
+    }
+    function apply() {
+      var want = !!(on() && !suppressed && isPlay());
+      if (!want) { if (active) teardown(); return; }
+      ensureStyle();
+      if (!active) {
+        active = true;
+        unpaint();
+        try { document.documentElement.classList.add('vtb-gqcfs'); } catch (_) {}
+      }
+      if (!barEl) {
+        barEl = findBar();
+        if (barEl) { try { barEl.classList.add('vtb-gqc-bar'); } catch (_) {} }
+      }
+      var found = findBox();
+      if (found && found !== boxEl) { unpaint(); boxEl = found; }
+      if (!boxEl) return;
+      paint();
+      // 页面布局稳定后再量一次边距，避免第一次量到的是没排版完的位置。
+      if (!recalcAt) recalcAt = Date.now() + 900;
+      else if (Date.now() >= recalcAt) {
+        recalcAt = 0;
+        var fresh = computeMargins(boxEl);
+        if (fresh['margin-left'] !== margins['margin-left'] || fresh['margin-top'] !== margins['margin-top']) {
+          margins = fresh;
+          setProps(boxEl, { 'margin-left': margins['margin-left'], 'margin-top': margins['margin-top'] });
+        }
+      }
+    }
+
+    try {
+      document.addEventListener('mousemove', function (e) {
+        if (!active) return;
+        var y = Number(e.clientY) || 0;
+        var inside = !!(barEl && e.target && barEl.contains && barEl.contains(e.target));
+        if (inside || y <= 8) showBar(true);
+        else if (y > 70) showBar(false);
+      }, true);
+      document.addEventListener('mouseleave', function () { if (active) showBar(false); });
+      document.addEventListener('keydown', function (e) {
+        if (!active || !e || e.key !== 'Escape') return;
+        suppressed = true;
+        apply();
+      }, true);
+      NATIVE.setInterval(apply, 1000);
+      apply();
+      NATIVE.setTimeout(apply, 400);
+      NATIVE.setTimeout(apply, 1200);
+    } catch (_) {}
+
+    document.addEventListener('__vtb_gqcfs_cfg__', function () { suppressed = false; apply(); });
+
+    VTB_GQCFS = {
+      supported: true,
+      on: on,
+      isPlay: isPlay,
+      active: function () { return active; },
+      apply: apply,
+      status: function () {
+        if (!isPlay()) return '仅在播放页（/bofang/…）自动生效';
+        if (!on()) return '已关闭：保持网站原本布局';
+        return active ? '网页全屏中（顶栏靠上才出现，Esc 退出）' : '播放页会自动铺满窗口';
+      }
+    };
+  })();
+
   /* ═══════════ 模块N：YouTube 首页过滤（已看过 / 会员专享）═══════════ */
   var VTB_YTHIDE = null;
   (function () {
@@ -8214,6 +8453,7 @@ return IndexedLedger;
         appTile('fix', '◉', '破音修复', '音频', 'mint', isYouTubeDomain) +
         appTile('awake', '☼', '屏幕常亮', '播放', 'amber') +
         appTile('picture', '▣', '画面调整', '画面', 'blue') +
+        appTile('cinema', '▭', '影院模式', '网页全屏', 'mint', !VTB_GQCFS || !VTB_GQCFS.isPlay()) +
         appTile('youtube', '▶', 'YouTube', '原声 · 去广告', 'purple', !isYouTube) +
         appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
         appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose', !VTB_BLACKLIST) +
@@ -8320,6 +8560,14 @@ return IndexedLedger;
 
         pagerPanel +
 
+        (!VTB_GQCFS || !VTB_GQCFS.isPlay() ? unsupportedPanel('cinema', '影院模式', '仅在共青春影院的播放页（/bofang/…）自动生效。') :
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-cinema" data-vtb-panel="cinema" aria-labelledby="vtb-app-cinema" hidden>' +
+        panelHead('▭', '影院模式', '共青春影院播放页', '自动生效', 'mint') +
+        swRow('vtb_gqc_webfs_off', '进入播放页就铺满窗口', '播放器占满第一屏，顶栏藏起来（鼠标移到窗口最上面才出现），往下滚看简介与剧集') +
+        '<div class="vtb-tip vtb-status-line" id="vtb-gqcfs-stat"></div>' +
+        '<div class="vtb-tip vtb-bl-note">和 YouTube 的网页全屏同一套逻辑：播放器铺满第一屏，简介、剧集、评论排在下面；按 Esc 可以先退出，进入其它集数或刷新后自动恢复。</div>' +
+        '</section>') +
+
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-diagnostics" data-vtb-panel="diagnostics" aria-labelledby="vtb-app-diagnostics" hidden>' +
         panelHead('⋯', '状态调试', '查看运行情况与维护工具', '', 'grey') +
         '<details class="vtb-sec vtb-sub"><summary>运行状态 · 本页</summary><div id="vtb-status"></div></details>' +
@@ -8417,6 +8665,12 @@ return IndexedLedger;
       box.textContent = '本页：看过 ' + c.watched + ' 个 · 会员专享 ' + c.members + ' 个' +
         (VTB_YTHIDE.hidingWatched() ? '（已隐藏看过的）' : '（正在显示看过的）') +
         (VTB_YTHIDE.hidingMembers() ? '（已隐藏会员专享）' : '（正在显示会员专享）');
+    }
+
+    function refreshGqcFsUI() {
+      if (!drawer) return;
+      var box = drawer.querySelector('#vtb-gqcfs-stat');
+      if (box) box.textContent = VTB_GQCFS ? VTB_GQCFS.status() : '仅共青春影院的播放页可用';
     }
 
     function refreshWebfsUI() {
@@ -8590,6 +8844,15 @@ return IndexedLedger;
               VTB_UBL.scan();
               vtbToast(btnWasOff ? '已显示结果的屏蔽按钮' : '已隐藏结果的屏蔽按钮');
             } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_gqc_webfs_off' && VTB_GQCFS) {
+            var fsWasOff = lsGet(key, '0') === '1';
+            try {
+              if (fsWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', fsWasOff);
+              document.dispatchEvent(new CustomEvent('__vtb_gqcfs_cfg__'));
+              refreshGqcFsUI();
+              vtbToast(fsWasOff ? '影院模式已开启' : '影院模式已关闭，保持网站原本布局');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
           } else if (key === 'vtb_gqc_pager_off' && VTB_PAGER) {
             var pagerWasOff = lsGet(key, '0') === '1';
             try {
@@ -8710,18 +8973,20 @@ return IndexedLedger;
         else if (a === 'reset-all') {
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
            'hlsfix_hosts', 'hlsfix_debug', 'vtb_ball_y', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off',
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_gqc_webfs_off',
            'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
           ballReset();
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_gqc_webfs_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
             var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
             if (btn) btn.classList.add('vtb-on');
           });
           var dbg = drawer.querySelector('[data-vtb-sw="hlsfix_debug"]');
           if (dbg) dbg.classList.remove('vtb-on');
           document.dispatchEvent(new CustomEvent('__vtb_webfs_cfg__'));
+          document.dispatchEvent(new CustomEvent('__vtb_gqcfs_cfg__'));
           refreshWebfsUI();
+          refreshGqcFsUI();
           notifyAutoScrollCfg();
           if (VTB_BLACKLIST) document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
           if (VTB_PAGER) document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
@@ -8762,6 +9027,7 @@ return IndexedLedger;
       refreshUblUI();
       refreshDriveUI();
       refreshWebfsUI();
+      refreshGqcFsUI();
       refreshYthUI();
       lastRemote.host = ''; lastRemote.summary = '';
       updateAdjStatus();
@@ -8798,11 +9064,15 @@ return IndexedLedger;
       ballRemember(y);
       return y;
     }
-    /* ── 滑出 / 收回：自己用 rAF 补间，半路改变主意也不会跳 ── */
+    /* ── 滑出 / 收回：自己用 rAF 补间，半路改变主意也不会跳 ──
+       时长参考沉浸式翻译那个圆球（逐帧量过：22px / 约 0.22 秒，起步快、收尾轻）。
+       之前 2 秒太慢，慢到看起来像卡住，稍微一动就像在闪。 */
     var BALL_HIDE = 24;        // 平时藏在右边多少像素
-    var BALL_OUT_MS = 2000;    // 滑出时长
-    var BALL_IN_MS = 1700;     // 收回时长
-    var BALL_LEAVE_MS = 280;   // 移开多久之后才开始收回（防止边缘抖动反复触发）
+    var BALL_OUT_MS = 280;     // 滑出时长
+    var BALL_IN_MS = 260;      // 收回时长
+    var BALL_LEAVE_MS = 60;    // 离开判定的小缓冲
+    var BALL_ZONE_X = 78;      // 鼠标离右边多近就算「靠近」
+    var BALL_ZONE_Y = 34;      // 上下各放宽多少
     var ballX = BALL_HIDE, ballGoal = BALL_HIDE, ballRaf = null, ballLeaveTimer = null, ballHovering = false;
 
     function ballRafReq(fn) {
@@ -8823,8 +9093,8 @@ return IndexedLedger;
       if (!fab) return;
       try { fab.style.setProperty('transform', 'translateY(-50%) translateX(' + (Math.round(x * 100) / 100) + 'px)', 'important'); } catch (_) {}
     }
-    // 正弦缓动：两头速度都归零，所以收回途中被打断再滑出去也不会「顿」一下。
-    function ballEase(t) { return 0.5 - 0.5 * Math.cos(Math.PI * t); }
+    // 起步快、收尾轻：和参考动画逐帧的位移节奏一致（4,2,2,2,2,2,1,1…）。
+    function ballEase(t) { var u = 1 - t; return 1 - u * u * u; }
     // 从「当前所在位置」补间到目标位置：动画被打断时接着走，不会重头播一遍。
     function ballSlide(target, dur) {
       // 已经在朝同一个方向走了就别重开一遍（pointerenter / mouseenter 会先后各触发一次）。
@@ -8927,6 +9197,19 @@ return IndexedLedger;
       ['pointerleave', 'mouseleave'].forEach(function (t) {
         fab.addEventListener(t, function () { if (!dragging) ballIn(); });
       });
+      // 关键：判定用「屏幕右边一条固定的感应带」，不跟着滑动的球走。
+      // 这样球滑出去/缩回来时鼠标不会一会儿在里面、一会儿在外面，也就不会闪。
+      document.addEventListener('mousemove', function (e) {
+        if (!fab || dragging) return;
+        var vw = win.innerWidth || document.documentElement.clientWidth || 0;
+        var cy = parseFloat(fab.style.top);
+        if (!Number.isFinite(cy)) return;
+        var x = Number(e.clientX) || 0, y = Number(e.clientY) || 0;
+        var inBand = y >= cy - BALL_ZONE_Y && y <= cy + BALL_ZONE_Y;
+        if (inBand && x >= vw - BALL_ZONE_X) { if (!ballHovering) ballOut(); }
+        else if (ballHovering || ballLeaveTimer) ballIn();
+      }, { passive: true });
+      document.addEventListener('mouseleave', function () { if (!dragging) ballIn(); });
       fab.addEventListener('focus', function () { ballOut(); });
       fab.addEventListener('blur', function () { ballIn(); });
       // 拖动时球应该整个露出来。
