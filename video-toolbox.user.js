@@ -43,6 +43,20 @@ function validate(op){
   }
   return out;
 }
+/* 同一条操作除时间戳外是否一致（升级补录时间后，新旧副本会同时出现）。 */
+function sameOp(a,b){
+  const x=Object.assign({},a),y=Object.assign({},b);
+  delete x.at;delete y.at;
+  return JSON.stringify(x)===JSON.stringify(y);
+}
+function reconcile(prev,op){
+  if(!prev||JSON.stringify(prev)===JSON.stringify(op))return op;
+  if(!sameOp(prev,op))throw Error('Operation identity collision');
+  // 只是时间戳不同：有时间的优先，都有时间取更早的，各端算出的结果一致。
+  if(!Number.isFinite(prev.at))return op;
+  if(!Number.isFinite(op.at))return prev;
+  return prev.at<=op.at?prev:op;
+}
 function merge(...logs){
   const map=new Map();let count=0;
   for(const log of logs){
@@ -50,13 +64,19 @@ function merge(...logs){
     if(log.length>LIMIT)throw Error('Operation limit exceeded');
     for(const raw of log){
       if(++count>LIMIT*10)throw Error('Input limit exceeded');
-      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key);
-      if(prev&&JSON.stringify(prev)!==JSON.stringify(op))throw Error('Operation identity collision');
-      map.set(key,op);
+      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key),next=reconcile(prev,op);
+      map.set(key,next);
       if(map.size>LIMIT)throw Error('Operation limit exceeded');
     }
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
+}
+/* 给没有时间戳的旧记录补一个时间（同一次升级内保持稳定）。 */
+function stamp(log,base){
+  const b=Number.isFinite(base)?Math.round(base):Date.now();
+  return merge(log).map(function(op){
+    return Number.isFinite(op.at)?op:Object.assign({},op,{at:b});
+  });
 }
 function append(log,actor,id,kind,title,at,floor){
   const safe=merge(log);let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
@@ -87,7 +107,7 @@ function prune(log,cutoff,allRemoves){
   });
 }
 function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
-return {validate,merge,append,materialize,compact,prune,newest};
+return {validate,merge,append,materialize,compact,prune,newest,stamp};
 
 })();
 const UBL=(function(){
@@ -111,6 +131,19 @@ function validate(op){
   }
   return out;
 }
+/* 同一条规则操作除时间戳外是否一致（升级补录时间后，新旧副本会同时出现）。 */
+function sameOp(a,b){
+  const x=Object.assign({},a),y=Object.assign({},b);
+  delete x.at;delete y.at;
+  return JSON.stringify(x)===JSON.stringify(y);
+}
+function reconcile(prev,op){
+  if(!prev||JSON.stringify(prev)===JSON.stringify(op))return op;
+  if(!sameOp(prev,op))throw Error('Rule operation collision');
+  if(!Number.isFinite(prev.at))return op;
+  if(!Number.isFinite(op.at))return prev;
+  return prev.at<=op.at?prev:op;
+}
 function merge(...logs){
   const map=new Map();let count=0;
   for(const log of logs){
@@ -118,13 +151,19 @@ function merge(...logs){
     if(log.length>LIMIT)throw Error('Rule operation limit exceeded');
     for(const raw of log){
       if(++count>LIMIT*10)throw Error('Input limit exceeded');
-      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key);
-      if(prev&&JSON.stringify(prev)!==JSON.stringify(op))throw Error('Rule operation collision');
-      map.set(key,op);
+      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key),next=reconcile(prev,op);
+      map.set(key,next);
       if(map.size>LIMIT)throw Error('Rule operation limit exceeded');
     }
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0));
+}
+/* 给没有时间戳的旧规则记录补一个时间（同一次升级内保持稳定）。 */
+function stamp(log,base){
+  const b=Number.isFinite(base)?Math.round(base):Date.now();
+  return merge(log).map(function(op){
+    return Number.isFinite(op.at)?op:Object.assign({},op,{at:b});
+  });
 }
 function append(log,actor,kind,line,at){
   const safe=merge(log);let max=0;
@@ -153,7 +192,7 @@ function prune(log,cutoff,allRemoves){
   });
 }
 function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
-return {validate,merge,append,materialize,compact,prune,newest,LIMIT,MAX_LINE};
+return {validate,merge,append,materialize,compact,prune,newest,stamp,LIMIT,MAX_LINE};
 
 })();
 const DRIVE=(function(){
@@ -557,13 +596,23 @@ function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
   }
   const remote=core.merge(...logs);
   let cloudAt=0;for(const f of files)cloudAt=Math.max(cloudAt,Date.parse(f.modifiedTime||'')||0);
-  let dropped=0;
+  let dropped=0,backfillAt=0;
   const operations=await lock(async()=>{
     await bindAccount(store,identity.account,identity.folder);
     let state=await store.transaction(s=>s);
     if(state.pendingMigration)await finish(store,legacy);
     await recoverEdit(store,legacy);
     state=await store.transaction(s=>s);
+    // 旧版本的数据没有时间戳：补一个“升级时刻”，之后照常参与 7 天清理。
+    backfillAt=await store.transaction(s=>{
+      if(!Array.isArray(s.operations)||!s.operations.length)return 0;
+      const missing=s.operations.filter(op=>!Number.isFinite(op.at)).length;
+      if(!missing)return 0;
+      s.backfillAt=Number(s.backfillAt)||Date.now();
+      s.operations=s.operations.map(op=>Number.isFinite(op.at)?op:Object.assign({},op,{at:s.backfillAt}));
+      return s.backfillAt;
+    });
+    if(backfillAt)state=await store.transaction(s=>s);
     if(!state.migrated){
       await stage(store,legacy,actor,remote,typeof getResolution==='function'?getResolution():null);legacy.setItem('vtb_sync_enabled','1');
       return (await store.transaction(s=>s)).operations;
@@ -582,15 +631,20 @@ function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
       merged=core.compact(core.merge(state.operations,remote));
     }
     const floor=Math.max(Number(state.clockFloor)||0,core.newest(state.operations),core.newest(remote));
-    if(JSON.stringify(merged)===JSON.stringify(core.compact(state.operations))){legacy.setItem('vtb_sync_enabled','1');return merged;}
+    // 刚补录过时间时也要写回，让名单里的 addedAt 一并补齐。
+    if(!backfillAt&&JSON.stringify(merged)===JSON.stringify(core.compact(state.operations))){legacy.setItem('vtb_sync_enabled','1');return merged;}
     const old=new Map(items.map(x=>[x.id,x]));
-    const after=JSON.stringify(core.materialize(merged).map(x=>({id:x.id,title:x.title,addedAt:old.get(x.id)&&Number.isFinite(old.get(x.id).addedAt)?old.get(x.id).addedAt:0})));
+    const stampTime=backfillAt||now;
+    const after=JSON.stringify(core.materialize(merged).map(x=>{
+      const prev=old.get(x.id),at=prev&&Number.isFinite(prev.addedAt)&&prev.addedAt>0?prev.addedAt:stampTime;
+      return {id:x.id,title:x.title,addedAt:at};
+    }));
     await store.transaction(s=>{if(s.pendingEdit||s.pendingMigration||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');s.pendingEdit={before,after,operations:merged};s.clockFloor=floor;});
     if(legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');legacy.setItem(KEY,after);await recoverEdit(store,legacy);legacy.setItem('vtb_sync_enabled','1');return merged;
   });
   // 云端只保留 7 天内的解除记录。
   const now=Date.now();
-  const snapshot={schema:SCHEMA,operations:core.prune(operations,now-GRACE)};
+  const snapshot={schema:SCHEMA,operations:core.stamp(core.prune(operations,now-GRACE),backfillAt||now)};
   const digest=await sha256(JSON.stringify(snapshot));
   let created=null;
   if(!files.some(f=>f.appProperties.vtbDigest===digest))created=await send({action:'create',snapshot,digest});
@@ -5247,6 +5301,20 @@ function validate(op){
   }
   return out;
 }
+/* 同一条操作除时间戳外是否一致（升级补录时间后，新旧副本会同时出现）。 */
+function sameOp(a,b){
+  const x=Object.assign({},a),y=Object.assign({},b);
+  delete x.at;delete y.at;
+  return JSON.stringify(x)===JSON.stringify(y);
+}
+function reconcile(prev,op){
+  if(!prev||JSON.stringify(prev)===JSON.stringify(op))return op;
+  if(!sameOp(prev,op))throw Error('Operation identity collision');
+  // 只是时间戳不同：有时间的优先，都有时间取更早的，各端算出的结果一致。
+  if(!Number.isFinite(prev.at))return op;
+  if(!Number.isFinite(op.at))return prev;
+  return prev.at<=op.at?prev:op;
+}
 function merge(...logs){
   const map=new Map();let count=0;
   for(const log of logs){
@@ -5254,13 +5322,19 @@ function merge(...logs){
     if(log.length>LIMIT)throw Error('Operation limit exceeded');
     for(const raw of log){
       if(++count>LIMIT*10)throw Error('Input limit exceeded');
-      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key);
-      if(prev&&JSON.stringify(prev)!==JSON.stringify(op))throw Error('Operation identity collision');
-      map.set(key,op);
+      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key),next=reconcile(prev,op);
+      map.set(key,next);
       if(map.size>LIMIT)throw Error('Operation limit exceeded');
     }
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
+}
+/* 给没有时间戳的旧记录补一个时间（同一次升级内保持稳定）。 */
+function stamp(log,base){
+  const b=Number.isFinite(base)?Math.round(base):Date.now();
+  return merge(log).map(function(op){
+    return Number.isFinite(op.at)?op:Object.assign({},op,{at:b});
+  });
 }
 function append(log,actor,id,kind,title,at,floor){
   const safe=merge(log);let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
@@ -5291,7 +5365,7 @@ function prune(log,cutoff,allRemoves){
   });
 }
 function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
-return {validate,merge,append,materialize,compact,prune,newest};
+return {validate,merge,append,materialize,compact,prune,newest,stamp};
 
 })();
   var VTB_SYNC_LEDGER = (function(){
@@ -6106,10 +6180,11 @@ return IndexedLedger;
 
     var OFF = 'vtb_ubl_off', BTN_KEY = 'vtb_ubl_buttons_off';
     var LOG_KEY = 'vtb_ubl_log_v1', ACTOR_KEY = 'vtb_ubl_actor_v1', SCHEMA = 'vtb-ubl-snapshot-v1';
-    var SYNC_KEY = 'vtb_ubl_sync_v1', DROPPED_KEY = 'vtb_ubl_dropped_v1';
+    var SYNC_KEY = 'vtb_ubl_sync_v1', DROPPED_KEY = 'vtb_ubl_dropped_v1', BACKFILL_KEY = 'vtb_ubl_backfill_v1';
     // 解除记录（remove）在云端保留 7 天；超过 7 天没同步的设备直接以云端为准。
     var GRACE = 7 * 24 * 60 * 60 * 1000;
     var compiled = { block: [], unblock: [], highlight: [], invalid: [] };
+    var backfilled = 0;
     var rev = 0, scheduled = 0, applying = false;
     var recs = new Map();
     var hits = { blocked: 0, highlighted: 0 };
@@ -6128,8 +6203,8 @@ return IndexedLedger;
     }
     function writeLog(operations) {
       var current = readLog();
-      // 只保留每行规则的最新一条操作；解除记录清理后仍用 floor 保持时钟单调。
-      var ops = UBL.compact(operations);
+      // 只保留每行规则的最新一条操作；旧数据缺时间戳时先补上；解除记录清理后仍用 floor 保持时钟单调。
+      var ops = UBL.compact(UBL.stamp(operations, backfillBase()));
       var data = {
         operations: ops,
         rev: current.rev + 1,
@@ -6138,6 +6213,27 @@ return IndexedLedger;
       };
       gmSet(LOG_KEY, data);
       return data;
+    }
+    // 旧版本的数据没有时间戳：补一个“升级时刻”，同一次升级内保持稳定，之后照常参与 7 天清理。
+    function backfillBase() {
+      var v = gmGet(BACKFILL_KEY, 0);
+      if (Number.isFinite(v) && v > 0) return v;
+      v = Date.now();
+      gmSet(BACKFILL_KEY, v);
+      return v;
+    }
+    function migrateLog() {
+      var raw = gmGet(LOG_KEY, null);
+      if (!raw || !Array.isArray(raw.operations)) return 0;
+      var missing = 0;
+      for (var i = 0; i < raw.operations.length; i++) {
+        var at = raw.operations[i] && raw.operations[i].at;
+        if (!Number.isFinite(at)) missing++;
+      }
+      if (!missing) return 0;
+      try { writeLog(raw.operations); } catch (_) { return 0; }
+      backfilled = missing;
+      return missing;
     }
     function readSyncState() {
       var raw = gmGet(SYNC_KEY, null);
@@ -6671,7 +6767,7 @@ return IndexedLedger;
           merged = UBL.compact(UBL.merge(local.operations, remote));
         }
         // 云端只保留 7 天内的解除记录。
-        var snapshot = { schema: SCHEMA, operations: UBL.prune(merged, now - GRACE) };
+        var snapshot = { schema: SCHEMA, operations: UBL.stamp(UBL.prune(merged, now - GRACE), backfillBase()) };
         var snapshotDigest = await sha256hex(JSON.stringify(snapshot));
         var created = null;
         if (!digests[snapshotDigest]) created = await send({ action: 'rulesCreate', snapshot: snapshot, digest: snapshotDigest });
@@ -6721,6 +6817,7 @@ return IndexedLedger;
     }
 
     function initUbl() {
+      try { migrateLog(); } catch (_) {}
       recompile();
       scan();
       if (typeof MutationObserver !== 'undefined') {
@@ -6758,6 +6855,7 @@ return IndexedLedger;
       rulesText: rulesText,
       lineCount: function () { return ruleLines().length; },
       // 还没上传到云端的解除记录条数（上传成功后会被清理）。
+      backfilledCount: function () { return backfilled; },
       pendingRemovals: function () {
         var ops = readLog().operations, n = 0;
         for (var i = 0; i < ops.length; i++) if (ops[i].kind === 'remove') n++;
@@ -7826,7 +7924,8 @@ return IndexedLedger;
           ? '搜索屏蔽已关闭；规则仍保留'
           : '规则 ' + VTB_UBL.lineCount() + ' 条' + (pend ? ' · 解除记录 ' + pend + ' 条待上传' : '') + ' · 本页已屏蔽 ' + hits.blocked + ' 条' +
             (hits.highlighted ? ' · 高亮 ' + hits.highlighted + ' 条' : '') +
-            (VTB_UBL.invalidCount() ? ' · ' + VTB_UBL.invalidCount() + ' 条无法识别' : '');
+            (VTB_UBL.invalidCount() ? ' · ' + VTB_UBL.invalidCount() + ' 条无法识别' : '') +
+            (VTB_UBL.backfilledCount && VTB_UBL.backfilledCount() ? ' · 已为 ' + VTB_UBL.backfilledCount() + ' 条旧记录补上时间' : '');
       }
       if (tip) {
         tip.textContent = VTB_UBL.invalidCount()
