@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.19.0
+// @version      3.21.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -697,11 +697,14 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
  * YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满浏览器窗口，顶栏隐藏、鼠标移到顶部才出现，
  *   Esc 临时退出（再点一次影院模式即恢复）。配置键：vtb_yt_webfs_off（值为 1 关闭）。
+ * YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
+ *   列表上方一条提示里带「显示看过的 / 显示会员专享」按钮，可临时显示。
+ *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
  *
  * 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
  *   每个功能的开关和详细设置均在对应面板中，运行状态与调试位于「状态调试」。
- *   圆球平时半透明贴在右边，鼠标靠近就展开；按住可上下拖动换位置（每个网站分别记住），
- *   「界面」面板里可以一键放回右侧中间。
+ *   圆球平时有一半藏在浏览器右边，鼠标靠近时慢慢滑出来（不放大），点一下就展开设置；
+ *   按住可上下拖动换位置（每个网站分别记住），「状态调试 → 恢复全部默认」会把它放回右侧中间。
  *   设置按域名分别存储。高级用户仍可用 localStorage 直接改键值：
  *   hlsfix_off / hlsfix_nosleep_off / vt_off / ytorig_off / ytad_off / vtb_sc_off（值为 1 即关闭），
  *   vtb_sc_hover_off / vtb_sc_speed / vtb_sc_pos / vtb_sc_xy（自动滚屏配置），
@@ -1181,7 +1184,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.19.0';
+  var VTB_VERSION = '3.21.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7475,6 +7478,180 @@ return IndexedLedger;
     };
   })();
 
+  /* ═══════════ 模块N：YouTube 首页过滤（已看过 / 会员专享）═══════════ */
+  var VTB_YTHIDE = null;
+  (function () {
+    var top = false;
+    try { top = win.top === win; } catch (_) {}
+    if (!isYouTube || !top) return;
+
+    var WATCH_OFF = 'vtb_yt_hide_watched_off', MEMBER_OFF = 'vtb_yt_hide_members_off';
+    var BAR_ID = 'vtb-yth-bar', CSS_ID = 'vtb-yth-css';
+    var bar = null, noteEl = null, chips = {}, timer = null, lastSig = '';
+    var counts = { watched: 0, members: 0 };
+
+    var CSS =
+      '.vtb-yth-hidden{display:none!important;}' +
+      '#vtb-yth-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;box-sizing:border-box;' +
+        'margin:0 0 12px;padding:8px 10px;border-radius:12px;max-width:100%;' +
+        'background:var(--yt-spec-badge-chip-background,rgba(255,255,255,.08));' +
+        'font:500 13px/1.4 Roboto,Arial,sans-serif;color:var(--yt-spec-text-primary,#f1f1f1);}' +
+      '#vtb-yth-bar .vtb-yth-note{flex:1 1 auto;min-width:0;color:var(--yt-spec-text-secondary,#aaa);}' +
+      '#vtb-yth-bar .vtb-yth-chip{flex:none;padding:5px 11px;border-radius:16px;cursor:pointer;font:inherit;font-weight:600;' +
+        'background:var(--yt-spec-badge-chip-background,rgba(255,255,255,.1));color:var(--yt-spec-text-primary,#f1f1f1);' +
+        'border:1px solid var(--yt-spec-10-percent-layer,rgba(255,255,255,.16));}' +
+      '#vtb-yth-bar .vtb-yth-chip:hover{background:var(--yt-spec-10-percent-layer,rgba(255,255,255,.2));}' +
+      '#vtb-yth-bar .vtb-yth-chip.vtb-yth-on{background:rgba(62,166,255,.16);border-color:rgba(62,166,255,.5);color:#8cc8ff;}';
+
+    function hideWatched() { return lsGet(WATCH_OFF, '0') !== '1'; }
+    function hideMembers() { return lsGet(MEMBER_OFF, '0') !== '1'; }
+    function eligible() { return location.pathname === '/' || /^\/feed\//.test(location.pathname); }
+
+    function ensureStyle() {
+      try {
+        if (document.getElementById(CSS_ID)) return;
+        var st = document.createElement('style');
+        st.id = CSS_ID;
+        st.className = 'stylus';
+        st.textContent = CSS;
+        (document.head || document.documentElement).appendChild(st);
+      } catch (_) {}
+    }
+
+    // 看过：缩略图上的进度条（看过一部分或看完整都会留一条）。
+    function hasWatched(it) {
+      try {
+        return !!it.querySelector(
+          'ytd-thumbnail-overlay-resume-playback-renderer,ytd-thumbnail-overlay-progress-bar-view-model,' +
+          '.ytThumbnailOverlayProgressBarHostWatchedProgressBar'
+        );
+      } catch (_) { return false; }
+    }
+    // 会员专享：标题旁的徽章（中英文都认）。
+    function hasMembers(it) {
+      try {
+        if (it.querySelector('[class*="members-only"]')) return true;
+        var nodes = it.querySelectorAll('ytd-badge-supported-renderer,.badge-shape-wiz,.badge-shape-wiz__text,yt-chip-cloud-chip-renderer');
+        for (var i = 0; i < nodes.length; i++) {
+          var t = (nodes[i].textContent || '').replace(/\s+/g, '');
+          if (!t) continue;
+          if (/会员|membersonly|memberonly|メンバー|멤버/i.test(t)) return true;
+        }
+        var labelled = it.querySelector('[aria-label*="会员"],[aria-label*="Members only" i]');
+        return !!labelled;
+      } catch (_) { return false; }
+    }
+
+    function grid() {
+      try { return document.querySelector('ytd-rich-grid-renderer'); } catch (_) { return null; }
+    }
+    function ensureBar() {
+      if (bar && bar.isConnected) return bar;
+      try {
+        var g = grid();
+        var host = g ? g.parentNode : document.querySelector('#primary-inner, #primary');
+        if (!host) return null;
+        bar = document.createElement('div');
+        bar.id = BAR_ID;
+        noteEl = document.createElement('span');
+        noteEl.className = 'vtb-yth-note';
+        bar.appendChild(noteEl);
+        [['watched', '看过的'], ['members', '会员专享']].forEach(function (pair) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'vtb-yth-chip';
+          b.setAttribute('data-vtb-yth', pair[0]);
+          b.addEventListener('click', function () { toggle(pair[0]); });
+          chips[pair[0]] = b;
+          bar.appendChild(b);
+        });
+        if (g && g.parentNode) g.parentNode.insertBefore(bar, g);
+        else host.insertBefore(bar, host.firstChild || null);
+        return bar;
+      } catch (_) { return null; }
+    }
+    function toggle(kind) {
+      var key = kind === 'watched' ? WATCH_OFF : MEMBER_OFF;
+      var nowHiding = kind === 'watched' ? hideWatched() : hideMembers();
+      try { if (nowHiding) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (_) {}
+      apply(true);
+    }
+    function updateBar() {
+      if (!bar) return;
+      var hw = hideWatched(), hm = hideMembers();
+      var cw = hideWatched() ? counts.watched : 0, cm = hideMembers() ? counts.members : 0;
+      var parts = [];
+      if (hw) parts.push(cw ? '已隐藏 ' + cw + ' 个看过的' : '没有看过的影片');
+      else parts.push('正在显示看过的影片（' + counts.watched + ' 个）');
+      if (hm) parts.push(cm ? '已隐藏 ' + cm + ' 个会员专享' : '没有会员专享影片');
+      else parts.push('正在显示会员专享影片（' + counts.members + ' 个）');
+      if (noteEl) noteEl.textContent = parts.join(' · ');
+      if (chips.watched) {
+        chips.watched.textContent = hw ? '显示看过的' : '隐藏看过的';
+        chips.watched.classList.toggle('vtb-yth-on', !hw);
+        chips.watched.setAttribute('aria-pressed', hw ? 'false' : 'true');
+      }
+      if (chips.members) {
+        chips.members.textContent = hm ? '显示会员专享' : '隐藏会员专享';
+        chips.members.classList.toggle('vtb-yth-on', !hm);
+        chips.members.setAttribute('aria-pressed', hm ? 'false' : 'true');
+      }
+    }
+    function apply(force) {
+      if (!eligible()) {
+        teardown();
+        return;
+      }
+      ensureStyle();
+      if (!ensureBar()) return;
+      var hw = hideWatched(), hm = hideMembers();
+      var items = document.querySelectorAll('ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer');
+      var cw = 0, cm = 0;
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var watched = hasWatched(it), member = hasMembers(it);
+        // 计数与当前开关无关：提示里要能说「正在显示 N 个看过的」。
+        if (watched) cw++;
+        if (member) cm++;
+        if ((watched && hw) || (member && hm)) it.classList.add('vtb-yth-hidden');
+        else it.classList.remove('vtb-yth-hidden');
+      }
+      counts.watched = cw;
+      counts.members = cm;
+      var sig = [hw, hm, counts.watched, counts.members, items.length].join('|');
+      if (force || sig !== lastSig) { lastSig = sig; updateBar(); }
+    }
+    function teardown() {
+      if (bar && bar.parentNode) { try { bar.parentNode.removeChild(bar); } catch (_) {} }
+      bar = null; noteEl = null; chips = {}; lastSig = '';
+      try {
+        var hidden = document.querySelectorAll('.vtb-yth-hidden');
+        for (var i = 0; i < hidden.length; i++) hidden[i].classList.remove('vtb-yth-hidden');
+      } catch (_) {}
+    }
+    function schedule() {
+      if (timer) return;
+      timer = NATIVE.setTimeout(function () { timer = null; apply(false); }, 220);
+    }
+
+    try {
+      win.addEventListener('yt-navigate-finish', function () { lastSig = ''; schedule(); });
+      win.addEventListener('yt-page-data-updated', schedule);
+      win.addEventListener('scroll', schedule, { passive: true });
+      win.addEventListener('resize', schedule, { passive: true });
+    } catch (_) {}
+    try { NATIVE.setInterval(function () { if (!document.hidden) apply(false); }, 1200); } catch (_) {}
+    schedule();
+
+    VTB_YTHIDE = {
+      supported: true,
+      hidingWatched: hideWatched,
+      hidingMembers: hideMembers,
+      counts: function () { return { watched: counts.watched, members: counts.members }; },
+      apply: function () { apply(true); }
+    };
+  })();
+
   /* ═══════════ 模块D：设置中心（悬浮按钮 + 设置抽屉，Trusted Types 兼容）═══════════ */
   (function () {
     'use strict';
@@ -7510,18 +7687,28 @@ return IndexedLedger;
     function injectStyle() {
       if (drById(drRoot(), 'vtb-style')) return;
       drInstallCSS('vtb-style', [
-        '#vtb-fab{color-scheme:dark;pointer-events:auto;position:fixed;right:-9px;top:50%;z-index:2147483646;width:34px;height:34px;',
-        'display:flex;align-items:center;justify-content:center;cursor:pointer;',
-        'color:#dff3ee;background:linear-gradient(140deg,rgba(44,52,60,.94),rgba(18,21,27,.96));',
-        'border:1px solid rgba(140,235,215,.28);border-radius:50%;',
-        'box-shadow:0 6px 20px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.12);',
-        'backdrop-filter:blur(10px);opacity:.4;transform:translateY(-50%) scale(.94);touch-action:none;user-select:none;',
-        'transition:right .18s cubic-bezier(.32,.72,.28,1),opacity .18s,transform .18s,box-shadow .18s;}',
-        '#vtb-fab:hover{right:6px;opacity:1;transform:translateY(-50%) scale(1.1);',
-        'box-shadow:0 10px 26px rgba(0,0,0,.5),0 0 0 3px rgba(120,225,200,.18);}',
-        '#vtb-fab.vtb-drag{right:6px;opacity:1;transition:none;cursor:grabbing;}',
-        '#vtb-fab:focus-visible{outline:2px solid #7cc4ff;outline-offset:2px;opacity:1;right:6px;}',
-        '#vtb-fab svg{width:17px;height:17px;}',
+        // 悬浮球：平时一半藏在浏览器右边，悬停时慢慢滑出来，不放大；外面套一层深色外框。
+        '#vtb-fab{color-scheme:dark;pointer-events:auto;position:fixed;right:0;top:50%;z-index:2147483646;width:48px;height:44px;',
+        'display:block;cursor:pointer;touch-action:none;user-select:none;',
+        'transform:translateY(-50%) translateX(24px);',
+        'transition:transform .52s cubic-bezier(.22,.61,.36,1);}',
+        '#vtb-fab .vtb-fab-bed{position:absolute;inset:0;border-radius:15px 0 0 15px;',
+        'background:linear-gradient(150deg,rgba(38,45,54,.95),rgba(16,19,24,.97));',
+        'border:1px solid rgba(255,255,255,.11);border-right:none;',
+        'box-shadow:0 8px 22px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.09);',
+        'backdrop-filter:blur(10px);opacity:.55;transition:opacity .52s ease;}',
+        '#vtb-fab .vtb-fab-face{position:absolute;left:7px;top:5px;width:34px;height:34px;border-radius:50%;',
+        'display:flex;align-items:center;justify-content:center;color:#dff3ee;',
+        'background:linear-gradient(140deg,rgba(52,62,72,.96),rgba(22,26,33,.98));',
+        'border:1px solid rgba(140,235,215,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);',
+        'transition:border-color .52s ease,color .52s ease;}',
+        '#vtb-fab .vtb-fab-face svg{width:17px;height:17px;}',
+        '#vtb-fab:hover,#vtb-fab:focus-visible,#vtb-fab.vtb-drag{transform:translateY(-50%) translateX(0);}',
+        '#vtb-fab:hover .vtb-fab-bed,#vtb-fab:focus-visible .vtb-fab-bed,#vtb-fab.vtb-drag .vtb-fab-bed{opacity:1;}',
+        '#vtb-fab:hover .vtb-fab-face{border-color:rgba(150,240,220,.45);color:#f2fffb;}',
+        '#vtb-fab.vtb-drag{transition:none;cursor:grabbing;}',
+        '#vtb-fab:focus-visible{outline:none;}',
+        '#vtb-fab:focus-visible .vtb-fab-bed{box-shadow:0 0 0 2px rgba(124,196,255,.55),0 8px 22px rgba(0,0,0,.42);}',
         '#vtb-mask{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.35);opacity:0;pointer-events:none;transition:opacity .25s;}',
         '#vtb-mask.vtb-show{opacity:1;pointer-events:auto;}',
         '#vtb-drawer{color-scheme:dark;pointer-events:auto;position:fixed;top:0;right:0;bottom:0;z-index:2147483647;width:340px;max-width:88vw;',
@@ -7585,8 +7772,8 @@ return IndexedLedger;
         'font-family:-apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;',
         'box-shadow:0 4px 16px rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:opacity .25s;}',
         // 视觉层：统一的深海色调、清晰的操作分组与紧凑响应式布局。
-        '#vtb-fab{color:#bff4e9;background:linear-gradient(145deg,#203c49,#111e2b);border:1px solid rgba(126,232,215,.3);box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.1);}',
-        '#vtb-fab:hover{box-shadow:0 8px 25px rgba(0,0,0,.45),0 0 0 4px rgba(92,219,197,.12);}',
+        '#vtb-fab .vtb-fab-face{color:#bff4e9;background:linear-gradient(145deg,#203c49,#111e2b);border:1px solid rgba(126,232,215,.3);box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.1);}',
+        '#vtb-fab:hover .vtb-fab-face{box-shadow:0 8px 25px rgba(0,0,0,.45),0 0 0 4px rgba(92,219,197,.12);}',
         '#vtb-mask{background:rgba(2,7,12,.55);}',
         '#vtb-drawer{width:390px;max-width:calc(100vw - 12px);background:linear-gradient(165deg,#13232e 0%,#0b151e 48%,#0a121a 100%);border-left:1px solid rgba(154,218,213,.13);box-shadow:-20px 0 60px rgba(0,0,0,.42);}',
         '#vtb-drawer .vtb-head{padding:20px 20px 17px;border-bottom:1px solid rgba(170,220,219,.1);}',
@@ -8005,7 +8192,6 @@ return IndexedLedger;
         appTile('ubl', '⛔', '搜索屏蔽', 'Google 结果', 'rose', !VTB_UBL) +
         appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
         appTile('drive', '☁', '云端备份', (VTB_CLOUD && VTB_CLOUD.connected()) ? '已连接' : 'Google', 'blue', false) +
-        appTile('interface', '◐', '界面', '外观', 'slate') +
         appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
         '<div class="vtb-app-empty" id="vtb-app-empty"><span class="vtb-empty-mark">✧</span><span>选择上方功能，查看详细设置</span></div>' +
@@ -8045,6 +8231,8 @@ return IndexedLedger;
         swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
         swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
+        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片；列表上方那一条提示里的按钮可以临时把它们显示出来。</div>' +
+        '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
         '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-scroll" data-vtb-panel="scroll" aria-labelledby="vtb-app-scroll" hidden>' +
@@ -8103,12 +8291,6 @@ return IndexedLedger;
         '</section>') +
 
         pagerPanel +
-
-        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-interface" data-vtb-panel="interface" aria-labelledby="vtb-app-interface" hidden>' +
-        panelHead('◐', '界面', '悬浮球入口', '即时生效', 'slate') +
-        '<div class="vtb-tip">右侧小圆球就是工具箱入口：按住上下拖动可以换位置（每个网站分别记住）；平时半透明贴在边上，鼠标靠近就展开，点一下打开设置。</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ball-reset">把圆球放回右侧中间</button></div>' +
-        '</section>' +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-diagnostics" data-vtb-panel="diagnostics" aria-labelledby="vtb-app-diagnostics" hidden>' +
         panelHead('⋯', '状态调试', '查看运行情况与维护工具', '', 'grey') +
@@ -8197,6 +8379,17 @@ return IndexedLedger;
         refreshDriveUI();
       } catch (_) {}
     });
+
+    function refreshYthUI() {
+      if (!drawer) return;
+      var box = drawer.querySelector('#vtb-yth-stat');
+      if (!box) return;
+      if (!VTB_YTHIDE) { box.textContent = '首页过滤仅在 YouTube 首页与订阅页生效'; return; }
+      var c = VTB_YTHIDE.counts() || { watched: 0, members: 0 };
+      box.textContent = '本页：看过 ' + c.watched + ' 个 · 会员专享 ' + c.members + ' 个' +
+        (VTB_YTHIDE.hidingWatched() ? '（已隐藏看过的）' : '（正在显示看过的）') +
+        (VTB_YTHIDE.hidingMembers() ? '（已隐藏会员专享）' : '（正在显示会员专享）');
+    }
 
     function refreshWebfsUI() {
       if (!drawer) return;
@@ -8438,7 +8631,6 @@ return IndexedLedger;
             refreshDriveUI();
           });
         }
-        else if (a === 'ball-reset') { ballReset(); vtbToast('悬浮球已放回右侧中间'); }
         else if (a === 'pager-load' && pagerApi()) { pagerApi().load(); }
         else if (a === 'bl-preview' && VTB_BLACKLIST) {
           if (!VTB_BLACKLIST.enabled()) { vtbToast('请先启用黑名单'); return; }
@@ -8542,6 +8734,7 @@ return IndexedLedger;
       refreshUblUI();
       refreshDriveUI();
       refreshWebfsUI();
+      refreshYthUI();
       lastRemote.host = ''; lastRemote.summary = '';
       updateAdjStatus();
       pullRemoteState();
@@ -8637,7 +8830,7 @@ return IndexedLedger;
       fab.setAttribute('role', 'button');
       fab.setAttribute('aria-label', '打开视频工具箱设置');
       fab.tabIndex = 0;
-      setSafeHTML(fab, ICON_GEAR);
+      setSafeHTML(fab, '<span class="vtb-fab-bed"></span><span class="vtb-fab-face">' + ICON_GEAR + '</span>');
       bindBall();
       drAppend(fab);
       var saved = ballSaved();
