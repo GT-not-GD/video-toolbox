@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.15.0
+// @version      3.16.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -798,10 +798,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    }catch(_){}
  }
  // 授权标签页自己当 worker 时不自动关闭，等工具箱不用了再关。
- let keepAlive=false;
+ let keepAlive=false,authFailed=false;
  const report=(status,reason)=>{
    GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
-   if(status==='error')sayCallback('授权未完成'+(reason?'：'+reason:''),'请回到工具箱重新点「连接 Google」。');
+   if(status==='error'){authFailed=true;sayCallback('授权未完成'+(reason?'：'+reason:''),'请回到工具箱重新点「连接 Google」。（此标签页不会自动关闭）');}
    else if(keepAlive)sayCallback('已连接，正在后台同步','这个标签页由工具箱沿用，同步结束或闲置后会自动关闭，也可以手动关闭。');
    else sayCallback('连接完成，正在关闭标签页','可以回到工具箱查看同步状态。');
  };
@@ -827,6 +827,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    const pending=GM_getValue(PENDING,null),state=p.get('state');
    if(!pending||pending.state!==state||Date.now()-pending.created>600000||!/^[a-f0-9]{32}$/.test(pending.worker)){
      document.title='视频工具箱 · 授权未完成';
+     authFailed=true;
      sayCallback('没有可用的授权信息，请回到工具箱重新点「连接 Google」');
      return;
    }
@@ -866,9 +867,26 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      report(state);
    }catch(e){report('error',e&&e.message||'连接未完成');}
  }
+ // 连接成功后倒数 5 秒再关；失败或转为后台同步时留在原地，让用户看清状态。
+ function countdownClose(sec){
+   let left=sec;
+   (function tick(){
+     if(left>0){
+       sayCallback('连接完成，'+left+' 秒后自动关闭','现在可以回到工具箱查看连接和同步状态。');
+       left--;setTimeout(tick,1000);
+       return;
+     }
+     try{window.close();}catch(_){}
+     setTimeout(()=>sayCallback('连接完成，可以关闭这个标签页','浏览器不允许脚本关闭它，手动关掉即可。'),400);
+   })();
+ }
  if(callback){
    dressCallbackPage();
-   callbackTop().finally(()=>{if(!keepAlive)setTimeout(()=>window.close(),350);});
+   callbackTop().finally(()=>{
+     if(keepAlive)return;
+     if(authFailed){sayCallback('授权未完成','这个标签页不会自动关闭；处理完再手动关闭即可。');return;}
+     countdownClose(5);
+   });
    return;
  }
  function emit(v){if(v&&typeof v.status==='string')window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:v.status,reason:v.reason||''})}));}
@@ -1079,7 +1097,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.15.0';
+  var VTB_VERSION = '3.16.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
