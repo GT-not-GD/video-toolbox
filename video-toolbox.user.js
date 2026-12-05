@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.22.2
+// @version      3.22.3
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1188,7 +1188,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.22.2';
+  var VTB_VERSION = '3.22.3';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7537,16 +7537,20 @@ return IndexedLedger;
     var KEY_BOX = 'vtb_gqc_box_sel', KEY_BAR = 'vtb_gqc_bar_sel';
     var PLAY = /^\/bofang\/\d+-\d+-\d+\.html$/i;
     var active = false, suppressed = false, boxEl = null, barEl = null;
-    var painted = [], margins = null, recalcAt = 0, pickKind = '';
+    var painted = [], margins = null, recalcAt = 0, pickKind = '', greeted = false;
 
     // 播放器外面那个筐：常见模板写法先猜一遍；猜不到就退回「页面里最大的 iframe / video」。
     var BOX_SELECTORS = [
+      // 共青春影院（vfed 模板）：播放器是靠 padding-top:70.25% 撑高的 .fed-play-player，
+      // 真正的画面在 <iframe id="fed-play-iframe"> 里。这两个名字最稳，先按它们找。
+      '.fed-play-player', '#fed-play-iframe',
       '#playleft', '.stui-player__video', '.myui-player__video', '.embed-responsive',
       '.play-content', '.player-content', '.player-box', '.play-box', '.video-player',
       '.dplayer', '.mx-player', '.ff-player', '.art-video-player', '.player-wrap',
       '#player', '.player', '#video', '.video', 'video', 'iframe'
     ];
     var BAR_SELECTORS = [
+      '.fed-head-info', '#fed-head-info',
       'header', '#header', '.header', '.stui-header__top', '.myui-header__top',
       '.mx-header', '.nav-bar', '.topbar', '.head', '.top-bar'
     ];
@@ -7559,8 +7563,10 @@ return IndexedLedger;
         'pointer-events:none!important;transition:transform .22s ease,opacity .22s ease!important;}' +
       'html.vtb-gqcfs.vtb-gqc-bar-show .vtb-gqc-bar{transform:translateY(0)!important;opacity:1!important;' +
         'pointer-events:auto!important;}' +
-      'html.vtb-gqcfs .vtb-gqc-fill{width:100%!important;height:100%!important;max-width:none!important;' +
-        'max-height:none!important;padding:0!important;margin:0!important;border-radius:0!important;border:0!important;}' +
+      'html.vtb-gqcfs .vtb-gqc-fill{position:absolute!important;top:0!important;left:0!important;right:0!important;' +
+        'bottom:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;' +
+        'min-width:0!important;min-height:0!important;padding:0!important;margin:0!important;' +
+        'border-radius:0!important;border:0!important;}' +
       'html.vtb-gqcfs .vtb-gqc-fill video{width:100%!important;height:100%!important;object-fit:contain!important;}';
 
     function on() { return lsGet(OFF, '0') !== '1'; }
@@ -7677,8 +7683,26 @@ return IndexedLedger;
       }
       return null;
     }
-    function findBox() { return stored(KEY_BOX) || autoBox(); }
-    function findBar() { return stored(KEY_BAR) || autoBar(); }
+    // vfed 模板（共青春影院）：名字是死的，直接取，不靠量尺寸。
+    function siteBox() {
+      var p = null;
+      try { p = document.querySelector('.fed-play-player'); } catch (_) { p = null; }
+      if (p && p !== document.body && p !== document.documentElement) return p;
+      var f = null;
+      try { f = document.getElementById('fed-play-iframe'); } catch (_) { f = null; }
+      if (f) {
+        var up = f.parentElement;
+        return (up && up !== document.body && up !== document.documentElement) ? up : f;
+      }
+      return null;
+    }
+    function siteBar() {
+      var el = null;
+      try { el = document.querySelector('.fed-head-info'); } catch (_) { el = null; }
+      return (el && el !== document.body && el !== document.documentElement) ? el : null;
+    }
+    function findBox() { return stored(KEY_BOX) || siteBox() || autoBox(); }
+    function findBar() { return stored(KEY_BAR) || siteBar() || autoBar(); }
 
     function setProps(el, props) {
       if (!el || !el.style || !el.style.setProperty) return;
@@ -7714,10 +7738,13 @@ return IndexedLedger;
     function paint() {
       if (!boxEl) return;
       if (!margins) margins = computeMargins(boxEl);
+      var isMedia = (boxEl.tagName === 'VIDEO' || boxEl.tagName === 'IFRAME');
       var props = {
         position: 'relative', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto',
-        width: '100vw', height: '100vh', 'max-width': 'none', 'max-height': 'none',
-        padding: '0', 'border-radius': '0', background: '#000', 'z-index': '5'
+        width: '100vw', height: '100vh', 'min-width': '0', 'min-height': '0',
+        'max-width': 'none', 'max-height': 'none', padding: '0',
+        'border-radius': '0', 'box-sizing': 'border-box', background: '#000',
+        'z-index': '5', overflow: 'hidden'
       };
       props['margin-left'] = margins['margin-left'];
       props['margin-top'] = margins['margin-top'];
@@ -7725,13 +7752,16 @@ return IndexedLedger;
       props['margin-bottom'] = '0';
       setProps(boxEl, props);
       if (!painted.length) painted.push({ el: boxEl, props: props });
+      if (isMedia) return;
+      // 外框里的 iframe/video 拉满外框。网站自己点了网页全屏（iframe 是 fixed）时不要碰它，
+      // 否则它自己的全屏会被我们按回 absolute。
       var media = [];
       try { media = boxEl.querySelectorAll('iframe, video'); } catch (_) { media = []; }
       for (var i = 0; i < media.length; i++) {
-        try { media[i].classList.add('vtb-gqc-fill'); } catch (_) {}
-      }
-      if (boxEl.tagName === 'VIDEO' || boxEl.tagName === 'IFRAME') {
-        try { boxEl.classList.add('vtb-gqc-fill'); } catch (_) {}
+        var m = media[i], cs = null;
+        try { cs = getComputedStyle(m); } catch (_) { cs = null; }
+        if (cs && cs.position === 'fixed') continue;
+        try { m.classList.add('vtb-gqc-fill'); } catch (_) {}
       }
     }
     function teardown() {
@@ -7766,6 +7796,10 @@ return IndexedLedger;
       if (found && found !== boxEl) { unpaint(); boxEl = found; }
       if (!boxEl) return;
       paint();
+      if (!greeted && margins) {
+        greeted = true;
+        flash('影院模式已开启（Esc 退出）');
+      }
       if (!recalcAt) recalcAt = Date.now() + 900;
       else if (Date.now() >= recalcAt) {
         recalcAt = 0;
@@ -7793,6 +7827,10 @@ return IndexedLedger;
         } catch (_) { el = null; }
       }
       if (el) { el.textContent = msg; el.style.display = 'block'; }
+    }
+    function flash(msg) {
+      showHint(msg);
+      try { NATIVE.setTimeout(function () { if (!pickKind) hideHint(); }, 1400); } catch (_) {}
     }
     function hideHint() {
       var el = null;
