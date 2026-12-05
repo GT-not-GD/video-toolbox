@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.21.4
+// @version      3.21.5
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.21.4';
+  var VTB_VERSION = '3.21.5';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7720,12 +7720,12 @@ return IndexedLedger;
       if (drById(drRoot(), 'vtb-style')) return;
       drInstallCSS('vtb-style', [
         // 悬浮球：平时一半藏在浏览器右边，悬停时慢慢滑出来，不放大；外面套一层深色外框。
-        // 只动 transform 一项：颜色、透明度、模糊都不在悬停时变化，所以滑出/收回不会闪。
+        // 滑出/收回由 JS 逐帧补间（见 ballSlide），CSS 只留起始位置：
+        // 半路重新 hover 时能从当前位置接着走，不会跳帧重播，所以不会一闪一闪。
         '#vtb-fab{color-scheme:dark;pointer-events:auto;position:fixed;right:0;top:50%;z-index:2147483646;width:48px;height:44px;',
         'display:block;cursor:pointer;touch-action:none;user-select:none;',
         'transform:translateY(-50%) translateX(24px);',
-        'will-change:transform;backface-visibility:hidden;',
-        'transition:transform 1.6s cubic-bezier(.33,.33,.28,1);}',
+        'will-change:transform;backface-visibility:hidden;}',
         '#vtb-fab .vtb-fab-bed{position:absolute;inset:0;border-radius:15px 0 0 15px;',
         'background:linear-gradient(150deg,rgba(38,45,54,.95),rgba(16,19,24,.97));',
         'border:1px solid rgba(255,255,255,.11);border-right:none;',
@@ -7734,9 +7734,8 @@ return IndexedLedger;
         'display:flex;align-items:center;justify-content:center;color:#dff3ee;',
         'background:linear-gradient(140deg,rgba(52,62,72,.96),rgba(22,26,33,.98));',
         'border:1px solid rgba(140,235,215,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);}',
-        '#vtb-fab .vtb-fab-face svg{width:17px;height:17px;}',
-        '#vtb-fab:hover,#vtb-fab:focus-visible,#vtb-fab.vtb-drag{transform:translateY(-50%) translateX(0);}',
-        '#vtb-fab.vtb-drag{transition:none;cursor:grabbing;}',
+        '#vtb-fab .vtb-fab-face svg{width:14px;height:14px;}',
+        '#vtb-fab.vtb-drag{cursor:grabbing;}',
         '#vtb-fab:focus-visible{outline:none;}',
         '#vtb-fab:focus-visible .vtb-fab-bed{box-shadow:0 0 0 2px rgba(124,196,255,.55),0 8px 22px rgba(0,0,0,.42);}',
         '#vtb-mask{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.35);opacity:0;pointer-events:none;transition:opacity .25s;}',
@@ -8799,6 +8798,78 @@ return IndexedLedger;
       ballRemember(y);
       return y;
     }
+    /* ── 滑出 / 收回：自己用 rAF 补间，半路改变主意也不会跳 ── */
+    var BALL_HIDE = 24;        // 平时藏在右边多少像素
+    var BALL_OUT_MS = 2000;    // 滑出时长
+    var BALL_IN_MS = 1700;     // 收回时长
+    var BALL_LEAVE_MS = 280;   // 移开多久之后才开始收回（防止边缘抖动反复触发）
+    var ballX = BALL_HIDE, ballGoal = BALL_HIDE, ballRaf = null, ballLeaveTimer = null, ballHovering = false;
+
+    function ballRafReq(fn) {
+      if (typeof win.requestAnimationFrame === 'function') {
+        try { return win.requestAnimationFrame(fn); } catch (_) {}
+      }
+      return NATIVE.setTimeout(function () { fn(Date.now()); }, 16);
+    }
+    function ballRafStop(id) {
+      if (id === null || id === undefined) return;
+      try {
+        if (typeof win.cancelAnimationFrame === 'function') { win.cancelAnimationFrame(id); return; }
+      } catch (_) {}
+      try { NATIVE.clearTimeout(id); } catch (_) {}
+    }
+    function ballPaint(x) {
+      ballX = x;
+      if (!fab) return;
+      try { fab.style.setProperty('transform', 'translateY(-50%) translateX(' + (Math.round(x * 100) / 100) + 'px)', 'important'); } catch (_) {}
+    }
+    // 正弦缓动：两头速度都归零，所以收回途中被打断再滑出去也不会「顿」一下。
+    function ballEase(t) { return 0.5 - 0.5 * Math.cos(Math.PI * t); }
+    // 从「当前所在位置」补间到目标位置：动画被打断时接着走，不会重头播一遍。
+    function ballSlide(target, dur) {
+      // 已经在朝同一个方向走了就别重开一遍（pointerenter / mouseenter 会先后各触发一次）。
+      if (ballRaf !== null && target === ballGoal) return;
+      ballRafStop(ballRaf);
+      ballRaf = null;
+      ballGoal = target;
+      var from = ballX, delta = target - from;
+      if (!delta) return;
+      if (!(dur > 0)) { ballPaint(target); return; }
+      var t0 = 0;
+      function step(ts) {
+        var now = Number(ts) || Date.now();
+        if (!t0) t0 = now;
+        var p = (now - t0) / dur;
+        if (!(p >= 0)) p = 0;
+        if (p > 1) p = 1;
+        ballPaint(from + delta * ballEase(p));
+        if (p < 1) ballRaf = ballRafReq(step);
+        else ballRaf = null;
+      }
+      ballRaf = ballRafReq(step);
+    }
+    // 系统开了「减少动态效果」就直接到位，不做动画。
+    function ballMotion(ms) {
+      try {
+        if (win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
+      } catch (_) {}
+      return ms;
+    }
+    function ballOut() {
+      ballHovering = true;
+      if (ballLeaveTimer) { NATIVE.clearTimeout(ballLeaveTimer); ballLeaveTimer = null; }
+      ballSlide(0, ballMotion(BALL_OUT_MS));
+    }
+    function ballIn(delay) {
+      ballHovering = false;
+      if (ballLeaveTimer) { NATIVE.clearTimeout(ballLeaveTimer); ballLeaveTimer = null; }
+      ballLeaveTimer = NATIVE.setTimeout(function () {
+        ballLeaveTimer = null;
+        if (ballHovering) return;         // 这期间又靠回来了，就别收
+        ballSlide(BALL_HIDE, ballMotion(BALL_IN_MS));
+      }, delay === undefined ? BALL_LEAVE_MS : delay);
+    }
+
     function bindBall() {
       if (!fab) return;
       var dragging = false, moved = false, startY = 0, startCenter = 0, currentCenter = 0, pointerId = null, pointerEndAt = 0;
@@ -8813,6 +8884,7 @@ return IndexedLedger;
           if (drawerOpen) closeDrawer(); else openDrawer();
         }
         moved = false;
+        if (!ballHovering) ballIn(120);
       }
       fab.addEventListener('pointerdown', function (e) {
         if (e && e.button && e.button !== 0) return;
@@ -8850,6 +8922,15 @@ return IndexedLedger;
         try { e.preventDefault(); } catch (_) {}
         if (drawerOpen) closeDrawer(); else openDrawer();
       });
+      // 靠近就滑出、离开才收回；收回途中又靠近，会从当前位置接着滑出去。
+      ['pointerenter', 'mouseenter'].forEach(function (t) { fab.addEventListener(t, function () { ballOut(); }); });
+      ['pointerleave', 'mouseleave'].forEach(function (t) {
+        fab.addEventListener(t, function () { if (!dragging) ballIn(); });
+      });
+      fab.addEventListener('focus', function () { ballOut(); });
+      fab.addEventListener('blur', function () { ballIn(); });
+      // 拖动时球应该整个露出来。
+      fab.addEventListener('pointerdown', function () { ballRafStop(ballRaf); ballRaf = null; ballPaint(0); });
     }
 
     function init() {
@@ -8860,6 +8941,8 @@ return IndexedLedger;
       fab.setAttribute('aria-label', '打开视频工具箱设置');
       fab.tabIndex = 0;
       setSafeHTML(fab, '<span class="vtb-fab-bed"></span><span class="vtb-fab-face">' + ICON_GEAR + '</span>');
+      ballX = BALL_HIDE;
+      ballPaint(BALL_HIDE);
       bindBall();
       drAppend(fab);
       var saved = ballSaved();
