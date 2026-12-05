@@ -5689,7 +5689,7 @@ return IndexedLedger;
       syncNow:function () { queueOnlineSync(0); }
     };
 
-    var onlineEngine=null,onlineTimer=null,onlinePoll=null,onlineRun=0,pendingConflicts=null,chosenResolution=null;
+    var onlineEngine=null,onlineTimer=null,onlinePoll=null,onlineRun=0,pendingConflicts=null,chosenResolution=null,conflictRetry=0;
     function onlineStatus(status,reason){
       try { window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:status,reason:reason||''})})); } catch (_) {}
     }
@@ -5702,10 +5702,22 @@ return IndexedLedger;
         onlineStatus('syncing');
         try {
           var result=await engine();if(run!==onlineRun)return;
-          pendingConflicts=null;chosenResolution=null;scan();tell();
+          pendingConflicts=null;chosenResolution=null;conflictRetry=0;scan();tell();
           onlineStatus('synced', result && result.dropped ? '已按云端为准，放弃 ' + result.dropped + ' 条未上传改动' : '');
           if(result.pending)queueOnlineSync(3000);
-        }catch(e){if(run!==onlineRun)return;if(e&&e.name==='MigrationConflict'&&Array.isArray(e.ids)){pendingConflicts=e.ids.slice();chosenResolution=null;onlineStatus('sync-conflict',String(e.ids.length));}else onlineStatus('sync-error',String(e&&e.message||'同步失败'));}
+        }catch(e){
+          if(run!==onlineRun)return;
+          if(e&&e.name==='MigrationConflict'&&Array.isArray(e.ids)&&e.ids.length&&conflictRetry<2){
+            conflictRetry++;
+            // 旧数据首次合并的冲突不再弹选择：保留本机名单，改用新的时间戳重新排一次。
+            pendingConflicts=e.ids.slice();
+            chosenResolution={mode:'local',ids:e.ids.slice()};
+            onlineStatus('synced','本机与云端有 '+e.ids.length+' 部影片状态不同，已按本机名单保留');
+            queueOnlineSync(400);
+            return;
+          }
+          onlineStatus('sync-error',String(e&&e.message||'同步失败'));
+        }
       },delay==null?3000:delay);
     }
     PRIVATE_SYNC.onReady=function(){
@@ -5720,10 +5732,6 @@ return IndexedLedger;
       onlineRun++;onlineEngine=LIVE.createSync({send:checkedSend,store:journal,legacy:localStorage,lock:locked,sha256:sha,actor:editActor(),getResolution:function(){return chosenResolution;}});
       if(onlinePoll)clearInterval(onlinePoll);onlinePoll=setInterval(function(){queueOnlineSync(0);},60000);
       queueOnlineSync(0);
-    };
-    VTB_BLACKLIST.resolveSyncConflict=function(mode){
-      if(!pendingConflicts||!['local','cloud'].includes(mode))return false;
-      chosenResolution={mode:mode,ids:pendingConflicts.slice()};queueOnlineSync(0);return true;
     };
 
     function initBlacklist() {
@@ -7168,7 +7176,6 @@ return IndexedLedger;
     var lastRemote = { host: '', summary: '' };
     var driveStatus = '未连接 Google；数据保存在本地';
     var driveSync = '';
-    var driveConflict = false;
     try {
       win.addEventListener('message', function (ev) {
         try {
@@ -7797,7 +7804,7 @@ return IndexedLedger;
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
         (VTB_BLACKLIST ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-blacklist">同步影片黑名单</button></div>' : '') +
         (VTB_UBL ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-rules">同步屏蔽规则</button></div>' : '') +
-        (VTB_BLACKLIST ? '<div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' : '') +
+
         '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
         (VTB_BLACKLIST || VTB_UBL ? '本页有可同步的数据时，也可以在这里手动同步。' : '本页没有可同步的数据时，这里只负责连接与续期，数据仍完整保存在本机。') +
         '</div>' +
@@ -7867,7 +7874,6 @@ return IndexedLedger;
       if (box) box.textContent = VTB_CLOUD ? VTB_CLOUD.text() : driveStatus;
       var syncBox = drawer.querySelector('#vtb-drive-sync');
       if (syncBox) syncBox.textContent = driveSync || '还没有同步动作';
-      drawer.querySelectorAll('.vtb-drive-conflict').forEach(function (x) { x.hidden = !driveConflict; });
     }
     function driveDisconnected() {
       driveSync = '已断开本次连接；未撤销 Google 授权，本地数据保留';
@@ -7891,8 +7897,8 @@ return IndexedLedger;
         else if (d.status === 'created') driveSync = 'Google 已连接，正在准备同步';
         else if (d.status === 'existing') driveSync = 'Google 已连接，正在准备同步';
         else if (d.status === 'syncing') driveSync = '正在同步数据…';
-        else if (d.status === 'synced') { driveSync = '同步完成' + (d.reason ? '；' + d.reason : ''); driveConflict = false; }
-        else if (d.status === 'sync-conflict') { driveSync = '首次同步有 ' + String(d.reason || '') + ' 项冲突，请选择处理方式'; driveConflict = true; }
+        else if (d.status === 'synced') { driveSync = '同步完成' + (d.reason ? '；' + d.reason : ''); }
+        else if (d.status === 'sync-conflict') { driveSync = '同步中有 ' + String(d.reason || '') + ' 项状态不同，已按本机名单保留'; }
         else if (d.status === 'sync-error') driveSync = '同步暂停：' + String(d.reason || '请重试');
         else if (d.status === 'error') driveSync = '操作未完成：' + String(d.reason || '请重试');
         else if (d.status === 'cancelled') driveSync = '已断开本次连接；未撤销 Google 授权，本地数据保留';
@@ -8139,7 +8145,6 @@ return IndexedLedger;
           VTB_BLACKLIST.syncNow();
         }
         else if (a === 'drive-sync-rules' && VTB_UBL) { VTB_UBL.syncCloud(); refreshUblUI(); }
-        else if ((a === 'drive-choose-local' || a === 'drive-choose-cloud') && VTB_BLACKLIST) { var mode=a==='drive-choose-local'?'local':'cloud'; var msg=mode==='local'?'冲突影片将重新加入屏蔽并同步到云端，确定？':'冲突影片将按云端记录解除屏蔽，确定？'; if(win.confirm(msg)) VTB_BLACKLIST.resolveSyncConflict(mode); }
         else if (a === 'pager-load' && pagerApi()) { pagerApi().load(); }
         else if (a === 'bl-preview' && VTB_BLACKLIST) {
           if (!VTB_BLACKLIST.enabled()) { vtbToast('请先启用黑名单'); return; }
