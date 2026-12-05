@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.22.4
+// @version      3.23.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1188,7 +1188,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.22.4';
+  var VTB_VERSION = '3.23.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7533,11 +7533,12 @@ return IndexedLedger;
     try { host = String(location.hostname || '').toLowerCase(); } catch (_) {}
     if (!/^(?:www\.)?gqc2\.top$/.test(host)) return;
 
-    var OFF = 'vtb_gqc_webfs_off', CSS_ID = 'vtb-gqcfs-css', HINT_ID = 'vtb-gqcfs-hint';
+    var OFF = 'vtb_gqc_webfs_off', ZOOM_OFF = 'vtb_gqc_zoom_off', CSS_ID = 'vtb-gqcfs-css', HINT_ID = 'vtb-gqcfs-hint';
     var KEY_BOX = 'vtb_gqc_box_sel', KEY_BAR = 'vtb_gqc_bar_sel';
     var PLAY = /^\/bofang\/\d+-\d+-\d+\.html$/i;
     var active = false, suppressed = false, boxEl = null, barEl = null;
     var painted = [], margins = null, recalcAt = 0, pickKind = '', greeted = false, settled = false;
+    var zoomedEl = null, zoomScale = 1;
 
     // 播放器外面那个筐：常见模板写法先猜一遍；猜不到就退回「页面里最大的 iframe / video」。
     var BOX_SELECTORS = [
@@ -7570,6 +7571,7 @@ return IndexedLedger;
       'html.vtb-gqcfs .vtb-gqc-fill video{width:100%!important;height:100%!important;object-fit:contain!important;}';
 
     function on() { return lsGet(OFF, '0') !== '1'; }
+    function zoomOn() { return lsGet(ZOOM_OFF, '0') !== '1'; }
     function isPlay() { try { return PLAY.test(location.pathname || ''); } catch (_) { return false; } }
     function vw() { return win.innerWidth || document.documentElement.clientWidth || 0; }
     function vh() { return win.innerHeight || document.documentElement.clientHeight || 0; }
@@ -7701,6 +7703,49 @@ return IndexedLedger;
       try { el = document.querySelector('.fed-head-info'); } catch (_) { el = null; }
       return (el && el !== document.body && el !== document.documentElement) ? el : null;
     }
+    /* ── 画面放大 ──
+       播放器在 #fed-play-iframe 里，那个播放页自己也用了 1200px 的居中容器：
+       把 iframe 撑到整屏宽，里面的画面还是 1170 宽（左右各留下几百像素黑边）。
+       所以铺满之后再把 iframe 缩回内容宽度、整体放大到「16:9 画面高度 = 一屏」，
+       画面才真的变大。实测（1920×1080、视口 1889×1000）：画面 1170×658、画面以上留 100px。 */
+    var ZF_W = 1200, ZF_PAD = 30, ZF_TOP = 100;
+    function zoomFit(el) {
+      if (!el || !zoomOn()) return null;
+      var w = vw(), h = vh();
+      if (!(w > 0) || !(h > 0)) return null;
+      if (w < 760 || h < 420) return null;                     // 窗口太小就别折腾
+      var Wf = Math.min(w, ZF_W);                              // iframe 的逻辑宽度
+      var cw = Wf - ZF_PAD;                                    // 内层画面宽度
+      var ch = cw * 9 / 16;                                    // 16:9 画面高度
+      if (!(cw > 0) || !(ch > 0)) return null;
+      var sc = Math.min(h / ch, w / cw);
+      if (!(sc > 1.04) || !Number.isFinite(sc)) return null;    // 放不大就保持原样
+      var ox = Wf / 2, oy = ZF_TOP + ch / 2;                    // 以画面中心为缩放原点
+      var ly = Math.round(ch * sc / 2 - oy);                    // 缩放后画面顶端贴住窗口顶
+      var lx = Math.round((w - Wf) / 2);
+      return {
+        scale: sc,
+        props: {
+          position: 'absolute', top: ly + 'px', left: lx + 'px', right: 'auto', bottom: 'auto',
+          width: Wf + 'px', height: h + 'px', margin: '0',
+          'min-width': '0', 'min-height': '0', 'max-width': 'none', 'max-height': 'none',
+          border: '0', 'border-radius': '0',
+          transform: 'scale(' + sc.toFixed(4) + ')',
+          'transform-origin': ox + 'px ' + oy + 'px'
+        }
+      };
+    }
+    function unzoom(m) {
+      try {
+        for (var i = painted.length - 1; i >= 0; i--) {
+          if (painted[i].el !== m) continue;
+          var props = painted[i].props;
+          painted.splice(i, 1);
+          for (var k in props) if (Object.prototype.hasOwnProperty.call(props, k)) m.style.removeProperty(k);
+        }
+      } catch (_) {}
+      if (zoomedEl === m) { zoomedEl = null; zoomScale = 1; }
+    }
     function findBox() { return stored(KEY_BOX) || siteBox() || autoBox(); }
     function findBar() { return stored(KEY_BAR) || siteBar() || autoBar(); }
 
@@ -7719,6 +7764,8 @@ return IndexedLedger;
       margins = null;
       recalcAt = 0;
       settled = false;
+      zoomedEl = null;
+      zoomScale = 1;
       var fills = [];
       try { fills = document.querySelectorAll('.vtb-gqc-fill'); } catch (_) { fills = []; }
       for (var j = 0; j < fills.length; j++) {
@@ -7765,7 +7812,7 @@ return IndexedLedger;
       props['margin-right'] = '0';
       props['margin-bottom'] = '0';
       setProps(boxEl, props);
-      if (!painted.length) painted.push({ el: boxEl, props: props });
+      if (!painted.length || painted[0].el !== boxEl) painted.push({ el: boxEl, props: props });
       if (isMedia) return;
       // 外框里的 iframe/video 拉满外框。网站自己点了网页全屏（iframe 是 fixed）时不要碰它，
       // 否则它自己的全屏会被我们按回 absolute。
@@ -7775,6 +7822,15 @@ return IndexedLedger;
         var m = media[i], cs = null;
         try { cs = getComputedStyle(m); } catch (_) { cs = null; }
         if (cs && cs.position === 'fixed') continue;
+        var zf = m.tagName === 'IFRAME' ? zoomFit(m) : null;
+        if (zf) {
+          setProps(m, zf.props);
+          if (zoomedEl !== m) { painted.push({ el: m, props: zf.props }); zoomedEl = m; }
+          zoomScale = zf.scale;
+          try { m.classList.remove('vtb-gqc-fill'); } catch (_) {}
+          continue;
+        }
+        if (zoomedEl === m) unzoom(m);       // 开关关掉 / 窗口变小 → 退回普通填充
         try { m.classList.add('vtb-gqc-fill'); } catch (_) {}
       }
     }
@@ -7936,7 +7992,7 @@ return IndexedLedger;
       try { console.info('[视频工具箱] 影院模式已就绪：' + location.pathname); } catch (_) {}
     } catch (_) {}
 
-    document.addEventListener('__vtb_gqcfs_cfg__', function () { suppressed = false; apply(); });
+    document.addEventListener('__vtb_gqcfs_cfg__', function () { suppressed = false; unpaint(); apply(); });
 
     VTB_GQCFS = {
       supported: true,
@@ -7956,7 +8012,9 @@ return IndexedLedger;
           try { media = document.querySelectorAll('video, iframe').length; } catch (_) { media = 0; }
           return '没认出播放器（页面上有 ' + media + ' 个 video/iframe）：点下面的「指定播放器」再在画面上点一下';
         }
-        return (active ? '网页全屏中' : '待命') + '｜' + nameOf(boxEl) + '；顶栏 ' + (barEl ? nameOf(barEl) : '未识别（点「指定顶栏」）');
+        return (active ? '网页全屏中' : '待命') + '｜' + nameOf(boxEl) +
+          (zoomScale > 1.04 ? '（画面放大 ' + zoomScale.toFixed(2) + '×）' : '') +
+          '；顶栏 ' + (barEl ? nameOf(barEl) : '未识别（点「指定顶栏」）');
       }
     };
   })();
@@ -8765,6 +8823,7 @@ return IndexedLedger;
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-cinema" data-vtb-panel="cinema" aria-labelledby="vtb-app-cinema" hidden>' +
         panelHead('▭', '影院模式', '共青春影院播放页', '自动生效', 'mint') +
         swRow('vtb_gqc_webfs_off', '进入播放页就铺满窗口', '播放器占满第一屏，顶栏藏起来（鼠标移到窗口最上面才出现），往下滚看简介与剧集') +
+        swRow('vtb_gqc_zoom_off', '画面放大到整屏', '播放页自己也限宽在 1200px，铺满后画面仍只占中间一块；打开后整体放大到画面高度等于一屏（播放器自己的按钮、字幕会跟着变大）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-gqcfs-stat"></div>' +
         '<div class="vtb-btnrow">' +
         '<button class="vtb-act" type="button" data-vtb-act="gqcfs-pick-box">指定播放器</button>' +
@@ -9059,6 +9118,15 @@ return IndexedLedger;
               refreshGqcFsUI();
               vtbToast(fsWasOff ? '影院模式已开启' : '影院模式已关闭，保持网站原本布局');
             } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_gqc_zoom_off' && VTB_GQCFS) {
+            var zmWasOff = lsGet(key, '0') === '1';
+            try {
+              if (zmWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', zmWasOff);
+              document.dispatchEvent(new CustomEvent('__vtb_gqcfs_cfg__'));
+              refreshGqcFsUI();
+              vtbToast(zmWasOff ? '画面已放大到整屏' : '已恢复原始大小（画面居中）');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
           } else if (key === 'vtb_gqc_pager_off' && VTB_PAGER) {
             var pagerWasOff = lsGet(key, '0') === '1';
             try {
@@ -9189,11 +9257,11 @@ return IndexedLedger;
         else if (a === 'reset-all') {
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
            'hlsfix_hosts', 'hlsfix_debug', 'vtb_ball_y', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_gqc_webfs_off',
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_gqc_webfs_off', 'vtb_gqc_zoom_off',
            'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
           ballReset();
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_gqc_webfs_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_gqc_webfs_off', 'vtb_gqc_zoom_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
             var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
             if (btn) btn.classList.add('vtb-on');
           });
