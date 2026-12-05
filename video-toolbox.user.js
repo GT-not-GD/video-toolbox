@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.17.0
+// @version      3.18.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -712,7 +712,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 共青春影院黑名单：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
- * 共青春影院自动翻页：仅在动漫筛选列表生效，接近列表末尾时追加下一页，并保留原分页供备用。
+ * 共青春影院自动翻页：在 /vodshow/ 影片列表页（电影、连续剧、综艺、动漫、分类/地区/年代筛选）生效，
+ *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
  *   配置键：vtb_g_pager_off（值为 1 即暂停）。
@@ -1178,7 +1179,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.17.0';
+  var VTB_VERSION = '3.18.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -5872,16 +5873,20 @@ return IndexedLedger;
     else initBlacklist();
   })();
 
-  /* ═══════════ 模块H：共青春影院动漫列表自动翻页 ═══════════ */
+  /* ═══════════ 模块H：共青春影院影片列表自动翻页 ═══════════ */
   var VTB_PAGER = null;
   (function () {
     var top = false;
     try { top = win.top === win; } catch (_) {}
     if (!top || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
     var OFF = 'vtb_gqc_pager_off';
-    var eligible = /^\/vodshow\/dongman(?:-|\.)[^/]*\.html$/i.test(location.pathname);
+    // 苹果CMS 的列表页统一在 /vodshow/ 下：类型页、地区/年代筛选页都算，
+    // 详情页（/neirong/、/play/）和搜索页不在其中，所以不参与翻页。
+    var LIST_PAGE = /^\/vodshow\/[^/]+\.html$/i;
+    var NOT_LIST = '仅在共青春影院的影片列表页生效';
+    var eligible = LIST_PAGE.test(location.pathname);
     var list = null, marker = null, notice = null, action = null, next = null;
-    var phase = eligible ? '正在识别影片列表…' : '仅在动漫筛选列表生效';
+    var phase = eligible ? '正在识别影片列表…' : NOT_LIST;
     var busy = false, ended = false, paused = false, autoChain = 0, generation = 0;
     var requested = new Set(), ids = new Set(), aborter = null, observer = null, checkTimer = null;
 
@@ -5944,7 +5949,7 @@ return IndexedLedger;
         if (text !== '下页' && text !== '下一页') continue;
         try {
           var u = new URL(links[i].getAttribute('href'), base);
-          if (u.origin !== location.origin || !/^\/vodshow\/dongman(?:-|\.)[^/]*\.html$/i.test(u.pathname)) continue;
+          if (u.origin !== location.origin || !LIST_PAGE.test(u.pathname)) continue;
           u.hash = '';
           return u.href;
         } catch (_) {}
@@ -6062,14 +6067,14 @@ return IndexedLedger;
     function cfg() {
       generation++; if (aborter) aborter.abort(); aborter = null; busy = false; paused = false; autoChain = 0;
       if (marker) { marker.hidden = !on(); marker.style.display = on() ? 'flex' : 'none'; }
-      if (!eligible) update('仅在动漫筛选列表生效', false);
+      if (!eligible) update(NOT_LIST, false);
       else if (!list) update('未识别到影片列表，可使用网站原分页', false);
       else if (!on()) update('已暂停自动翻页，已加载内容保留', false);
       else if (ended) update('已加载到最后一页', false);
       else { update('自动翻页已开启，接近列表底部时加载', false); queueCheck(); }
     }
     function init() {
-      if (!eligible) { update('仅在动漫筛选列表生效', false); return; }
+      if (!eligible) { update(NOT_LIST, false); return; }
       var group = findGroup(document, location.href);
       if (!group || group.cards.length < 2) { update('未识别到影片列表，可使用网站原分页', false); return; }
       list = group.parent;
@@ -7809,11 +7814,11 @@ return IndexedLedger;
     function pagerPanelHtml() {
       var api = pagerApi();
       if (!api || !api.supported) {
-        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果或共青春影院动漫筛选列表生效。');
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果或共青春影院的影片列表页（/vodshow/）生效。');
       }
       var google = !!VTB_GPAGER;
       return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
-        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : '共青春影院动漫筛选列表', '即时生效', 'blue') +
+        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : '共青春影院影片列表', '即时生效', 'blue') +
         swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
