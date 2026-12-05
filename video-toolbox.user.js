@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.7.0
+// @version      3.8.0
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
@@ -26,15 +26,22 @@
 const CORE=(function(){
 /* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
 
-const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1;
+const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
 function validate(op){
-  if(!op || typeof op!=='object' || Array.isArray(op) || Object.keys(op).sort().join(',')!=='actor,clock,id,kind,title') throw Error('Invalid operation shape');
+  if(!op || typeof op!=='object' || Array.isArray(op)) throw Error('Invalid operation shape');
+  const keys=Object.keys(op).sort().join(',');
+  if(keys!=='actor,clock,id,kind,title' && keys!=='actor,at,clock,id,kind,title') throw Error('Invalid operation shape');
   if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id');
   if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
   if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
   if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
   if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title');
-  return {actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+  const out={actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+  if(op.at!==undefined){
+    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error('Invalid timestamp');
+    out.at=Math.round(op.at);
+  }
+  return out;
 }
 function merge(...logs){
   const map=new Map();let count=0;
@@ -51,11 +58,12 @@ function merge(...logs){
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
 }
-function append(log,actor,id,kind,title){
-  const safe=merge(log);let max=0;
+function append(log,actor,id,kind,title,at,floor){
+  const safe=merge(log);let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
   for(const op of safe)max=Math.max(max,op.clock);
   if(max>=MAX_CLOCK)throw Error('Clock exhausted');
-  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200)});
+  const stamp=Number.isFinite(at)?Math.round(at):Date.now();
+  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200),at:stamp});
   return merge(safe,[op]);
 }
 function materialize(log){
@@ -63,22 +71,45 @@ function materialize(log){
   for(const op of merge(log))latest.set(op.id,op);
   return [...latest.values()].filter(x=>x.kind==='add').map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id));
 }
-return {validate,merge,append,materialize};
+/* 同一影片只保留最新一条操作：反复增删不会把日志撑大。 */
+function compact(log){
+  const latest=new Map();
+  for(const op of merge(log))latest.set(op.id,op);
+  return merge([...latest.values()]);
+}
+/* 清理“解除记录”（remove）：cutoff 之前（或 allRemoves 时全部）的解除记录直接丢弃。
+   没有时间戳的旧记录一律保留，避免升级后误删不可恢复的冲突依据。 */
+function prune(log,cutoff,allRemoves){
+  return compact(log).filter(function(op){
+    if(op.kind!=='remove')return true;
+    if(allRemoves===true)return false;
+    return !(Number.isFinite(op.at)&&Number.isFinite(cutoff)&&op.at<=cutoff);
+  });
+}
+function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
+return {validate,merge,append,materialize,compact,prune,newest};
 
 })();
 const UBL=(function(){
 /* Internal prototype for search-result block rules (uBlacklist compatible text).
    Only additive/removal operations over rule lines; no network, no page data. */
 
-const LIMIT=20000, MAX_LINE=300, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1;
-const SHAPE='actor,clock,kind,line';
+const LIMIT=20000, MAX_LINE=300, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
+const SHAPE='actor,clock,kind,line', SHAPE_AT='actor,at,clock,kind,line';
 function validate(op){
-  if(!op||typeof op!=='object'||Array.isArray(op)||Object.keys(op).sort().join(',')!==SHAPE)throw Error('Invalid rule operation');
+  if(!op||typeof op!=='object'||Array.isArray(op))throw Error('Invalid rule operation');
+  const keys=Object.keys(op).sort().join(',');
+  if(keys!==SHAPE&&keys!==SHAPE_AT)throw Error('Invalid rule operation');
   if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
   if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
   if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
   if(typeof op.line!=='string'||!op.line||op.line.length>MAX_LINE)throw Error('Invalid rule line');
-  return {actor:op.actor,clock:op.clock,kind:op.kind,line:op.line};
+  const out={actor:op.actor,clock:op.clock,kind:op.kind,line:op.line};
+  if(op.at!==undefined){
+    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error('Invalid timestamp');
+    out.at=Math.round(op.at);
+  }
+  return out;
 }
 function merge(...logs){
   const map=new Map();let count=0;
@@ -95,18 +126,34 @@ function merge(...logs){
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0));
 }
-function append(log,actor,kind,line){
+function append(log,actor,kind,line,at){
   const safe=merge(log);let max=0;
   for(const op of safe)max=Math.max(max,op.clock);
   if(max>=MAX_CLOCK)throw Error('Clock exhausted');
-  return merge(safe,[validate({actor,clock:max+1,kind,line:String(line)})]);
+  const stamp=Number.isFinite(at)?Math.round(at):Date.now();
+  return merge(safe,[validate({actor,clock:max+1,kind,line:String(line),at:stamp})]);
 }
 function materialize(log){
   const latest=new Map();
   for(const op of merge(log))latest.set(op.line,op);
   return [...latest.values()].filter(x=>x.kind==='add').map(x=>x.line);
 }
-return {validate,merge,append,materialize,LIMIT,MAX_LINE};
+/* 同一行规则只保留最新一条操作；反复屏蔽/解除不会累积。 */
+function compact(log){
+  const latest=new Map();
+  for(const op of merge(log))latest.set(op.line,op);
+  return merge([...latest.values()]);
+}
+/* 丢弃 cutoff 之前（或全部）的解除记录；没时间戳的旧记录保留。 */
+function prune(log,cutoff,allRemoves){
+  return compact(log).filter(function(op){
+    if(op.kind!=='remove')return true;
+    if(allRemoves===true)return false;
+    return !(Number.isFinite(op.at)&&Number.isFinite(cutoff)&&op.at<=cutoff);
+  });
+}
+function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
+return {validate,merge,append,materialize,compact,prune,newest,LIMIT,MAX_LINE};
 
 })();
 const DRIVE=(function(){
@@ -125,6 +172,7 @@ class DriveTransport {
     if(r.status===401)throw Error('Google authorization expired');
     if(r.status<200||r.status>=300)throw Error('Drive HTTP '+r.status);
     if(typeof r.text!=='string'||r.text.length>MAX_BYTES)throw Error('Drive response too large or invalid');
+    if(r.text==='')return null;
     try{return JSON.parse(r.text)}catch(_){throw Error('Invalid Drive response');}
   }
   async listSnapshots(folder,propKey,propValue){
@@ -136,7 +184,7 @@ class DriveTransport {
     do{
       if(++pages>500)throw Error('Too many listing pages; sync stopped');
       const q="'"+folder+"' in parents and trashed = false and appProperties has { key='"+key+"' and value='"+value+"' }";
-      const args=new URLSearchParams({q,fields:'nextPageToken,files(id,name,appProperties)',pageSize:'100'});if(page)args.set('pageToken',page);
+      const args=new URLSearchParams({q,fields:'nextPageToken,files(id,name,modifiedTime,appProperties)',pageSize:'100'});if(page)args.set('pageToken',page);
       const data=await this.call('GET',API+'?'+args);
       if(!Array.isArray(data.files))throw Error('Invalid Drive listing');
       for(const file of data.files){safeId(file.id);if(seen.has(file.id))throw Error('Duplicate Drive listing');seen.add(file.id);files.push(file);if(files.length>MAX_FILES)throw Error('Too many snapshots; sync stopped');}
@@ -146,6 +194,7 @@ class DriveTransport {
     return files;
   }
   async readSnapshot(fileId){safeId(fileId);return this.call('GET',API+'/'+encodeURIComponent(fileId)+'?alt=media');}
+  async deleteSnapshot(fileId){safeId(fileId);await this.call('DELETE',API+'/'+encodeURIComponent(fileId)+'?fields=id');return true;}
   async readAll(folder,validate,propKey,propValue){
     if(typeof validate!=='function')throw Error('Missing snapshot validator');
     const files=await this.listSnapshots(folder,propKey,propValue),values=[];
@@ -277,7 +326,7 @@ function buildWorker(request,token,folder,account,sha256){
     if(command.action==='list'){
       keys(command,'action');const files=await drive.listSnapshots(folder);allowed.clear();
       for(const f of files){if(!f.appProperties||f.appProperties.vtbSnapshot!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid backup metadata');allowed.add(f.id);}
-      return files.map(f=>({id:f.id,appProperties:{vtbSnapshot:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+      return files.map(f=>({id:f.id,modifiedTime:f.modifiedTime||'',appProperties:{vtbSnapshot:'v1',vtbDigest:f.appProperties.vtbDigest}}));
     }
     if(command.action==='read'){
       keys(command,'action,id');if(!allowed.has(command.id))throw Error('Backup is not in authorized folder');
@@ -295,7 +344,7 @@ function buildWorker(request,token,folder,account,sha256){
         if(!f.appProperties||f.appProperties.vtbUbl!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid rules metadata');
         ruleAllowed.add(f.id);
       }
-      return files.map(f=>({id:f.id,appProperties:{vtbUbl:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+      return files.map(f=>({id:f.id,modifiedTime:f.modifiedTime||'',appProperties:{vtbUbl:'v1',vtbDigest:f.appProperties.vtbDigest}}));
     }
     if(command.action==='rulesRead'){
       keys(command,'action,id');if(!ruleAllowed.has(command.id))throw Error('Rules backup is not in authorized folder');
@@ -306,6 +355,15 @@ function buildWorker(request,token,folder,account,sha256){
     if(command.action==='rulesCreate'){
       keys(command,'action,digest,snapshot');const clean=await validatedRuleSnapshot(command.snapshot,command.digest);
       return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-屏蔽规则',propKey:'vtbUbl',propValue:'v1'});
+    }
+    // 只允许删除本类型、本文件夹内的旧快照（用于清理过期的解除记录）。
+    if(command.action==='delete'){
+      keys(command,'action,id');if(!allowed.has(command.id))throw Error('Backup is not in authorized folder');
+      await drive.deleteSnapshot(command.id);allowed.delete(command.id);return {deleted:true};
+    }
+    if(command.action==='rulesDelete'){
+      keys(command,'action,id');if(!ruleAllowed.has(command.id))throw Error('Rules backup is not in authorized folder');
+      await drive.deleteSnapshot(command.id);ruleAllowed.delete(command.id);return {deleted:true};
     }
     throw Error('Unsupported worker command');
   };
@@ -475,6 +533,8 @@ const core=CORE;
 const {stage,finish,KEY}=COMMIT;
 const {bindAccount}=BIND;
 const SCHEMA='vtb-sync-snapshot-v1';
+// 解除记录在云端保留 7 天；超过 7 天没同步的设备直接以云端为准。
+const GRACE=7*24*60*60*1000;
 function parseLegacy(raw){if(raw===null)return [];let list;try{list=JSON.parse(raw);}catch(_){throw Error('Local blacklist unreadable');}if(!Array.isArray(list)||!list.every(x=>x&&typeof x.id==='string'&&/^\d{1,32}$/.test(x.id)&&typeof x.title==='string'&&x.title.length<=200))throw Error('Local blacklist invalid');return list;}
 function equivalent(items,ops){return JSON.stringify(items.map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id)))===JSON.stringify(core.materialize(ops));}
 async function recoverEdit(store,legacy){
@@ -496,6 +556,8 @@ function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
     const ops=core.merge(doc.operations),canon={schema:SCHEMA,operations:ops};if(await sha256(JSON.stringify(canon))!==f.appProperties.vtbDigest)throw Error('Cloud snapshot checksum mismatch');logs.push(ops);
   }
   const remote=core.merge(...logs);
+  let cloudAt=0;for(const f of files)cloudAt=Math.max(cloudAt,Date.parse(f.modifiedTime||'')||0);
+  let dropped=0;
   const operations=await lock(async()=>{
     await bindAccount(store,identity.account,identity.folder);
     let state=await store.transaction(s=>s);
@@ -508,17 +570,46 @@ function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
     }
     const before=legacy.getItem(KEY),items=parseLegacy(before);
     if(!equivalent(items,state.operations))throw Error('Local blacklist differs from journal; sync stopped');
-    const merged=core.merge(state.operations,remote);
-    if(JSON.stringify(merged)===JSON.stringify(core.merge(state.operations))){legacy.setItem('vtb_sync_enabled','1');return merged;}
+    // 本机超过 7 天没同步、且云端更新：以云端为准，已被清理的解除记录不会把影片带回来。
+    const lastSync=Number(state.syncAt)||0,now=Date.now();
+    const stale=lastSync>0&&now-lastSync>GRACE&&cloudAt>lastSync;
+    let merged;
+    if(stale){
+      merged=core.compact(remote);
+      const known=new Set(remote.map(op=>op.actor+':'+op.clock));
+      dropped=core.compact(state.operations).filter(op=>!known.has(op.actor+':'+op.clock)).length;
+    }else{
+      merged=core.compact(core.merge(state.operations,remote));
+    }
+    const floor=Math.max(Number(state.clockFloor)||0,core.newest(state.operations),core.newest(remote));
+    if(JSON.stringify(merged)===JSON.stringify(core.compact(state.operations))){legacy.setItem('vtb_sync_enabled','1');return merged;}
     const old=new Map(items.map(x=>[x.id,x]));
     const after=JSON.stringify(core.materialize(merged).map(x=>({id:x.id,title:x.title,addedAt:old.get(x.id)&&Number.isFinite(old.get(x.id).addedAt)?old.get(x.id).addedAt:0})));
-    await store.transaction(s=>{if(s.pendingEdit||s.pendingMigration||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');s.pendingEdit={before,after,operations:merged};});
+    await store.transaction(s=>{if(s.pendingEdit||s.pendingMigration||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');s.pendingEdit={before,after,operations:merged};s.clockFloor=floor;});
     if(legacy.getItem(KEY)!==before)throw Error('Local blacklist changed');legacy.setItem(KEY,after);await recoverEdit(store,legacy);legacy.setItem('vtb_sync_enabled','1');return merged;
   });
-  const snapshot={schema:SCHEMA,operations},digest=await sha256(JSON.stringify(snapshot));
-  if(!files.some(f=>f.appProperties.vtbDigest===digest))await send({action:'create',snapshot,digest});
+  // 云端只保留 7 天内的解除记录。
+  const now=Date.now();
+  const snapshot={schema:SCHEMA,operations:core.prune(operations,now-GRACE)};
+  const digest=await sha256(JSON.stringify(snapshot));
+  let created=null;
+  if(!files.some(f=>f.appProperties.vtbDigest===digest))created=await send({action:'create',snapshot,digest});
+  // 旧快照可能还留着过期的解除记录，成功写入后只保留最新一份，避免它们被重新合并。
+  for(const f of files){
+    if(created&&f.id===created.id)continue;
+    if(f.appProperties.vtbDigest===digest)continue;
+    try{await send({action:'delete',id:f.id});}catch(_){}
+  }
+  // 解除记录已经上传：本地不再保留，同时把时钟下限抬高，避免新操作拿回旧编号。
+  await lock(async()=>{
+    await store.transaction(s=>{
+      const floor=Math.max(Number(s.clockFloor)||0,core.newest(s.operations));
+      s.operations=core.prune(s.operations,now,true);
+      s.clockFloor=floor;s.syncAt=now;
+    });
+  });
   const latest=await store.transaction(s=>core.merge(s.operations));
-  return {items:core.materialize(latest),pending:JSON.stringify(latest)!==JSON.stringify(operations)};
+  return {items:core.materialize(latest),pending:JSON.stringify(core.materialize(latest))!==JSON.stringify(core.materialize(operations)),dropped:dropped};
  }
  return function sync(){if(inflight)return inflight;inflight=perform().finally(()=>{inflight=null;});return inflight;};
 }
@@ -5139,15 +5230,22 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   var VTB_SYNC_CORE = (function(){
 /* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
 
-const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1;
+const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
 function validate(op){
-  if(!op || typeof op!=='object' || Array.isArray(op) || Object.keys(op).sort().join(',')!=='actor,clock,id,kind,title') throw Error('Invalid operation shape');
+  if(!op || typeof op!=='object' || Array.isArray(op)) throw Error('Invalid operation shape');
+  const keys=Object.keys(op).sort().join(',');
+  if(keys!=='actor,clock,id,kind,title' && keys!=='actor,at,clock,id,kind,title') throw Error('Invalid operation shape');
   if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id');
   if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
   if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
   if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
   if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title');
-  return {actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+  const out={actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+  if(op.at!==undefined){
+    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error('Invalid timestamp');
+    out.at=Math.round(op.at);
+  }
+  return out;
 }
 function merge(...logs){
   const map=new Map();let count=0;
@@ -5164,11 +5262,12 @@ function merge(...logs){
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
 }
-function append(log,actor,id,kind,title){
-  const safe=merge(log);let max=0;
+function append(log,actor,id,kind,title,at,floor){
+  const safe=merge(log);let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
   for(const op of safe)max=Math.max(max,op.clock);
   if(max>=MAX_CLOCK)throw Error('Clock exhausted');
-  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200)});
+  const stamp=Number.isFinite(at)?Math.round(at):Date.now();
+  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200),at:stamp});
   return merge(safe,[op]);
 }
 function materialize(log){
@@ -5176,7 +5275,23 @@ function materialize(log){
   for(const op of merge(log))latest.set(op.id,op);
   return [...latest.values()].filter(x=>x.kind==='add').map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id));
 }
-return {validate,merge,append,materialize};
+/* 同一影片只保留最新一条操作：反复增删不会把日志撑大。 */
+function compact(log){
+  const latest=new Map();
+  for(const op of merge(log))latest.set(op.id,op);
+  return merge([...latest.values()]);
+}
+/* 清理“解除记录”（remove）：cutoff 之前（或 allRemoves 时全部）的解除记录直接丢弃。
+   没有时间戳的旧记录一律保留，避免升级后误删不可恢复的冲突依据。 */
+function prune(log,cutoff,allRemoves){
+  return compact(log).filter(function(op){
+    if(op.kind!=='remove')return true;
+    if(allRemoves===true)return false;
+    return !(Number.isFinite(op.at)&&Number.isFinite(cutoff)&&op.at<=cutoff);
+  });
+}
+function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
+return {validate,merge,append,materialize,compact,prune,newest};
 
 })();
   var VTB_SYNC_LEDGER = (function(){
@@ -5328,7 +5443,7 @@ return IndexedLedger;
           var next=list.filter(function(item){return item.id!==String(id);});
           var cleanTitle=String(title||'影片 #'+id).slice(0,200);
           if (!remove) next.unshift({id:String(id),title:cleanTitle,addedAt:Date.now()});
-          var after=JSON.stringify(next),ops=VTB_SYNC_CORE.append(state.operations,editActor(),String(id),remove?'remove':'add',cleanTitle);
+          var after=JSON.stringify(next),ops=VTB_SYNC_CORE.append(state.operations,editActor(),String(id),remove?'remove':'add',cleanTitle,Date.now(),state.clockFloor);
           await journal.transaction(function(s){
             if (s.pendingEdit||s.pendingMigration||!s.migrated||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||localStorage.getItem(KEY)!==before) throw Error('本地名单发生冲突');
             s.pendingEdit={before:before,after:after,operations:ops};
@@ -5350,8 +5465,8 @@ return IndexedLedger;
         return await win.navigator.locks.request('vtb-blacklist-write-v1',async function(){
           await recoverJournal(journal);var before=localStorage.getItem(KEY),local=read();if(!local)throw Error('名单无法读取');
           var state=await journal.transaction(function(s){return s;});if(!state.migrated||state.pendingMigration||!sameEntries(local,state.operations))throw Error('同步记录不一致');
-          var result=build(local);if(!result.added.length)return 0;var previous=VTB_SYNC_CORE.merge(state.operations),clock=previous.length?previous[previous.length-1].clock:0,actor=editActor(),addOps=[];
-          result.added.forEach(function(x){addOps.push({actor:actor,clock:++clock,id:x.id,kind:'add',title:x.title});});
+          var result=build(local);if(!result.added.length)return 0;var previous=VTB_SYNC_CORE.merge(state.operations),clock=Math.max(Number(state.clockFloor)||0,previous.length?previous[previous.length-1].clock:0),actor=editActor(),addOps=[],stamp=Date.now();
+          result.added.forEach(function(x){addOps.push({actor:actor,clock:++clock,id:x.id,kind:'add',title:x.title,at:stamp});});
           var ops=VTB_SYNC_CORE.merge(previous,addOps),after=JSON.stringify(result.items);
           await journal.transaction(function(s){if(s.pendingEdit||s.pendingMigration||!s.migrated||JSON.stringify(s.operations)!==JSON.stringify(state.operations)||localStorage.getItem(KEY)!==before)throw Error('名单冲突');s.pendingEdit={before:before,after:after,operations:ops};});
           if(localStorage.getItem(KEY)!==before)throw Error('名单冲突');localStorage.setItem(KEY,after);await recoverJournal(journal);scan();tell();queueOnlineSync();return result.added.length;
@@ -5513,7 +5628,8 @@ return IndexedLedger;
         onlineStatus('syncing');
         try {
           var result=await engine();if(run!==onlineRun)return;
-          pendingConflicts=null;chosenResolution=null;scan();tell();onlineStatus('synced');
+          pendingConflicts=null;chosenResolution=null;scan();tell();
+          onlineStatus('synced', result && result.dropped ? '已按云端为准，放弃 ' + result.dropped + ' 条未上传改动' : '');
           if(result.pending)queueOnlineSync(3000);
         }catch(e){if(run!==onlineRun)return;if(e&&e.name==='MigrationConflict'&&Array.isArray(e.ids)){pendingConflicts=e.ids.slice();chosenResolution=null;onlineStatus('sync-conflict',String(e.ids.length));}else onlineStatus('sync-error',String(e&&e.message||'同步失败'));}
       },delay==null?3000:delay);
@@ -5990,6 +6106,9 @@ return IndexedLedger;
 
     var OFF = 'vtb_ubl_off', BTN_KEY = 'vtb_ubl_buttons_off';
     var LOG_KEY = 'vtb_ubl_log_v1', ACTOR_KEY = 'vtb_ubl_actor_v1', SCHEMA = 'vtb-ubl-snapshot-v1';
+    var SYNC_KEY = 'vtb_ubl_sync_v1', DROPPED_KEY = 'vtb_ubl_dropped_v1';
+    // 解除记录（remove）在云端保留 7 天；超过 7 天没同步的设备直接以云端为准。
+    var GRACE = 7 * 24 * 60 * 60 * 1000;
     var compiled = { block: [], unblock: [], highlight: [], invalid: [] };
     var rev = 0, scheduled = 0, applying = false;
     var recs = new Map();
@@ -5998,17 +6117,33 @@ return IndexedLedger;
     /* ── 规则存储（脚本管理器存储，跨 Google 域名共用）── */
     function readLog() {
       var raw = gmGet(LOG_KEY, null);
-      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.operations)) return { operations: [], rev: 0 };
+      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.operations)) return { operations: [], rev: 0, floor: 0 };
       try {
-        return { operations: UBL.merge(raw.operations), rev: Number.isSafeInteger(raw.rev) ? raw.rev : 0 };
-      } catch (_) { return { operations: [], rev: 0 }; }
+        return {
+          operations: UBL.merge(raw.operations),
+          rev: Number.isSafeInteger(raw.rev) ? raw.rev : 0,
+          floor: Number.isSafeInteger(raw.floor) ? raw.floor : 0
+        };
+      } catch (_) { return { operations: [], rev: 0, floor: 0 }; }
     }
     function writeLog(operations) {
       var current = readLog();
-      var data = { operations: UBL.merge(operations), rev: current.rev + 1, at: Date.now() };
+      // 只保留每行规则的最新一条操作；解除记录清理后仍用 floor 保持时钟单调。
+      var ops = UBL.compact(operations);
+      var data = {
+        operations: ops,
+        rev: current.rev + 1,
+        at: Date.now(),
+        floor: Math.max(current.floor, UBL.newest(ops))
+      };
       gmSet(LOG_KEY, data);
       return data;
     }
+    function readSyncState() {
+      var raw = gmGet(SYNC_KEY, null);
+      return raw && typeof raw === 'object' ? { at: Number(raw.at) || 0, cloudAt: Number(raw.cloudAt) || 0 } : { at: 0, cloudAt: 0 };
+    }
+    function writeSyncState(next) { gmSet(SYNC_KEY, { at: Number(next.at) || 0, cloudAt: Number(next.cloudAt) || 0 }); }
     function deviceActor() {
       var a = gmGet(ACTOR_KEY, '');
       if (typeof a === 'string' && /^[a-f0-9]{32}$/.test(a)) return a;
@@ -6180,9 +6315,9 @@ return IndexedLedger;
           if (/^(?:\*|[A-Za-z][A-Za-z0-9+.-]*):\/\//.test(body)) {
             var re = patternRegExp(body);
             if (!re) throw Error('匹配模式无效');
-            out[action].push({ re: re });
+            out[action].push({ re: re, line: body });
           } else {
-            out[action].push({ tree: parseExpression(body) });
+            out[action].push({ tree: parseExpression(body), line: body });
           }
         } catch (_) { out.invalid.push({ line: i + 1, text: raw }); }
       }
@@ -6219,6 +6354,17 @@ return IndexedLedger;
       if (memo.size > 4000) memo.clear();
       memo.set(key, action);
       return action;
+    }
+    // 命中的屏蔽规则行（用于「解除」时直接删除精确规则，而不是不断加 @ 规则）。
+    function matchingBlockLines(url, title) {
+      var ctx = contextOf(url, title), out = [];
+      for (var i = 0; i < compiled.block.length; i++) {
+        var rule = compiled.block[i], hit = false;
+        if (rule.re) { rule.re.lastIndex = 0; hit = rule.re.test(url); }
+        else hit = evalTree(rule.tree, ctx);
+        if (hit && rule.line) out.push(rule.line);
+      }
+      return out;
     }
     function bestAction(item) {
       var rank = 0, best = '';
@@ -6311,7 +6457,17 @@ return IndexedLedger;
       undo.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        if (host && addRule('@*://' + host + '/*')) vtbToastLocal('已解除 ' + host + '，规则已加入「解除屏蔽」');
+        if (!host) return;
+        var exact = matchingBlockLines(item.urls[0], item.title).filter(function (line) {
+          return line === '*://*.' + host + '/*' || line === '*://' + host + '/*';
+        });
+        if (exact.length) {
+          var keep = ruleLines().filter(function (line) { return exact.indexOf(line) === -1; });
+          applyRules(keep.join('\n'));
+          vtbToastLocal('已解除 ' + host + '，屏蔽规则已删除');
+        } else if (addRule('@*://' + host + '/*')) {
+          vtbToastLocal('已解除 ' + host + '，规则已加入「解除屏蔽」');
+        }
       });
       chip.appendChild(undo);
       var parent = rec.el.parentNode;
@@ -6440,12 +6596,12 @@ return IndexedLedger;
         next.push(line);
       }
       var current = ruleLines(), currentSet = new Set(current), nextSet = new Set(next);
-      var ops = readLog().operations, actor = deviceActor(), clock = 0;
+      var log = readLog(), ops = log.operations.slice(), actor = deviceActor(), clock = Math.max(0, log.floor), now = Date.now();
       for (var o = 0; o < ops.length; o++) clock = Math.max(clock, ops[o].clock);
       var removed = 0, added = 0;
-      // 批量追加：一次性排序，导入上千条订阅规则时也不会逐条重排。
-      current.forEach(function (line) { if (!nextSet.has(line)) { ops.push({ actor: actor, clock: ++clock, kind: 'remove', line: line }); removed++; } });
-      next.forEach(function (line) { if (!currentSet.has(line)) { ops.push({ actor: actor, clock: ++clock, kind: 'add', line: line }); added++; } });
+      // 批量追加：一次性排序，导入上千条订阅规则时也不会逐条重排。每条操作都带时间，供合并与清理使用。
+      current.forEach(function (line) { if (!nextSet.has(line)) { ops.push({ actor: actor, clock: ++clock, kind: 'remove', line: line, at: now }); removed++; } });
+      next.forEach(function (line) { if (!currentSet.has(line)) { ops.push({ actor: actor, clock: ++clock, kind: 'add', line: line, at: now }); added++; } });
       if (added || removed) writeLog(ops);
       recompile();
       scan();
@@ -6474,16 +6630,19 @@ return IndexedLedger;
       if (cloud.busy) return cloud;
       if (!enabled()) { cloudStatus('搜索屏蔽已关闭，未同步规则', 'off'); return cloud; }
       cloud.busy = true;
+      cloud.dropped = 0;
       cloudStatus('正在同步规则…', 'syncing');
       try {
         await PRIVATE_SYNC.ensureSession(30000);
         var files = await send({ action: 'rulesList' });
         if (!Array.isArray(files)) throw Error('云端列表无效');
-        var logs = [], digests = {}, cloudBytes = 0;
+        if (files.length > 400) throw Error('云端规则快照过多（' + files.length + '），请先整理 Drive 备份');
+        var logs = [], digests = {}, cloudAt = 0;
         for (var i = 0; i < files.length; i++) {
           var file = files[i];
           if (!file || typeof file.id !== 'string' || !file.appProperties || !/^[a-f0-9]{64}$/.test(file.appProperties.vtbDigest || '')) throw Error('云端规则信息无效');
           var digest = file.appProperties.vtbDigest;
+          cloudAt = Math.max(cloudAt, Date.parse(file.modifiedTime || '') || 0);
           if (digests[digest]) continue;
           var doc = await send({ action: 'rulesRead', id: file.id });
           if (!doc || doc.schema !== SCHEMA || !Array.isArray(doc.operations)) throw Error('云端规则备份无效');
@@ -6493,20 +6652,46 @@ return IndexedLedger;
           if (check !== digest) throw Error('云端规则校验失败');
           digests[digest] = 1;
           logs.push(ops);
-          cloudBytes += JSON.stringify(canon).length;
         }
-        if (files.length > 400) throw Error('云端规则快照过多（' + files.length + '），请先整理 Drive 备份');
         var remote = UBL.merge.apply(null, [[]].concat(logs));
         var local = readLog();
-        var merged = UBL.merge(local.operations, remote);
-        var snapshot = { schema: SCHEMA, operations: merged };
+        var state = readSyncState();
+        var now = Date.now();
+        // 本机超过 7 天没同步、且云端比本机新：直接以云端为准，避免已被清理的解除记录把规则带回来。
+        var stale = state.at > 0 && now - state.at > GRACE && cloudAt > state.at;
+        var merged, dropped = 0;
+        if (stale) {
+          merged = UBL.compact(remote);
+          var known = new Set(remote.map(function (op) { return op.actor + ':' + op.clock; }));
+          var lost = UBL.compact(local.operations).filter(function (op) { return !known.has(op.actor + ':' + op.clock); });
+          dropped = lost.length;
+          // 放弃的改动留一份本地副本，万一需要找回。
+          if (lost.length) gmSet(DROPPED_KEY, { at: now, operations: lost.slice(-500) });
+        } else {
+          merged = UBL.compact(UBL.merge(local.operations, remote));
+        }
+        // 云端只保留 7 天内的解除记录。
+        var snapshot = { schema: SCHEMA, operations: UBL.prune(merged, now - GRACE) };
         var snapshotDigest = await sha256hex(JSON.stringify(snapshot));
-        if (!digests[snapshotDigest]) await send({ action: 'rulesCreate', snapshot: snapshot, digest: snapshotDigest });
-        if (JSON.stringify(merged) !== JSON.stringify(local.operations)) writeLog(merged);
+        var created = null;
+        if (!digests[snapshotDigest]) created = await send({ action: 'rulesCreate', snapshot: snapshot, digest: snapshotDigest });
+        // 旧快照可能还留着已过期的解除记录，同步成功后只保留最新一份，否则它们会被重新合并回来。
+        for (var k = 0; k < files.length; k++) {
+          var stale_file = files[k];
+          if (created && stale_file.id === created.id) continue;
+          if (stale_file.appProperties.vtbDigest === snapshotDigest) continue;
+          try { await send({ action: 'rulesDelete', id: stale_file.id }); } catch (_) {}
+        }
+        // 解除记录已进入云端，本地不再保留；时钟由 floor 继续往上走。
+        writeLog(UBL.prune(snapshot.operations, now, true));
+        writeSyncState({ at: now, cloudAt: Math.max(cloudAt, now) });
         recompile();
         scan();
-        cloud.last = Date.now();
-        cloudStatus('规则已同步（' + UBL.materialize(merged).length + ' 条）', 'synced');
+        cloud.last = now;
+        cloud.dropped = dropped;
+        var kept = UBL.materialize(readLog().operations).length;
+        cloudStatus('规则已同步（' + kept + ' 条）' +
+          (dropped ? '；本机长期未同步，已按云端为准，放弃 ' + dropped + ' 条未上传改动' : ''), 'synced');
       } catch (e) {
         cloudStatus('同步暂停：' + ((e && e.message) || '请重试'), 'error');
       } finally {
@@ -6572,6 +6757,12 @@ return IndexedLedger;
       enabled: enabled,
       rulesText: rulesText,
       lineCount: function () { return ruleLines().length; },
+      // 还没上传到云端的解除记录条数（上传成功后会被清理）。
+      pendingRemovals: function () {
+        var ops = readLog().operations, n = 0;
+        for (var i = 0; i < ops.length; i++) if (ops[i].kind === 'remove') n++;
+        return n;
+      },
       invalidCount: function () { return compiled.invalid.length; },
       applyRules: applyRules,
       addRule: addRule,
@@ -7498,7 +7689,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-status-line" id="vtb-ubl-cloud">未连接 Google；规则保存在本地</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-sync">立即上传并合并</button></div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="ubl-disconnect">断开</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">规则保存在脚本管理器里，换 Google 域名也共用；备份只写进你自己 Drive 的「视频工具箱」文件夹。Google 页面会用后台同步标签页，完成或闲置后会自动关闭。</div></section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
+        '<div class="vtb-tip vtb-bl-note">规则保存在脚本管理器里，换 Google 域名也共用；备份只写进你自己 Drive 的「视频工具箱」文件夹。每条规则（含解除记录）都带时间戳，合并时按时间决定去留：解除记录上传成功后本地不再保留，云端保留 7 天；超过 7 天没同步的设备会直接以云端为准，所以清理不会让旧规则复活。</div></section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
         ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
         panelHead('☁', 'Google Drive', '连接一次，整个浏览器复用', '同步测试版', 'blue') +
@@ -7511,8 +7702,9 @@ return IndexedLedger;
         (VTB_BLACKLIST ? '<div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' : '') +
         '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
         (VTB_BLACKLIST || VTB_UBL ? '本页有可同步的数据时，也可以在这里手动同步。' : '本页没有可同步的数据时，这里只负责连接与续期，数据仍完整保存在本机。') +
-        (VTB_BLACKLIST ? '初次合并若遇到删除冲突，将暂停并保留本地数据。' : '') +
-        '</div></section>') +
+        '</div>' +
+        '<div class="vtb-tip vtb-bl-note">合并规则：屏蔽与解除都带时间戳，按时间决定去留。解除记录上传成功后本地不再保留，云端保留 7 天；本机超过 7 天没同步、且云端更新时，直接以云端为准，旧规则不会被带回来。</div>' +
+        '</section>') +
 
         pagerPanel +
 
@@ -7601,7 +7793,7 @@ return IndexedLedger;
         else if (d.status === 'created') driveSync = 'Google 已连接，正在准备同步';
         else if (d.status === 'existing') driveSync = 'Google 已连接，正在准备同步';
         else if (d.status === 'syncing') driveSync = '正在同步数据…';
-        else if (d.status === 'synced') { driveSync = '同步完成'; driveConflict = false; }
+        else if (d.status === 'synced') { driveSync = '同步完成' + (d.reason ? '；' + d.reason : ''); driveConflict = false; }
         else if (d.status === 'sync-conflict') { driveSync = '首次同步有 ' + String(d.reason || '') + ' 项冲突，请选择处理方式'; driveConflict = true; }
         else if (d.status === 'sync-error') driveSync = '同步暂停：' + String(d.reason || '请重试');
         else if (d.status === 'error') driveSync = '操作未完成：' + String(d.reason || '请重试');
@@ -7629,9 +7821,10 @@ return IndexedLedger;
       var hits = VTB_UBL.hits();
       if (area && document.activeElement !== area) area.value = VTB_UBL.rulesText();
       if (st) {
+        var pend = VTB_UBL.pendingRemovals ? VTB_UBL.pendingRemovals() : 0;
         st.textContent = !VTB_UBL.enabled()
           ? '搜索屏蔽已关闭；规则仍保留'
-          : '规则 ' + VTB_UBL.lineCount() + ' 条 · 本页已屏蔽 ' + hits.blocked + ' 条' +
+          : '规则 ' + VTB_UBL.lineCount() + ' 条' + (pend ? ' · 解除记录 ' + pend + ' 条待上传' : '') + ' · 本页已屏蔽 ' + hits.blocked + ' 条' +
             (hits.highlighted ? ' · 高亮 ' + hits.highlighted + ' 条' : '') +
             (VTB_UBL.invalidCount() ? ' · ' + VTB_UBL.invalidCount() + ' 条无法识别' : '');
       }
