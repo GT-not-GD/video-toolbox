@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.9.0
+// @version      3.10.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -972,7 +972,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.9.0';
+  var VTB_VERSION = '3.10.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -5283,93 +5283,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   /* ═══════════ 模块G：共青春影院个人影片黑名单 ═══════════ */
   // 只适配用户指定域名；不做内容识别，不跨站传输或共享数据。
-  var VTB_SYNC_CORE = (function(){
-/* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
-
-const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
-function validate(op){
-  if(!op || typeof op!=='object' || Array.isArray(op)) throw Error('Invalid operation shape');
-  const keys=Object.keys(op).sort().join(',');
-  if(keys!=='actor,clock,id,kind,title' && keys!=='actor,at,clock,id,kind,title') throw Error('Invalid operation shape');
-  if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id');
-  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
-  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
-  if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
-  if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title');
-  const out={actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
-  if(op.at!==undefined){
-    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error('Invalid timestamp');
-    out.at=Math.round(op.at);
-  }
-  return out;
-}
-/* 同一条操作除时间戳外是否一致（升级补录时间后，新旧副本会同时出现）。 */
-function sameOp(a,b){
-  const x=Object.assign({},a),y=Object.assign({},b);
-  delete x.at;delete y.at;
-  return JSON.stringify(x)===JSON.stringify(y);
-}
-function reconcile(prev,op){
-  if(!prev||JSON.stringify(prev)===JSON.stringify(op))return op;
-  if(!sameOp(prev,op))throw Error('Operation identity collision');
-  // 只是时间戳不同：有时间的优先，都有时间取更早的，各端算出的结果一致。
-  if(!Number.isFinite(prev.at))return op;
-  if(!Number.isFinite(op.at))return prev;
-  return prev.at<=op.at?prev:op;
-}
-function merge(...logs){
-  const map=new Map();let count=0;
-  for(const log of logs){
-    if(!Array.isArray(log))throw Error('Invalid operation log');
-    if(log.length>LIMIT)throw Error('Operation limit exceeded');
-    for(const raw of log){
-      if(++count>LIMIT*10)throw Error('Input limit exceeded');
-      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key),next=reconcile(prev,op);
-      map.set(key,next);
-      if(map.size>LIMIT)throw Error('Operation limit exceeded');
-    }
-  }
-  return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
-}
-/* 给没有时间戳的旧记录补一个时间（同一次升级内保持稳定）。 */
-function stamp(log,base){
-  const b=Number.isFinite(base)?Math.round(base):Date.now();
-  return merge(log).map(function(op){
-    return Number.isFinite(op.at)?op:Object.assign({},op,{at:b});
-  });
-}
-function append(log,actor,id,kind,title,at,floor){
-  const safe=merge(log);let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
-  for(const op of safe)max=Math.max(max,op.clock);
-  if(max>=MAX_CLOCK)throw Error('Clock exhausted');
-  const stamp=Number.isFinite(at)?Math.round(at):Date.now();
-  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200),at:stamp});
-  return merge(safe,[op]);
-}
-function materialize(log){
-  const latest=new Map();
-  for(const op of merge(log))latest.set(op.id,op);
-  return [...latest.values()].filter(x=>x.kind==='add').map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id));
-}
-/* 同一影片只保留最新一条操作：反复增删不会把日志撑大。 */
-function compact(log){
-  const latest=new Map();
-  for(const op of merge(log))latest.set(op.id,op);
-  return merge([...latest.values()]);
-}
-/* 清理“解除记录”（remove）：cutoff 之前（或 allRemoves 时全部）的解除记录直接丢弃。
-   没有时间戳的旧记录一律保留，避免升级后误删不可恢复的冲突依据。 */
-function prune(log,cutoff,allRemoves){
-  return compact(log).filter(function(op){
-    if(op.kind!=='remove')return true;
-    if(allRemoves===true)return false;
-    return !(Number.isFinite(op.at)&&Number.isFinite(cutoff)&&op.at<=cutoff);
-  });
-}
-function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
-return {validate,merge,append,materialize,compact,prune,newest,stamp};
-
-})();
+  // 影片黑名单直接用顶部的 CORE（以前这里复制了一份，升级时容易漏改）。
+  var VTB_SYNC_CORE = CORE;
   var VTB_SYNC_LEDGER = (function(){
 /* Single-record transactional local operation store; no token or cloud data. */
 
@@ -6195,7 +6110,7 @@ return IndexedLedger;
     var GRACE = 7 * 24 * 60 * 60 * 1000;
     var compiled = { block: [], unblock: [], highlight: [], invalid: [] };
     var backfilled = 0;
-    var rev = 0, scheduled = 0, applying = false;
+    var rev = 0, scheduled = 0, applying = false, preview = false; // 临时预览仅在当前页面有效
     var recs = new Map();
     var hits = { blocked: 0, highlighted: 0 };
 
@@ -6634,10 +6549,18 @@ return IndexedLedger;
     function applyAction(rec, action, item) {
       var images = VTB_GOOGLE.category() === 'images';
       if (action === 'block') {
-        hide(rec);
-        outline(rec, false);
-        clearButton(rec);
-        if (!images) setChip(rec, item);
+        if (preview) {
+          // 预览：不隐藏，只描边提示，方便逐条确认是否解除。
+          show(rec);
+          outline(rec, true);
+          clearButton(rec);
+          if (!images) setChip(rec, item);
+        } else {
+          hide(rec);
+          outline(rec, false);
+          clearButton(rec);
+          if (!images) setChip(rec, item);
+        }
       } else {
         show(rec);
         clearChip(rec);
@@ -6663,7 +6586,7 @@ return IndexedLedger;
           seen.add(item.el);
           var rec = record(item.el);
           var action = on ? bestAction(item) : '';
-          var sig = (on ? '1' : '0') + '|' + rev + '|' + action + '|' + item.urls.join(' ') + '|' + item.title;
+          var sig = (on ? '1' : '0') + '|' + (preview ? 'p' : '-') + '|' + rev + '|' + action + '|' + item.urls.join(' ') + '|' + item.title;
           if (rec.sig !== sig) {
             rec.sig = sig;
             applyAction(rec, action, item);
@@ -6814,18 +6737,6 @@ return IndexedLedger;
       if (syncTimer) win.clearTimeout(syncTimer);
       syncTimer = win.setTimeout(function () { syncTimer = null; syncCloud(); }, delay == null ? 2500 : delay);
     }
-    function connect() {
-      gmSet('vtb_drive_linked_v1', true);
-      cloudStatus('正在打开 Google 授权；如无反应，请检查弹窗与脚本权限', 'opening');
-      try { win.dispatchEvent(new CustomEvent('vtb-google-bridge-connect')); }
-      catch (_) { cloudStatus('无法打开授权窗口', 'error'); }
-    }
-    function disconnect() {
-      gmSet('vtb_drive_linked_v1', false);
-      try { win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel')); } catch (_) {}
-      cloudStatus('已断开本次连接；未撤销 Google 授权，本地规则保留', 'off');
-    }
-
     function initUbl() {
       try { migrateLog(); } catch (_) {}
       recompile();
@@ -6846,7 +6757,12 @@ return IndexedLedger;
           });
         }
       } catch (_) {}
-      document.addEventListener('__vtb_ubl_cfg__', scan);
+      document.addEventListener('__vtb_ubl_cfg__', function () {
+        if (!enabled()) preview = false; // 关闭屏蔽后不再保留预览状态
+        recompile();
+        scan();
+        tell();
+      });
       PRIVATE_SYNC.onReady = function () { gmSet('vtb_drive_linked_v1', true); scheduleCloudSync(300); };
       win.addEventListener('vtb-google-bridge-status', function (ev) {
         try {
@@ -6866,6 +6782,8 @@ return IndexedLedger;
       lineCount: function () { return ruleLines().length; },
       // 还没上传到云端的解除记录条数（上传成功后会被清理）。
       backfilledCount: function () { return backfilled; },
+      preview: function () { return preview; },
+      setPreview: function (value) { preview = !!value; recompile(); scan(); tell(); },
       pendingRemovals: function () {
         var ops = readLog().operations, n = 0;
         for (var i = 0; i < ops.length; i++) if (ops[i].kind === 'remove') n++;
@@ -6877,8 +6795,6 @@ return IndexedLedger;
       hits: function () { return { blocked: hits.blocked, highlighted: hits.highlighted }; },
       scan: scan,
       syncCloud: syncCloud,
-      connect: connect,
-      disconnect: disconnect,
       cloud: function () { return { state: cloud.state, text: cloud.text, busy: cloud.busy, last: cloud.last }; },
       categories: VTB_GOOGLE.category
     };
@@ -6999,14 +6915,19 @@ return IndexedLedger;
       if (container.parentNode) container.parentNode.insertBefore(marker, container.nextSibling);
     }
 
-    function resetForNewScreen() {
+    // 中断进行中的请求并复位计数器（三处共用，避免三份同样的重置代码）。
+    function halt() {
       generation++;
       if (aborter) aborter.abort();
       aborter = null;
       busy = false;
       paused = false;
-      ended = false;
       chain = 0;
+    }
+
+    function resetForNewScreen() {
+      halt();
+      ended = false;
       pages = 0;
       requested = new Set();
       seenPool = {};
@@ -7017,13 +6938,18 @@ return IndexedLedger;
       action = null;
     }
 
+    function collectSeen() {
+      if (!container) return;
+      VTB_GOOGLE.results(container).forEach(function (item) {
+        item.urls.forEach(function (u) { seenPool[u] = 1; });
+      });
+    }
+
     function init() {
       resetForNewScreen();
       container = VTB_GOOGLE.root();
       if (!container) { update('未识别到搜索结果，可使用页面底部原分页', false); return; }
-      VTB_GOOGLE.results(container).forEach(function (item) {
-        item.urls.forEach(function (u) { seenPool[u] = 1; });
-      });
+      collectSeen();
       startStamp = screenStamp();
       requested.add(location.href.split('#')[0]);
       next = VTB_GOOGLE.nextLink(document, location.href);
@@ -7044,12 +6970,7 @@ return IndexedLedger;
     }
 
     function cfg() {
-      generation++;
-      if (aborter) aborter.abort();
-      aborter = null;
-      busy = false;
-      paused = false;
-      chain = 0;
+      halt();
       if (marker) { marker.hidden = !on(); marker.style.display = on() ? 'flex' : 'none'; }
       if (!on()) update('已暂停无限翻页，已加载内容保留', false);
       else if (ended) update('已加载到最后一页', false);
@@ -7065,18 +6986,13 @@ return IndexedLedger;
         var current = VTB_GOOGLE.root();
         if (!current) return;
         startStamp = stamp;
-        generation++;
-        if (aborter) aborter.abort();
-        aborter = null;
-        busy = false;
-        paused = false;
+        halt();
         ended = false;
-        chain = 0;
         pages = 0;
         requested = new Set([location.href.split('#')[0]]);
         container = current;
         seenPool = {};
-        VTB_GOOGLE.results(container).forEach(function (item) { item.urls.forEach(function (u) { seenPool[u] = 1; }); });
+        collectSeen();
         next = VTB_GOOGLE.nextLink(document, location.href);
         if (!next) ended = true;
         if (!marker || !marker.isConnected) createMarker();
@@ -7234,14 +7150,12 @@ return IndexedLedger;
         '#vtb-drawer .vtb-body{flex:1;overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:12px;}',
         '#vtb-drawer .vtb-sec{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.07);',
         'border-radius:13px;padding:10px 12px;}',
-        '#vtb-drawer .vtb-sec-t{font-size:11px;color:#9aa4b2;letter-spacing:1px;margin-bottom:8px;}',
         '#vtb-drawer .vtb-more{background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.07);border-radius:13px;padding:10px 12px;}',
         '#vtb-drawer .vtb-more > summary,#vtb-drawer .vtb-sub > summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;}',
         '#vtb-drawer .vtb-more > summary::-webkit-details-marker,#vtb-drawer .vtb-sub > summary::-webkit-details-marker{display:none;}',
         '#vtb-drawer .vtb-more > summary::after,#vtb-drawer .vtb-sub > summary::after{content:"⌄";font-size:17px;color:#9aa4b2;transition:transform .2s;}',
         '#vtb-drawer .vtb-more[open] > summary::after,#vtb-drawer .vtb-sub[open] > summary::after{transform:rotate(180deg);}',
         '#vtb-drawer .vtb-more > summary{font-size:13px;color:#d6e0ec;font-weight:600;padding:2px 0;}',
-        '#vtb-drawer .vtb-more-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;}',
         '#vtb-drawer .vtb-sub > summary{font-size:12px;color:#aeb8c6;letter-spacing:.3px;}',
         '#vtb-drawer .vtb-sub[open] > summary{margin-bottom:8px;}',
         '#vtb-drawer summary:focus-visible{outline:2px solid #7cc4ff;outline-offset:3px;border-radius:4px;}',
@@ -7262,20 +7176,14 @@ return IndexedLedger;
         'background:#fff;border-radius:50%;transition:left .2s;}',
         '#vtb-drawer .vtb-sw.vtb-on{background:linear-gradient(135deg,#3ea6ff,#6f7bff);}',
         '#vtb-drawer .vtb-sw.vtb-on::after{left:22px;}',
-        '#vtb-drawer .vtb-num{width:56px;padding:5px 6px;font-size:12px;color:#e8edf3;text-align:center;',
         'background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.14);border-radius:8px;outline:none;}',
-        '#vtb-drawer .vtb-num:focus{border-color:#3ea6ff;}',
-        '#vtb-drawer textarea.vtb-hosts{width:100%;box-sizing:border-box;min-height:64px;resize:vertical;',
         'padding:7px 8px;font-size:12px;line-height:1.7;color:#e8edf3;font-family:inherit;',
         'background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.14);border-radius:9px;outline:none;}',
-        '#vtb-drawer textarea.vtb-hosts:focus{border-color:#3ea6ff;}',
         '#vtb-drawer .vtb-btnrow{display:flex;gap:8px;margin-top:8px;}',
         '#vtb-drawer .vtb-act{flex:1;padding:7px 0;font-size:12px;cursor:pointer;color:#e7ebf0;font-family:inherit;',
         'background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);border-radius:9px;}',
         '#vtb-drawer .vtb-act:hover{background:rgba(124,196,255,.16);border-color:rgba(124,196,255,.4);}',
         '#vtb-drawer .vtb-act.vtb-sel{background:rgba(62,166,255,.22);border-color:rgba(124,196,255,.55);color:#fff;font-weight:600;}',
-        '#vtb-drawer .vtb-act.vtb-primary{background:linear-gradient(135deg,#3ea6ff,#6f7bff);border:none;color:#fff;}',
-        '#vtb-drawer .vtb-act.vtb-primary:hover{filter:brightness(1.1);}',
         '#vtb-drawer .vtb-slider{display:flex;align-items:center;gap:10px;padding:6px 0 2px;}',
         '#vtb-drawer input.vtb-range{flex:1;margin:0;cursor:pointer;accent-color:#3ea6ff;height:5px;}',
         '#vtb-drawer .vtb-badge{min-width:44px;text-align:right;font-size:12px;font-weight:600;color:#7cc4ff;font-variant-numeric:tabular-nums;}',
@@ -7313,7 +7221,6 @@ return IndexedLedger;
         '#vtb-drawer .vtb-main-sec{background:linear-gradient(145deg,rgba(144,202,199,.09),rgba(145,199,196,.035));box-shadow:inset 0 1px 0 rgba(255,255,255,.025);}',
         '#vtb-drawer .vtb-card-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;}',
         '#vtb-drawer .vtb-card-icon{width:36px;height:36px;display:grid;place-items:center;flex:none;border-radius:11px;font-size:20px;color:#8fead6;background:rgba(85,212,190,.11);border:1px solid rgba(113,225,205,.16);}',
-        '#vtb-drawer .vtb-scroll-icon{color:#a6cfff;background:rgba(100,160,237,.12);border-color:rgba(131,186,255,.16);}',
         '#vtb-drawer .vtb-card-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px;}',
         '#vtb-drawer .vtb-card-title{font-size:14px;font-weight:700;color:#eef8f7;}',
         '#vtb-drawer .vtb-card-sub{font-size:11px;color:#91a9ac;}',
@@ -7337,9 +7244,6 @@ return IndexedLedger;
         '#vtb-drawer .vtb-tip{color:#91a9ac;}',
         '#vtb-drawer .vtb-more{background:rgba(145,199,196,.025);border:1px solid rgba(169,217,210,.1);border-radius:16px;padding:14px;}',
         '#vtb-drawer .vtb-more > summary{padding:0;color:#e1eeec;}',
-        '#vtb-drawer .vtb-more-title{display:block;font-size:13px;font-weight:700;}',
-        '#vtb-drawer .vtb-more-desc{display:block;margin-top:4px;font-size:11px;font-weight:400;color:#8da6a9;}',
-        '#vtb-drawer .vtb-more-list{gap:7px;margin-top:14px;}',
         '#vtb-drawer .vtb-sub{padding:11px 12px;border-radius:11px;}',
         '#vtb-drawer .vtb-sub > summary{color:#b9cdcd;}',
         '#vtb-drawer button:focus-visible,#vtb-drawer input:focus-visible,#vtb-drawer summary:focus-visible{outline:2px solid #83e5d0;outline-offset:3px;}',
@@ -7374,16 +7278,10 @@ return IndexedLedger;
         '#vtb-drawer .vtb-bl-restore{display:flex;align-items:stretch;gap:8px;margin-top:10px;}',
         '#vtb-drawer .vtb-bl-restore input{min-width:0;flex:2;padding:7px 9px;border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.18);font:12px sans-serif;}',
         '#vtb-drawer .vtb-bl-restore .vtb-act{flex:1;}',
-        '#vtb-drawer .vtb-bl-list-item{display:flex;align-items:center;gap:8px;padding:9px 0;border-top:1px solid rgba(255,255,255,.06);}',
-        '#vtb-drawer .vtb-bl-name{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px;line-height:1.45;color:#e0eeeb;}',
         '#vtb-drawer .vtb-bl-id{display:block;font-size:10px;color:#8da6a9;margin-top:2px;}',
-        '#vtb-drawer .vtb-bl-remove{flex:none;padding:6px 9px;border:1px solid rgba(178,223,216,.16);border-radius:8px;color:#b9dfd7;background:rgba(201,235,230,.06);font-size:11px;cursor:pointer;}',
-        '#vtb-drawer .vtb-bl-remove:hover{background:rgba(100,221,197,.14);}',
         '#vtb-drawer .vtb-act:disabled{opacity:.45;cursor:not-allowed;}',
-        '#vtb-drawer .vtb-ubl-input{width:100%;box-sizing:border-box;min-height:108px;max-height:220px;resize:vertical;padding:8px 9px;',
         'border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.22);',
         'font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;overflow:auto;}',
-        '#vtb-drawer .vtb-ubl-input:focus{outline:2px solid #7cc4ff;outline-offset:1px;}',
         '#vtb-toast.vtb-show{opacity:1;}'
       ].join('\n'));
     }
@@ -7784,19 +7682,9 @@ return IndexedLedger;
         swRow('vtb_ubl_off', '启用搜索屏蔽', '隐藏命中规则的 Google 搜索结果') +
         swRow('vtb_ubl_buttons_off', '结果屏蔽按钮', '悬停时显示「⊘ 屏蔽本站」', false) +
         '<div class="vtb-tip vtb-status-line" id="vtb-ubl-status">正在读取规则…</div>' +
-        '<div class="vtb-group-label">规则（每行一条）</div>' +
-        '<textarea id="vtb-ubl-rules" class="vtb-ubl-input" spellcheck="false" autocomplete="off" aria-label="屏蔽规则"></textarea>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-save">保存规则</button><button class="vtb-act" type="button" data-vtb-act="ubl-reload">重新读取</button></div>' +
-        '<div class="vtb-tip vtb-bl-note" id="vtb-ubl-tip">支持匹配模式（*://*.example.com/*）、正则（/example\.(net|org)/）和表达式（host $= ".example.com"）；以 @ 开头表示解除屏蔽，@1 表示高亮。</div>' +
-        '<div class="vtb-group-label">快速添加</div>' +
-        '<div class="vtb-bl-restore"><input id="vtb-ubl-host" type="text" spellcheck="false" aria-label="要屏蔽的域名" placeholder="example.com"><button class="vtb-act" type="button" data-vtb-act="ubl-add">屏蔽域名</button></div>' +
-        '<div class="vtb-btnrow"><input type="file" id="vtb-ubl-import" accept=".txt,text/plain,.json,application/json" hidden><button class="vtb-act" type="button" data-vtb-act="ubl-import">导入规则文件</button><button class="vtb-act" type="button" data-vtb-act="ubl-export">导出规则文件</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">导入只增加规则，不会删除已有规则；规则文本与 uBlacklist 的规则写法一致，可直接使用订阅里的规则片段。</div>' +
-        '<div class="vtb-group-label">云端备份</div>' +
-        '<div class="vtb-tip vtb-status-line" id="vtb-ubl-cloud">未连接 Google；规则保存在本地</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-sync">立即上传并合并</button></div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="ubl-disconnect">断开</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">规则保存在脚本管理器里，换 Google 域名也共用；备份只写进你自己 Drive 的「视频工具箱」文件夹。每条规则（含解除记录）都带时间戳，合并时按时间决定去留：解除记录上传成功后本地不再保留，云端保留 7 天；超过 7 天没同步的设备会直接以云端为准，所以清理不会让旧规则复活。</div></section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-preview" id="vtb-ubl-preview" aria-pressed="false">暂时显示被屏蔽的结果</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」，或在被屏蔽的条目里点「解除」。规则内容与备份统一放在「云端备份」里，这里不再单独保留编辑器和同步入口。</div>' +
+        '</section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
         ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
         panelHead('☁', 'Google Drive', '连接一次，整个浏览器复用', '同步测试版', 'blue') +
@@ -7921,11 +7809,15 @@ return IndexedLedger;
     function refreshUblUI() {
       if (!drawer || !VTB_UBL) return;
       var st = drawer.querySelector('#vtb-ubl-status');
-      var cloudBox = drawer.querySelector('#vtb-ubl-cloud');
-      var area = drawer.querySelector('#vtb-ubl-rules');
-      var tip = drawer.querySelector('#vtb-ubl-tip');
+      var pv = drawer.querySelector('#vtb-ubl-preview');
       var hits = VTB_UBL.hits();
-      if (area && document.activeElement !== area) area.value = VTB_UBL.rulesText();
+      if (pv) {
+        var on = VTB_UBL.preview();
+        pv.disabled = !VTB_UBL.enabled();
+        pv.setAttribute('aria-pressed', on ? 'true' : 'false');
+        pv.classList.toggle('vtb-sel', on);
+        pv.textContent = on ? '退出预览，恢复隐藏' : '暂时显示被屏蔽的结果';
+      }
       if (st) {
         var pend = VTB_UBL.pendingRemovals ? VTB_UBL.pendingRemovals() : 0;
         st.textContent = !VTB_UBL.enabled()
@@ -7933,15 +7825,9 @@ return IndexedLedger;
           : '规则 ' + VTB_UBL.lineCount() + ' 条' + (pend ? ' · 解除记录 ' + pend + ' 条待上传' : '') + ' · 本页已屏蔽 ' + hits.blocked + ' 条' +
             (hits.highlighted ? ' · 高亮 ' + hits.highlighted + ' 条' : '') +
             (VTB_UBL.invalidCount() ? ' · ' + VTB_UBL.invalidCount() + ' 条无法识别' : '') +
-            (VTB_UBL.backfilledCount && VTB_UBL.backfilledCount() ? ' · 已为 ' + VTB_UBL.backfilledCount() + ' 条旧记录补上时间' : '');
+            (VTB_UBL.backfilledCount && VTB_UBL.backfilledCount() ? ' · 已为 ' + VTB_UBL.backfilledCount() + ' 条旧记录补上时间' : '') +
+            (VTB_UBL.preview() ? ' · 预览中：被屏蔽结果暂时显示' : '');
       }
-      if (tip) {
-        tip.textContent = VTB_UBL.invalidCount()
-          ? '有 ' + VTB_UBL.invalidCount() + ' 条规则无法识别，已跳过；其余规则正常生效。'
-          : '支持匹配模式（*://*.example.com/*）、正则（/example\\.(net|org)/）和表达式（host $= ".example.com"）；以 @ 开头表示解除屏蔽，@1 表示高亮。';
-      }
-      var c = VTB_UBL.cloud();
-      if (cloudBox) cloudBox.textContent = c.text + (c.busy ? '…' : '');
     }
 
     function notifyAutoScrollCfg() {
@@ -8006,19 +7892,6 @@ return IndexedLedger;
       }
       drawer.addEventListener('change', async function(e){
         var target=e.target;
-        if(target&&target.id==='vtb-ubl-import'&&VTB_UBL&&target.files&&target.files[0]){
-          var rfile=target.files[0];target.value='';
-          if(rfile.size>4*1024*1024){vtbToast('规则文件过大，未导入');return;}
-          try {
-            var txt=await rfile.text();
-            if(/^\s*[[{]/.test(txt)){vtbToast('这是 JSON 文件；请改选 uBlacklist 规则文本（.txt）');return;}
-            var before=VTB_UBL.lineCount();
-            var res=VTB_UBL.applyRules(VTB_UBL.rulesText()+ (VTB_UBL.rulesText()?'\n':'') + txt);
-            refreshUblUI();
-            vtbToast('已导入规则：新增 ' + (VTB_UBL.lineCount()-before) + ' 条' + (res.invalid?'，'+res.invalid+' 条无法识别':''));
-          } catch (_) { vtbToast('无法读取该文件'); }
-          return;
-        }
         if(!target||target.id!=='vtb-bl-import'||!VTB_BLACKLIST||!target.files||!target.files[0])return;
         var file=target.files[0];target.value='';
         if(file.size>64*1024*1024){vtbToast('副本过大，未导入');return;}
@@ -8146,7 +8019,17 @@ return IndexedLedger;
           refreshDriveUI();
           VTB_BLACKLIST.syncNow();
         }
-        else if (a === 'drive-sync-rules' && VTB_UBL) { VTB_UBL.syncCloud(); refreshUblUI(); }
+        else if (a === 'drive-sync-rules' && VTB_UBL) {
+          driveSync = '正在同步屏蔽规则…';
+          refreshDriveUI();
+          VTB_UBL.syncCloud().then(function () {
+            driveSync = '屏蔽规则：' + ((VTB_UBL.cloud() || {}).text || '已同步');
+            refreshDriveUI(); refreshUblUI();
+          }).catch(function (e) {
+            driveSync = '屏蔽规则同步失败：' + ((e && e.message) || '请重试');
+            refreshDriveUI();
+          });
+        }
         else if (a === 'pager-load' && pagerApi()) { pagerApi().load(); }
         else if (a === 'bl-preview' && VTB_BLACKLIST) {
           if (!VTB_BLACKLIST.enabled()) { vtbToast('请先启用黑名单'); return; }
@@ -8166,44 +8049,13 @@ return IndexedLedger;
           else vtbToast('无法保存黑名单，请检查站点存储');
         }
         else if (a === 'bl-import' && VTB_BLACKLIST) { var fileInput=drawer.querySelector('#vtb-bl-import'); if(fileInput)fileInput.click(); }
-        else if (a === 'ubl-save' && VTB_UBL) {
-          var area = drawer.querySelector('#vtb-ubl-rules');
-          if (!area) return;
-          var saved = VTB_UBL.applyRules(area.value);
-          vtbToast('已保存规则：新增 ' + saved.added + ' 条，删除 ' + saved.removed + ' 条');
-          refreshUblUI();
+        else if (a === 'ubl-preview' && VTB_UBL) {
+          if (!VTB_UBL.enabled()) { vtbToast('请先启用搜索屏蔽'); return; }
+          var showing2 = !VTB_UBL.preview();
+          VTB_UBL.setPreview(showing2);
+          if (showing2) closeDrawer();
+          vtbToast(showing2 ? '已暂时显示被屏蔽的结果，点击条目里的解除可取消屏蔽' : '已退出预览，被屏蔽的结果重新隐藏');
         }
-        else if (a === 'ubl-reload' && VTB_UBL) {
-          var area2 = drawer.querySelector('#vtb-ubl-rules');
-          if (area2) area2.value = VTB_UBL.rulesText();
-          refreshUblUI();
-          vtbToast('已重新读取本地规则');
-        }
-        else if (a === 'ubl-add' && VTB_UBL) {
-          var hostInput = drawer.querySelector('#vtb-ubl-host');
-          var domain = hostInput ? hostInput.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
-          if (!/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(domain)) { vtbToast('请输入域名，例如 example.com'); return; }
-          if (VTB_UBL.addRule('*://*.' + domain + '/*')) {
-            hostInput.value = '';
-            refreshUblUI();
-            vtbToast('已屏蔽 ' + domain + '；新搜索结果已生效');
-          } else vtbToast('该规则已存在');
-        }
-        else if (a === 'ubl-import' && VTB_UBL) { var uf = drawer.querySelector('#vtb-ubl-import'); if (uf) uf.click(); }
-        else if (a === 'ubl-export' && VTB_UBL) {
-          try {
-            var rtext = VTB_UBL.rulesText();
-            var rblob = new Blob([rtext + (rtext ? '\n' : '')], { type: 'text/plain;charset=utf-8' });
-            var rurl = URL.createObjectURL(rblob), rlink = document.createElement('a');
-            rlink.href = rurl; rlink.download = 'video-toolbox-ublacklist-rules.txt'; rlink.style.display = 'none';
-            document.body.appendChild(rlink); rlink.click(); rlink.remove();
-            setTimeout(function () { URL.revokeObjectURL(rurl); }, 1000);
-            vtbToast('已导出规则文件');
-          } catch (_) { vtbToast('导出失败，请检查浏览器下载权限'); }
-        }
-        else if (a === 'ubl-sync' && VTB_UBL) { VTB_UBL.syncCloud(); vtbToast('正在上传并合并规则…'); }
-        else if (a === 'ubl-connect' && VTB_UBL) { VTB_UBL.connect(); }
-        else if (a === 'ubl-disconnect' && VTB_UBL) { VTB_UBL.disconnect(); refreshUblUI(); }
         else if (a === 'bl-export' && VTB_BLACKLIST) {
           var backup=VTB_BLACKLIST.read();
           if(!backup){vtbToast('名单无法读取，未导出');return;}
