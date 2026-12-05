@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.21.2
+// @version      3.21.3
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -699,7 +699,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   顶栏隐藏、鼠标移到顶部才出现，Esc 临时退出（再点一次影院模式即恢复）。
  *   配置键：vtb_yt_webfs_off（值为 1 关闭）。
  * YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
- *   列表上方一条提示里带「显示看过的 / 显示会员专享」按钮，可临时显示。
+ *   列表上方只留「显示看过的 / 显示会员专享」两个按钮（不再显示统计文字），点一下可临时显示。
  *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
  *
  * 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
@@ -1185,7 +1185,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.21.2';
+  var VTB_VERSION = '3.21.3';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7498,16 +7498,14 @@ return IndexedLedger;
 
     var WATCH_OFF = 'vtb_yt_hide_watched_off', MEMBER_OFF = 'vtb_yt_hide_members_off';
     var BAR_ID = 'vtb-yth-bar', CSS_ID = 'vtb-yth-css';
-    var bar = null, noteEl = null, chips = {}, timer = null, lastSig = '';
+    var bar = null, chips = {}, timer = null, lastSig = '';
     var counts = { watched: 0, members: 0 };
 
     var CSS =
       '.vtb-yth-hidden{display:none!important;}' +
-      '#vtb-yth-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;box-sizing:border-box;' +
-        'margin:0 0 12px;padding:8px 10px;border-radius:12px;max-width:100%;' +
-        'background:var(--yt-spec-badge-chip-background,rgba(255,255,255,.08));' +
-        'font:500 13px/1.4 Roboto,Arial,sans-serif;color:var(--yt-spec-text-primary,#f1f1f1);}' +
-      '#vtb-yth-bar .vtb-yth-note{flex:1 1 auto;min-width:0;color:var(--yt-spec-text-secondary,#aaa);}' +
+      '#vtb-yth-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;box-sizing:border-box;' +
+        'margin:0 0 12px;padding:0;max-width:100%;background:none;' +
+        'font:500 13px/1.4 Roboto,Arial,sans-serif;}' +
       '#vtb-yth-bar .vtb-yth-chip{flex:none;padding:5px 11px;border-radius:16px;cursor:pointer;font:inherit;font-weight:600;' +
         'background:var(--yt-spec-badge-chip-background,rgba(255,255,255,.1));color:var(--yt-spec-text-primary,#f1f1f1);' +
         'border:1px solid var(--yt-spec-10-percent-layer,rgba(255,255,255,.16));}' +
@@ -7564,9 +7562,6 @@ return IndexedLedger;
         if (!host) return null;
         bar = document.createElement('div');
         bar.id = BAR_ID;
-        noteEl = document.createElement('span');
-        noteEl.className = 'vtb-yth-note';
-        bar.appendChild(noteEl);
         [['watched', '看过的'], ['members', '会员专享']].forEach(function (pair) {
           var b = document.createElement('button');
           b.type = 'button';
@@ -7587,16 +7582,10 @@ return IndexedLedger;
       try { if (nowHiding) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (_) {}
       apply(true);
     }
+    // 只留两个按钮，不再显示「已隐藏 N 个…」之类的统计文字。
     function updateBar() {
       if (!bar) return;
       var hw = hideWatched(), hm = hideMembers();
-      var cw = hideWatched() ? counts.watched : 0, cm = hideMembers() ? counts.members : 0;
-      var parts = [];
-      if (hw) parts.push(cw ? '已隐藏 ' + cw + ' 个看过的' : '没有看过的影片');
-      else parts.push('正在显示看过的影片（' + counts.watched + ' 个）');
-      if (hm) parts.push(cm ? '已隐藏 ' + cm + ' 个会员专享' : '没有会员专享影片');
-      else parts.push('正在显示会员专享影片（' + counts.members + ' 个）');
-      if (noteEl) noteEl.textContent = parts.join(' · ');
       if (chips.watched) {
         chips.watched.textContent = hw ? '显示看过的' : '隐藏看过的';
         chips.watched.classList.toggle('vtb-yth-on', !hw);
@@ -7621,7 +7610,7 @@ return IndexedLedger;
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         var watched = hasWatched(it), member = hasMembers(it);
-        // 计数与当前开关无关：提示里要能说「正在显示 N 个看过的」。
+        // 计数与当前开关无关：设置面板里要能报告本页各有多少个。
         if (watched) cw++;
         if (member) cm++;
         if ((watched && hw) || (member && hm)) it.classList.add('vtb-yth-hidden');
@@ -7634,7 +7623,7 @@ return IndexedLedger;
     }
     function teardown() {
       if (bar && bar.parentNode) { try { bar.parentNode.removeChild(bar); } catch (_) {} }
-      bar = null; noteEl = null; chips = {}; lastSig = '';
+      bar = null; chips = {}; lastSig = '';
       try {
         var hidden = document.querySelectorAll('.vtb-yth-hidden');
         for (var i = 0; i < hidden.length; i++) hidden[i].classList.remove('vtb-yth-hidden');
@@ -7699,24 +7688,22 @@ return IndexedLedger;
       if (drById(drRoot(), 'vtb-style')) return;
       drInstallCSS('vtb-style', [
         // 悬浮球：平时一半藏在浏览器右边，悬停时慢慢滑出来，不放大；外面套一层深色外框。
+        // 只动 transform 一项：颜色、透明度、模糊都不在悬停时变化，所以滑出/收回不会闪。
         '#vtb-fab{color-scheme:dark;pointer-events:auto;position:fixed;right:0;top:50%;z-index:2147483646;width:48px;height:44px;',
         'display:block;cursor:pointer;touch-action:none;user-select:none;',
         'transform:translateY(-50%) translateX(24px);',
-        'transition:transform 1s cubic-bezier(.3,.72,.4,1);}',
+        'will-change:transform;backface-visibility:hidden;',
+        'transition:transform 1.6s cubic-bezier(.33,.33,.28,1);}',
         '#vtb-fab .vtb-fab-bed{position:absolute;inset:0;border-radius:15px 0 0 15px;',
         'background:linear-gradient(150deg,rgba(38,45,54,.95),rgba(16,19,24,.97));',
         'border:1px solid rgba(255,255,255,.11);border-right:none;',
-        'box-shadow:0 8px 22px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.09);',
-        'backdrop-filter:blur(10px);opacity:.55;transition:opacity .9s ease;}',
+        'box-shadow:0 8px 22px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.09);}',
         '#vtb-fab .vtb-fab-face{position:absolute;left:7px;top:5px;width:34px;height:34px;border-radius:50%;',
         'display:flex;align-items:center;justify-content:center;color:#dff3ee;',
         'background:linear-gradient(140deg,rgba(52,62,72,.96),rgba(22,26,33,.98));',
-        'border:1px solid rgba(140,235,215,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);',
-        'transition:border-color .9s ease,color .9s ease;}',
+        'border:1px solid rgba(140,235,215,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);}',
         '#vtb-fab .vtb-fab-face svg{width:17px;height:17px;}',
         '#vtb-fab:hover,#vtb-fab:focus-visible,#vtb-fab.vtb-drag{transform:translateY(-50%) translateX(0);}',
-        '#vtb-fab:hover .vtb-fab-bed,#vtb-fab:focus-visible .vtb-fab-bed,#vtb-fab.vtb-drag .vtb-fab-bed{opacity:1;}',
-        '#vtb-fab:hover .vtb-fab-face{border-color:rgba(150,240,220,.45);color:#f2fffb;}',
         '#vtb-fab.vtb-drag{transition:none;cursor:grabbing;}',
         '#vtb-fab:focus-visible{outline:none;}',
         '#vtb-fab:focus-visible .vtb-fab-bed{box-shadow:0 0 0 2px rgba(124,196,255,.55),0 8px 22px rgba(0,0,0,.42);}',
@@ -7784,7 +7771,6 @@ return IndexedLedger;
         'box-shadow:0 4px 16px rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:opacity .25s;}',
         // 视觉层：统一的深海色调、清晰的操作分组与紧凑响应式布局。
         '#vtb-fab .vtb-fab-face{color:#bff4e9;background:linear-gradient(145deg,#203c49,#111e2b);border:1px solid rgba(126,232,215,.3);box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.1);}',
-        '#vtb-fab:hover .vtb-fab-face{box-shadow:0 8px 25px rgba(0,0,0,.45),0 0 0 4px rgba(92,219,197,.12);}',
         '#vtb-mask{background:rgba(2,7,12,.55);}',
         '#vtb-drawer{width:390px;max-width:calc(100vw - 12px);background:linear-gradient(165deg,#13232e 0%,#0b151e 48%,#0a121a 100%);border-left:1px solid rgba(154,218,213,.13);box-shadow:-20px 0 60px rgba(0,0,0,.42);}',
         '#vtb-drawer .vtb-head{padding:20px 20px 17px;border-bottom:1px solid rgba(170,220,219,.1);}',
@@ -8242,7 +8228,7 @@ return IndexedLedger;
         swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
         swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
-        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片；列表上方那一条提示里的按钮可以临时把它们显示出来。</div>' +
+        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片；列表上方那两个按钮可以临时把它们显示出来。</div>' +
         '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
         '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
