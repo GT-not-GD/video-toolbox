@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.22.3
+// @version      3.22.4
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1188,7 +1188,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.22.3';
+  var VTB_VERSION = '3.22.4';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7537,7 +7537,7 @@ return IndexedLedger;
     var KEY_BOX = 'vtb_gqc_box_sel', KEY_BAR = 'vtb_gqc_bar_sel';
     var PLAY = /^\/bofang\/\d+-\d+-\d+\.html$/i;
     var active = false, suppressed = false, boxEl = null, barEl = null;
-    var painted = [], margins = null, recalcAt = 0, pickKind = '', greeted = false;
+    var painted = [], margins = null, recalcAt = 0, pickKind = '', greeted = false, settled = false;
 
     // 播放器外面那个筐：常见模板写法先猜一遍；猜不到就退回「页面里最大的 iframe / video」。
     var BOX_SELECTORS = [
@@ -7718,6 +7718,7 @@ return IndexedLedger;
       painted = [];
       margins = null;
       recalcAt = 0;
+      settled = false;
       var fills = [];
       try { fills = document.querySelectorAll('.vtb-gqc-fill'); } catch (_) { fills = []; }
       for (var j = 0; j < fills.length; j++) {
@@ -7725,12 +7726,25 @@ return IndexedLedger;
       }
     }
     // 顶栏先藏起来，再量播放器的位置，把它拉到窗口左上角。
+    // 已经写在元素上的负 margin（用来把「量到的位置」还原成自然位置）
+    function appliedMargin(el) {
+      var out = { left: 0, top: 0 };
+      try {
+        out.left = parseFloat(el.style.getPropertyValue('margin-left')) || 0;
+        out.top = parseFloat(el.style.getPropertyValue('margin-top')) || 0;
+      } catch (_) {}
+      return out;
+    }
     function computeMargins(el) {
       var r = rectOf(el);
       if (!r) return { 'margin-left': '0', 'margin-top': '0' };
+      // ★ 关键：铺满之后元素已经被负 margin 拉走了，再量会把「拉走后的位置」当成自然位置，
+      //   于是 margin 从 -330 变 0、又从 0 变回 -330 —— 每秒复查一次就左右横跳。
+      //   这里把已经加上的 margin 加回去，得到真正的自然位置，结果才是幂等的。
+      var cur = appliedMargin(el);
       var sy = win.pageYOffset || document.documentElement.scrollTop || 0;
-      var left = Math.round(-(r.left || 0));
-      var up = Math.round(-((r.top || 0) + sy));
+      var left = Math.round(-((r.left || 0) - cur.left));
+      var up = Math.round(-(((r.top || 0) + sy) - cur.top));
       if (!Number.isFinite(left)) left = 0;
       if (!Number.isFinite(up)) up = 0;
       return { 'margin-left': left + 'px', 'margin-top': up + 'px' };
@@ -7800,13 +7814,17 @@ return IndexedLedger;
         greeted = true;
         flash('影院模式已开启（Esc 退出）');
       }
-      if (!recalcAt) recalcAt = Date.now() + 900;
-      else if (Date.now() >= recalcAt) {
-        recalcAt = 0;
-        var fresh = computeMargins(boxEl);
-        if (fresh['margin-left'] !== margins['margin-left'] || fresh['margin-top'] !== margins['margin-top']) {
-          margins = fresh;
-          setProps(boxEl, { 'margin-left': margins['margin-left'], 'margin-top': margins['margin-top'] });
+      // 铺好之后只再校一次（等站点头栏收起、图片懒加载把版式推开），然后就定住。
+      if (!settled && boxEl && margins) {
+        if (!recalcAt) recalcAt = Date.now() + 900;
+        else if (Date.now() >= recalcAt) {
+          recalcAt = 0;
+          settled = true;
+          var fresh = computeMargins(boxEl);
+          if (fresh['margin-left'] !== margins['margin-left'] || fresh['margin-top'] !== margins['margin-top']) {
+            margins = fresh;
+            setProps(boxEl, { 'margin-left': margins['margin-left'], 'margin-top': margins['margin-top'] });
+          }
         }
       }
     }
@@ -7904,6 +7922,13 @@ return IndexedLedger;
         suppressed = true;
         apply();
       }, true);
+      try {
+        win.addEventListener('resize', function () {
+          if (!active || !boxEl) return;
+          margins = computeMargins(boxEl);
+          paint();
+        });
+      } catch (_) {}
       NATIVE.setInterval(apply, 1000);
       apply();
       NATIVE.setTimeout(apply, 400);
