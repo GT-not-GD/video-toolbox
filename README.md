@@ -8,7 +8,7 @@
 
 1. 在浏览器中安装并启用 [Tampermonkey](https://www.tampermonkey.net/)。
 2. 点击 **[安装视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js)**，在 Tampermonkey 页面确认安装。
-3. 如果之前安装过视频工具箱，请更新或覆盖原脚本，不要同时启用两个版本。
+3. 如果之前安装过视频工具箱，请更新或覆盖原脚本，不要同时启用两个版本。脚本带有 `@updateURL`／`@downloadURL`，每次发布都会提高 `@version`，Tampermonkey 会按自身设置（默认每 24 小时一次）自动检查更新；也可以在管理面板里点「检查更新」立即拉取。更新是否生效，看设置抽屉最下方「诊断」里的**脚本版本**。
 
 也可以先在仓库中[查看脚本源码](./video-toolbox.user.js)。脚本包含视频画面调整、屏幕常亮、自动滚屏、YouTube 相关功能、Google 搜索页的无限翻页与站点屏蔽，以及共青春影院的影片黑名单和动漫列表自动翻页。脚本会在多个网站运行；具体功能按站点生效。
 
