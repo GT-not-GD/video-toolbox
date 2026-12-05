@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.6.0
+// @version      3.7.0
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
@@ -580,9 +580,12 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  const REDIRECT='https://gt-not-gd.github.io/video-toolbox-auth/callback.html';
  const SCOPE='https://www.googleapis.com/auth/drive.file',PENDING='oauth_pending',RESULT='oauth_result';
  const callback=location.origin==='https://gt-not-gd.github.io'&&location.pathname==='/video-toolbox-auth/callback.html';
- const SITE_HOST=/^(?:www\.)?gqc2\.top$/i,GOOGLE_HOST=/^(?:www\.)?google\.[a-z]{2,}(?:\.[a-z]{2,})*$/i;
+ const SITE_HOST=/^(?:www\.)?gqc2\.top$/i;
+ const STATE_KEY='vtb_drive_state_v1',LINKED_KEY='vtb_drive_linked_v1';
  let top=false;try{top=window.top===window;}catch(_){}
- if(!callback&&(!top||!(SITE_HOST.test(location.hostname)||GOOGLE_HOST.test(location.hostname))))return;
+ // 授权桥在任意顶层页面待命：一次连接后所有网页共用脚本存储里的同一份授权，
+ // 不会每换一个页面就要求重新连接 Google。
+ if(!callback&&!top)return;
  const gm={get:(k,d)=>GM_getValue(k,d),set:(k,v)=>GM_setValue(k,v),del:k=>GM_deleteValue(k),listen:(k,f)=>GM_addValueChangeListener(k,f),removeListener:id=>GM_removeValueChangeListener(id)};
  const random=()=>{const a=new Uint8Array(16);crypto.getRandomValues(a);return Array.from(a,x=>x.toString(16).padStart(2,'0')).join('');};
  const report=(status,reason)=>GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
@@ -609,7 +612,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    if(!pending||pending.state!==state||Date.now()-pending.created>600000||!/^[a-f0-9]{32}$/.test(pending.worker)){document.title='授权未完成';return;}
    GM_deleteValue(PENDING);
    const token=p.get('access_token'),scope=p.get('scope')||'';
-   if(p.get('error')||!token||!scope.split(' ').includes(SCOPE)){report('error','Google 授权未完成');return;}
+   const gerr=p.get('error');
+   if(gerr){report('error',gerr==='interaction_required'||gerr==='login_required'?'Google 需要重新授权':('Google 授权未完成：'+gerr));return;}
+   if(!token||!scope.split(' ').includes(SCOPE)){report('error','Google 授权未完成');return;}
    try{
      const query=new URLSearchParams({q:"trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='vtbFolder' and value='v1' }",fields:'nextPageToken,files(id,name)',pageSize:'100'});
      let res=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/files?'+query,headers:{Authorization:'Bearer '+token}});
@@ -641,6 +646,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    ackListener=gm.listen('vtb_token_ack_v1_'+wid,(_key,_old,v,remote)=>{
      if(!remote||!v||v.worker!==wid||v.status!=='ready'||PRIVATE_SYNC.workerId!==wid)return;
      PRIVATE_SYNC.session=v.session;PRIVATE_SYNC.expires=v.expires;PRIVATE_SYNC.send=MAIL.makeCaller(gm,v.session,random,45000);
+     cancelFallback();
+     markConnected(v.expires);
+     emit({status:'connected',reason:String(v.expires||'')});
      notifyReady();
    });
  }
@@ -652,42 +660,90 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    armAck(wid);
    return wid;
  }
- function createWorkerTab(){
-   const wid=random();PRIVATE_SYNC.workerId=wid;resetWorkerSession();PRIVATE_SYNC.usedTab=true;
+ function createWorkerTab(wid){
+   const id=wid||random();PRIVATE_SYNC.workerId=id;resetWorkerSession();PRIVATE_SYNC.usedTab=true;
    if(activeFrame){activeFrame.remove();activeFrame=null;}
-   armAck(wid);
-   GM_openInTab(REDIRECT+'#vtb-worker='+wid+'&vtb-tab=1',{active:false,insert:true,setParent:true});
+   armAck(id);
+   GM_openInTab(REDIRECT+'#vtb-worker='+id+'&vtb-tab=1',{active:false,insert:true,setParent:true});
+   return id;
+ }
+ let workerFallback=null;
+ function cancelFallback(){if(workerFallback){clearTimeout(workerFallback);workerFallback=null;}}
+ function armWorker(){
+   // 先试隐藏内嵌框架，多数站点允许；被页面 CSP 拦下时自动退回后台标签页。
+   const wid=createWorkerFrame();
+   cancelFallback();
+   workerFallback=setTimeout(function(){
+     workerFallback=null;
+     if(PRIVATE_SYNC.send)return;
+     try{createWorkerTab(wid);}catch(_){}
+   },4500);
    return wid;
  }
- // Silent startup on the cinema site; search engines create the worker on demand instead.
- if(!GOOGLE_HOST.test(location.hostname)){
+ // 只在共青春影院提前挂好内嵌框架；其它站点按需创建，避免多余请求。
+ if(SITE_HOST.test(location.hostname)){
    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{try{createWorkerFrame();}catch(_){}});
    else try{createWorkerFrame();}catch(_){}
  }
 
- GM_addValueChangeListener(RESULT,(_k,_old,v,remote)=>{if(remote)emit(v);});
- window.addEventListener('vtb-google-bridge-connect',function(){
-   const state=random();let wid;
-   try{wid=GOOGLE_HOST.test(location.hostname)?createWorkerTab():createWorkerFrame();}catch(_){emit({status:'error',reason:'无法创建后台连接'});return;}
-   GM_setValue(PENDING,{state,created:Date.now(),worker:wid});
+ function readDriveState(){
+   try{
+     const s=GM_getValue(STATE_KEY,null);
+     if(!s||typeof s!=='object')return null;
+     const expires=Number(s.expires);
+     return Number.isFinite(expires)?{expires:expires,at:Number(s.at)||0}:null;
+   }catch(_){return null;}
+ }
+ function markConnected(expires){
+   if(!Number.isFinite(expires))return;
+   try{GM_setValue(STATE_KEY,{expires:Math.round(expires),at:Date.now()});GM_setValue(LINKED_KEY,true);}catch(_){}
+ }
+ function markDisconnected(){
+   try{GM_deleteValue(STATE_KEY);GM_setValue(LINKED_KEY,false);}catch(_){}
+ }
+ function linkedOnce(){try{return GM_getValue(LINKED_KEY,false)===true;}catch(_){return false;}}
+ function startAuth(silent,existingWid){
+   const state=random();
+   let wid=existingWid;
+   if(!wid){
+     // 共青春影院可挂隐藏框架；其它站点（含 Google）直接用后台标签页，避免主题页面 CSP 造成重复通道。
+     try{wid=(silent||!SITE_HOST.test(location.hostname))?createWorkerTab():armWorker();}
+     catch(_){emit({status:'error',reason:'无法创建后台连接'});return null;}
+   }
+   try{GM_setValue(PENDING,{state:state,created:Date.now(),worker:wid,silent:!!silent});}catch(_){}
    const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
-   for(const [k,v] of Object.entries({client_id:CLIENT,redirect_uri:REDIRECT,response_type:'token',scope:SCOPE,state,include_granted_scopes:'true'}))url.searchParams.set(k,v);
-   try{GM_openInTab(url.toString(),{active:true,insert:true,setParent:true});emit({status:'opened'});}catch(_){GM_deleteValue(PENDING);if(activeFrame)activeFrame.remove();emit({status:'error',reason:'无法打开 Google 授权窗口'});}
- });
- window.addEventListener('vtb-google-bridge-cancel',()=>{GM_deleteValue(PENDING);GM_deleteValue('vtb_token_cache_v1');if(activeFrame)activeFrame.remove();activeFrame=null;resetWorkerSession();if(PRIVATE_SYNC.usedTab&&PRIVATE_SYNC.workerId)try{GM_setValue('vtb_worker_close_v1_'+PRIVATE_SYNC.workerId,{at:Date.now()});}catch(_){};PRIVATE_SYNC.usedTab=false;emit({status:'cancelled'});});
-
- /* Public hooks for on-demand cloud sessions (used by the search-blocking rules). */
+   for(const [k,v] of Object.entries({client_id:CLIENT,redirect_uri:REDIRECT,response_type:'token',scope:SCOPE,state:state,include_granted_scopes:'true'}))url.searchParams.set(k,v);
+   // 静默续期：浏览器里已有 Google 登录与授权记录时，不再打扰用户。
+   if(silent)url.searchParams.set('prompt','none');
+   try{
+     GM_openInTab(url.toString(),silent?{active:false,insert:true,setParent:true}:{active:true,insert:true,setParent:true});
+     emit({status:silent?'silent':'opened'});
+   }catch(_){
+     try{GM_deleteValue(PENDING);}catch(e2){}
+     if(activeFrame){activeFrame.remove();activeFrame=null;}
+     emit({status:'error',reason:'无法打开 Google 授权窗口'});
+     return null;
+   }
+   return wid;
+ }
  PRIVATE_SYNC.waiters=PRIVATE_SYNC.waiters||[];
- PRIVATE_SYNC.ensureSession=function(timeout){
-   if(PRIVATE_SYNC.send&&PRIVATE_SYNC.session)return Promise.resolve(PRIVATE_SYNC.send);
-   const wait=Number.isSafeInteger(timeout)?Math.min(90000,Math.max(4000,timeout)):25000;
-   const google=GOOGLE_HOST.test(location.hostname);
+ PRIVATE_SYNC.authWaiters=PRIVATE_SYNC.authWaiters||[];
+ function failAuthWaiters(reason){
+   const list=PRIVATE_SYNC.authWaiters||[];
+   PRIVATE_SYNC.authWaiters=[];
+   for(const w of list){try{w.reject(Error(reason||'Google 授权未完成'));}catch(_){}}
+ }
+ function waitReady(wait,forAuth){
    return new Promise((resolve,reject)=>{
-     let settled=false,timer=null,fallback=null,waiter=null;
+     let settled=false,timer=null;
+     const entry={
+       resolve:function(send){finish(null,send);},
+       reject:function(err){finish(err||Error('授权未完成'));}
+     };
      function cleanup(){
        if(timer)clearTimeout(timer);
-       if(fallback)clearTimeout(fallback);
-       if(waiter)PRIVATE_SYNC.waiters=(PRIVATE_SYNC.waiters||[]).filter(x=>x!==waiter);
+       PRIVATE_SYNC.waiters=(PRIVATE_SYNC.waiters||[]).filter(x=>x!==entry);
+       PRIVATE_SYNC.authWaiters=(PRIVATE_SYNC.authWaiters||[]).filter(x=>x!==entry);
      }
      function finish(error,value){
        if(settled)return;settled=true;cleanup();
@@ -697,18 +753,64 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
        }
        if(error)reject(error);else resolve(value);
      }
-     waiter={resolve:function(send){finish(null,send);}};
-     PRIVATE_SYNC.waiters.push(waiter);
-     try{
-       if(google){
-         // Try the hidden frame first; fall back to a background worker tab if CSP blocks it.
-         try{createWorkerFrame();}catch(_){}
-         fallback=setTimeout(()=>{if(settled||PRIVATE_SYNC.send)return;try{createWorkerTab();}catch(_){}},4000);
-       }else if(!PRIVATE_SYNC.workerId){createWorkerFrame();}
-     }catch(e){finish(e);return;}
-     timer=setTimeout(()=>finish(Error('后台连接超时，请检查脚本管理器是否允许新标签页')),wait);
+     PRIVATE_SYNC.waiters.push(entry);
+     if(forAuth)PRIVATE_SYNC.authWaiters.push(entry);
+     timer=setTimeout(()=>finish(Error(forAuth?'Google 续期超时，请手动连接':'后台连接超时，请检查脚本管理器是否允许新标签页')),wait);
    });
+ }
+ GM_addValueChangeListener(RESULT,(_k,_old,v,remote)=>{
+   if(!remote)return;
+   emit(v);
+   if(v&&v.status==='error'){
+     // Google 明确要求重新授权时不再反复静默尝试，避免每次同步都弹后台标签页。
+     if(/重新授权|interaction_required|login_required/i.test(String(v.reason||'')))markDisconnected();
+     failAuthWaiters(v.reason||'Google 授权未完成');
+   }
+ });
+ window.addEventListener('vtb-google-bridge-connect',()=>{startAuth(false);});
+ window.addEventListener('vtb-google-bridge-silent',()=>{startAuth(true);});
+ window.addEventListener('vtb-google-bridge-cancel',()=>{
+   try{GM_deleteValue(PENDING);GM_deleteValue('vtb_token_cache_v1');}catch(_){}
+   if(activeFrame){activeFrame.remove();activeFrame=null;}
+   resetWorkerSession();cancelFallback();
+   if(PRIVATE_SYNC.usedTab&&PRIVATE_SYNC.workerId)try{GM_setValue('vtb_worker_close_v1_'+PRIVATE_SYNC.workerId,{at:Date.now()});}catch(_){}
+   PRIVATE_SYNC.usedTab=false;
+   markDisconnected();
+   emit({status:'cancelled'});
+ });
+
+ // 旧版本可能只留下令牌缓存：升级后直接据此显示「已连接」，不要求用户重连。
+ (function seedFromTokenCache(){
+   try{
+     if(readDriveState())return;
+     const c=GM_getValue('vtb_token_cache_v1',null);
+     const exp=c&&Number(c.expires);
+     if(Number.isFinite(exp)&&exp>Date.now()+120000)markConnected(exp);
+   }catch(_){}
+ })();
+
+ /* 会话获取：先用浏览器里留存的授权，过期后自动静默续期。 */
+ PRIVATE_SYNC.ensureSession=function(timeout){
+   if(PRIVATE_SYNC.send&&PRIVATE_SYNC.session)return Promise.resolve(PRIVATE_SYNC.send);
+   const wait=Number.isSafeInteger(timeout)?Math.min(90000,Math.max(4000,timeout)):25000;
+   const st=readDriveState();
+   if(st&&st.expires>Date.now()+120000){
+     const ready=waitReady(wait,false);
+     try{armWorker();}catch(e){cancelFallback();return Promise.reject(e);}
+     return ready;
+   }
+   if(linkedOnce()){
+     // 授权记录还在浏览器里：静默续期，不需要用户再点一次「连接 Google」。
+     const ready=waitReady(Math.max(wait,20000),true);
+     let wid;
+     try{wid=createWorkerTab();}catch(e){return Promise.reject(e);}
+     startAuth(true,wid);
+     return ready;
+   }
+   return Promise.reject(Error('尚未连接 Google，请先在「云端备份」里连接一次'));
  };
+ PRIVATE_SYNC.readState=readDriveState;
+ PRIVATE_SYNC.connect=function(silent){return startAuth(!!silent);};
  PRIVATE_SYNC.releaseSession=function(){
    if(PRIVATE_SYNC.usedTab&&PRIVATE_SYNC.workerId){
      try{GM_setValue('vtb_worker_close_v1_'+PRIVATE_SYNC.workerId,{at:Date.now()});}catch(_){}
@@ -5394,7 +5496,8 @@ return IndexedLedger;
     function schedule() { if (!scheduled) scheduled = NATIVE.setTimeout(scan, 100); }
     VTB_BLACKLIST = { read:read, change:change, bulkAdd:bulkAdd, current:current, enabled:enabled, scan:scan, notify:tell,
       preview:function () { return preview; },
-      setPreview:function (value) { preview = !!value; scan(); tell(); }
+      setPreview:function (value) { preview = !!value; scan(); tell(); },
+      syncNow:function () { queueOnlineSync(0); }
     };
 
     var onlineEngine=null,onlineTimer=null,onlinePoll=null,onlineRun=0,pendingConflicts=null,chosenResolution=null;
@@ -6457,7 +6560,8 @@ return IndexedLedger;
         try {
           var d = JSON.parse(ev.detail);
           if (d.status === 'opened') cloudStatus('请在 Google 页面选择账号并授权', 'opening');
-          else if (d.status === 'created' || d.status === 'existing') cloudStatus('Google 已连接，正在同步规则…', 'syncing');
+          else if (d.status === 'silent') cloudStatus('正在向 Google 静默续期…', 'syncing');
+          else if (d.status === 'connected' || d.status === 'created' || d.status === 'existing') cloudStatus('Google 已连接，正在同步规则…', 'syncing');
           else if (d.status === 'error') cloudStatus('操作未完成：' + String(d.reason || '请重试'), 'error');
           else if (d.status === 'cancelled') cloudStatus('已断开本次连接；本地规则保留', 'off');
         } catch (_) {}
@@ -6695,6 +6799,73 @@ return IndexedLedger;
     else { init(); watchScreen(); }
   })();
 
+  /* ═══════════ 模块L：云端连接（一次授权，整个浏览器复用）═══════════ */
+  var VTB_CLOUD = null;
+  (function () {
+    var isTop = false;
+    try { isTop = win.top === win; } catch (_) {}
+    if (!isTop) return;
+
+    var STATE_KEY = 'vtb_drive_state_v1', LINKED_KEY = 'vtb_drive_linked_v1';
+
+    function state() {
+      var s = gmGet(STATE_KEY, null);
+      if (!s || typeof s !== 'object') return null;
+      var expires = Number(s.expires);
+      return Number.isFinite(expires) ? { expires: expires, at: Number(s.at) || 0 } : null;
+    }
+    function linked() { return gmGet(LINKED_KEY, false) === true; }
+    function connected() { var s = state(); return !!(s && s.expires > Date.now()); }
+    function clockOf(ts) {
+      try { return new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); }
+      catch (_) { return ''; }
+    }
+    function text() {
+      var s = state();
+      if (s && s.expires > Date.now()) {
+        return s.expires - Date.now() > 180000
+          ? '已连接 Google（本浏览器共用）· 有效至 ' + clockOf(s.expires)
+          : '已连接 Google · 即将过期，同步时会自动续期';
+      }
+      if (linked()) return '上次授权已过期；同步时会先自动向 Google 续期，通常不用再点连接';
+      return '未连接 Google；数据保存在本地';
+    }
+    function changed() { try { document.dispatchEvent(new CustomEvent('__vtb_cloud_change__')); } catch (_) {} }
+    function connect(silent) {
+      try {
+        win.dispatchEvent(new CustomEvent(silent ? 'vtb-google-bridge-silent' : 'vtb-google-bridge-connect'));
+        return true;
+      } catch (_) { return false; }
+    }
+    function disconnect() {
+      try { win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel')); } catch (_) {}
+    }
+    function ensure(timeout) {
+      if (!PRIVATE_SYNC || typeof PRIVATE_SYNC.ensureSession !== 'function') {
+        return Promise.reject(Error('云端连接不可用'));
+      }
+      return PRIVATE_SYNC.ensureSession(timeout);
+    }
+
+    win.addEventListener('vtb-google-bridge-status', function (ev) {
+      try {
+        var d = JSON.parse(ev.detail);
+        if (d.status === 'connected' || d.status === 'cancelled' || d.status === 'error') changed();
+      } catch (_) {}
+    });
+
+    VTB_CLOUD = {
+      available: true,
+      connected: connected,
+      linked: linked,
+      text: text,
+      expires: function () { var s = state(); return s ? s.expires : 0; },
+      connect: connect,
+      disconnect: disconnect,
+      ensure: ensure
+    };
+  })();
+
   /* ═══════════ 模块D：设置中心（悬浮按钮 + 设置抽屉，Trusted Types 兼容）═══════════ */
   (function () {
     'use strict';
@@ -6706,7 +6877,9 @@ return IndexedLedger;
     var fab = null, drawer = null, drawerOpen = false, peekTimer = null;
     var uiMini = lsGet('vtb_ui_off', '0') === '1';
     var lastRemote = { host: '', summary: '' };
-    var driveStatus = VTB_BLACKLIST ? '未连接 Google；黑名单保存在本地' : '未连接 Google；规则保存在本地';
+    var driveStatus = '未连接 Google；数据保存在本地';
+    var driveSync = '';
+    var driveConflict = false;
     try {
       win.addEventListener('message', function (ev) {
         try {
@@ -7008,6 +7181,11 @@ return IndexedLedger;
         h += row('YT 去广告', dot('vtb-ok') + adParts.join(' · '));
       }
 
+      // 云端连接
+      if (VTB_CLOUD) {
+        h += row('云端连接', dot(VTB_CLOUD.connected() ? 'vtb-ok' : 'vtb-off') + esc(VTB_CLOUD.text()));
+      }
+
       // 搜索屏蔽（Google 结果）
       if (VTB_UBL) {
         var uh = VTB_UBL.hits();
@@ -7234,8 +7412,8 @@ return IndexedLedger;
         appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
         appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose', !VTB_BLACKLIST) +
         appTile('ubl', '⛔', '搜索屏蔽', 'Google 结果', 'rose', !VTB_UBL) +
-        appTile('drive', '☁', '云端备份', 'Google', 'blue', !(VTB_BLACKLIST || VTB_UBL)) +
         appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
+        appTile('drive', '☁', '云端备份', (VTB_CLOUD && VTB_CLOUD.connected()) ? '已连接' : 'Google', 'blue', false) +
         appTile('interface', '◐', '界面', '外观', 'slate') +
         appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
@@ -7322,12 +7500,19 @@ return IndexedLedger;
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="ubl-disconnect">断开</button></div>' +
         '<div class="vtb-tip vtb-bl-note">规则保存在脚本管理器里，换 Google 域名也共用；备份只写进你自己 Drive 的「视频工具箱」文件夹。Google 页面会用后台同步标签页，完成或闲置后会自动关闭。</div></section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
-        ((VTB_BLACKLIST || VTB_UBL) ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
-        panelHead('☁', 'Google Drive', '连接自己的 Google 账号', '同步测试版', 'blue') +
-        '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(driveStatus) + '</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-connect">连接 Google</button></div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">连接后会把影片黑名单和搜索屏蔽规则同步到你的 Google Drive。短期令牌保存在脚本管理器中；过期后请重新连接。初次合并若遇到删除冲突，将暂停并保留本地数据。</div></section>' : unsupportedPanel('drive', '云端备份', '仅在共青春影院或 Google 结果页生效。')) +
+        ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
+        panelHead('☁', 'Google Drive', '连接一次，整个浏览器复用', '同步测试版', 'blue') +
+        '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(VTB_CLOUD ? VTB_CLOUD.text() : driveStatus) + '</div>' +
+        (VTB_BLACKLIST || VTB_UBL ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync">还没有同步动作</div>' : '') +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="drive-renew">检查续期</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
+        (VTB_BLACKLIST ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-blacklist">同步影片黑名单</button></div>' : '') +
+        (VTB_UBL ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-rules">同步屏蔽规则</button></div>' : '') +
+        (VTB_BLACKLIST ? '<div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' : '') +
+        '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
+        (VTB_BLACKLIST || VTB_UBL ? '本页有可同步的数据时，也可以在这里手动同步。' : '本页没有可同步的数据时，这里只负责连接与续期，数据仍完整保存在本机。') +
+        (VTB_BLACKLIST ? '初次合并若遇到删除冲突，将暂停并保留本地数据。' : '') +
+        '</div></section>') +
 
         pagerPanel +
 
@@ -7387,32 +7572,41 @@ return IndexedLedger;
     }
 
     function refreshDriveUI() {
-      var box = drawer && drawer.querySelector('#vtb-drive-status');
-      if (box) box.textContent = driveStatus;
+      if (!drawer) return;
+      var box = drawer.querySelector('#vtb-drive-status');
+      if (box) box.textContent = VTB_CLOUD ? VTB_CLOUD.text() : driveStatus;
+      var syncBox = drawer.querySelector('#vtb-drive-sync');
+      if (syncBox) syncBox.textContent = driveSync || '还没有同步动作';
+      drawer.querySelectorAll('.vtb-drive-conflict').forEach(function (x) { x.hidden = !driveConflict; });
     }
     function driveDisconnected() {
-      gmSet('vtb_drive_linked_v1', false);
-      win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel'));
-      driveStatus = '已断开本次连接；未撤销 Google 授权，本地数据保留'; refreshDriveUI();
+      driveSync = '已断开本次连接；未撤销 Google 授权，本地数据保留';
+      if (VTB_CLOUD) VTB_CLOUD.disconnect();
+      else win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel'));
+      refreshDriveUI();
     }
-    function openDriveAuth() {
-      driveStatus = '正在打开 Google 授权；如无反应，请检查弹窗与脚本权限'; refreshDriveUI();
-      win.dispatchEvent(new CustomEvent('vtb-google-bridge-connect'));
+    function openDriveAuth(silent) {
+      driveSync = silent ? '正在向 Google 静默续期…' : '正在打开 Google 授权；如无反应，请检查弹窗与脚本权限';
+      refreshDriveUI();
+      if (VTB_CLOUD) VTB_CLOUD.connect(!!silent);
+      else win.dispatchEvent(new CustomEvent('vtb-google-bridge-connect'));
     }
     win.addEventListener('vtb-google-bridge-status', function(ev) {
       try {
         var d = JSON.parse(ev.detail);
-        if (d.status === 'opened') driveStatus = '请在 Google 页面选择账号并授权';
-        else if (d.status === 'working') driveStatus = '授权成功，正在检查文件夹…';
-        else if (d.status === 'created') driveStatus = 'Google 已连接；正在准备同步';
-        else if (d.status === 'existing') driveStatus = 'Google 已连接；正在准备同步';
-        else if (d.status === 'syncing') driveStatus = '正在同步黑名单…';
-        else if (d.status === 'synced') driveStatus = '黑名单同步完成';
-        else if (d.status === 'sync-conflict') driveStatus = '首次同步有 ' + String(d.reason || '') + ' 部影片的屏蔽状态冲突，请选择处理方式';
-        else if (d.status === 'sync-error') driveStatus = '同步暂停：' + String(d.reason || '请重试');
-        else if (d.status === 'error') driveStatus = '操作未完成：' + String(d.reason || '请重试');
+        if (d.status === 'opened') driveSync = '请在 Google 页面选择账号并授权';
+        else if (d.status === 'silent') driveSync = '正在向 Google 静默续期…';
+        else if (d.status === 'connected') driveSync = 'Google 已连接，正在准备同步';
+        else if (d.status === 'working') driveSync = '授权成功，正在检查文件夹…';
+        else if (d.status === 'created') driveSync = 'Google 已连接，正在准备同步';
+        else if (d.status === 'existing') driveSync = 'Google 已连接，正在准备同步';
+        else if (d.status === 'syncing') driveSync = '正在同步数据…';
+        else if (d.status === 'synced') { driveSync = '同步完成'; driveConflict = false; }
+        else if (d.status === 'sync-conflict') { driveSync = '首次同步有 ' + String(d.reason || '') + ' 项冲突，请选择处理方式'; driveConflict = true; }
+        else if (d.status === 'sync-error') driveSync = '同步暂停：' + String(d.reason || '请重试');
+        else if (d.status === 'error') driveSync = '操作未完成：' + String(d.reason || '请重试');
+        else if (d.status === 'cancelled') driveSync = '已断开本次连接；未撤销 Google 授权，本地数据保留';
         else return;
-        if (drawer) drawer.querySelectorAll('.vtb-drive-conflict').forEach(function(x){x.hidden=d.status!=='sync-conflict';});
         refreshDriveUI();
       } catch (_) {}
     });
@@ -7633,14 +7827,26 @@ return IndexedLedger;
         if (!act) return;
         var a = act.getAttribute('data-vtb-act');
         if (a === 'close') closeDrawer();
-        else if (a === 'drive-connect') {
-          if (VTB_BLACKLIST) openDriveAuth();
-          else if (VTB_UBL) { VTB_UBL.connect(); refreshUblUI(); }
+        else if (a === 'drive-connect') { openDriveAuth(false); refreshUblUI(); }
+        else if (a === 'drive-renew') {
+          driveSync = '正在检查授权…';
+          refreshDriveUI();
+          if (!VTB_CLOUD) { vtbToast('云端连接不可用'); return; }
+          VTB_CLOUD.ensure(25000).then(function () {
+            driveSync = '授权可用（已向 Google 确认）';
+            refreshDriveUI(); refreshUblUI();
+          }).catch(function (e) {
+            driveSync = '续期未完成：' + ((e && e.message) || '请重试');
+            refreshDriveUI();
+          });
         }
-        else if (a === 'drive-disconnect') {
-          if (VTB_BLACKLIST) driveDisconnected();
-          else if (VTB_UBL) { VTB_UBL.disconnect(); refreshUblUI(); }
+        else if (a === 'drive-disconnect') { driveDisconnected(); refreshUblUI(); }
+        else if (a === 'drive-sync-blacklist' && VTB_BLACKLIST) {
+          driveSync = '正在同步影片黑名单…';
+          refreshDriveUI();
+          VTB_BLACKLIST.syncNow();
         }
+        else if (a === 'drive-sync-rules' && VTB_UBL) { VTB_UBL.syncCloud(); refreshUblUI(); }
         else if ((a === 'drive-choose-local' || a === 'drive-choose-cloud') && VTB_BLACKLIST) { var mode=a==='drive-choose-local'?'local':'cloud'; var msg=mode==='local'?'冲突影片将重新加入屏蔽并同步到云端，确定？':'冲突影片将按云端记录解除屏蔽，确定？'; if(win.confirm(msg)) VTB_BLACKLIST.resolveSyncConflict(mode); }
         else if (a === 'pager-load' && pagerApi()) { pagerApi().load(); }
         else if (a === 'bl-preview' && VTB_BLACKLIST) {
@@ -7766,6 +7972,7 @@ return IndexedLedger;
       document.addEventListener('__vtb_pager_change__', refreshPagerUI);
       document.addEventListener('__vtb_gpager_change__', refreshPagerUI);
       document.addEventListener('__vtb_ubl_change__', refreshUblUI);
+      document.addEventListener('__vtb_cloud_change__', function () { refreshDriveUI(); refreshUblUI(); });
       document.addEventListener('__vtb_ubl_toast__', function (ev) { vtbToast(String((ev && ev.detail) || '')); });
       document.addEventListener('__vtb_state__', function () {
         if (drawerOpen) { refreshStatus(); updateAdjStatus(); refreshScUI(); }
