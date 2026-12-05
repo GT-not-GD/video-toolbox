@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.10.0
+// @version      3.11.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox-auth/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -972,7 +972,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.10.0';
+  var VTB_VERSION = '3.11.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7176,14 +7176,6 @@ return IndexedLedger;
         'background:#fff;border-radius:50%;transition:left .2s;}',
         '#vtb-drawer .vtb-sw.vtb-on{background:linear-gradient(135deg,#3ea6ff,#6f7bff);}',
         '#vtb-drawer .vtb-sw.vtb-on::after{left:22px;}',
-        'background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.14);border-radius:8px;outline:none;}',
-        'padding:7px 8px;font-size:12px;line-height:1.7;color:#e8edf3;font-family:inherit;',
-        'background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.14);border-radius:9px;outline:none;}',
-        '#vtb-drawer .vtb-btnrow{display:flex;gap:8px;margin-top:8px;}',
-        '#vtb-drawer .vtb-act{flex:1;padding:7px 0;font-size:12px;cursor:pointer;color:#e7ebf0;font-family:inherit;',
-        'background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);border-radius:9px;}',
-        '#vtb-drawer .vtb-act:hover{background:rgba(124,196,255,.16);border-color:rgba(124,196,255,.4);}',
-        '#vtb-drawer .vtb-act.vtb-sel{background:rgba(62,166,255,.22);border-color:rgba(124,196,255,.55);color:#fff;font-weight:600;}',
         '#vtb-drawer .vtb-slider{display:flex;align-items:center;gap:10px;padding:6px 0 2px;}',
         '#vtb-drawer input.vtb-range{flex:1;margin:0;cursor:pointer;accent-color:#3ea6ff;height:5px;}',
         '#vtb-drawer .vtb-badge{min-width:44px;text-align:right;font-size:12px;font-weight:600;color:#7cc4ff;font-variant-numeric:tabular-nums;}',
@@ -7227,17 +7219,31 @@ return IndexedLedger;
         '#vtb-drawer .vtb-live{white-space:nowrap;font-size:10px;color:#83d5c2;background:rgba(94,211,186,.09);border:1px solid rgba(94,211,186,.14);padding:4px 7px;border-radius:20px;}',
         '#vtb-drawer .vtb-status-line{padding:7px 9px;margin-bottom:5px;color:#a9c2bf;background:rgba(0,0,0,.15);border-radius:8px;}',
         '#vtb-drawer .vtb-group-label{font-size:10px;font-weight:600;letter-spacing:.6px;color:#789397;margin:13px 1px 4px;}',
-        '#vtb-drawer .vtb-btnrow{gap:6px;margin-top:6px;}',
-        '#vtb-drawer .vtb-act{min-width:0;min-height:34px;padding:7px 2px;font-size:12px;line-height:1.2;color:#d7e7e7;background:rgba(201,235,230,.06);border:1px solid rgba(178,223,216,.09);border-radius:9px;transition:background .16s,border-color .16s,transform .16s;}',
-        '#vtb-drawer .vtb-act:hover{color:#f2fffc;background:rgba(100,221,197,.14);border-color:rgba(100,221,197,.35);}',
+        // 操作按钮：一组成对/成组装进内凹段容器，主操作整块填充，危险操作红字。
+        '#vtb-drawer .vtb-btnrow{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;margin-top:8px;padding:3px;',
+        'background:rgba(0,0,0,.26);border:1px solid rgba(169,217,210,.1);border-radius:12px;}',
+        '#vtb-drawer .vtb-act{min-width:0;min-height:30px;padding:6px 4px;font:inherit;font-size:12px;line-height:1.25;',
+        'color:#a9c2bf;background:transparent;border:none;border-radius:9px;cursor:pointer;white-space:normal;',
+        'transition:background .16s,color .16s,transform .16s;}',
+        '#vtb-drawer .vtb-act:hover{color:#f2fffc;background:rgba(255,255,255,.07);}',
         '#vtb-drawer .vtb-act:active{transform:scale(.97);}',
-        '#vtb-drawer .vtb-act.vtb-sel{background:rgba(84,206,183,.16);border-color:rgba(112,227,205,.48);color:#a5f4df;}',
+        '#vtb-drawer .vtb-act:focus-visible{outline:2px solid #7fdfc9;outline-offset:-2px;}',
+        '#vtb-drawer .vtb-act.vtb-primary{color:#062a24;font-weight:700;background:linear-gradient(135deg,#7ee6cc,#45bdb4);',
+        'box-shadow:0 2px 10px rgba(69,189,180,.26);}',
+        '#vtb-drawer .vtb-act.vtb-primary:hover{filter:brightness(1.07);color:#062a24;}',
+        '#vtb-drawer .vtb-act.vtb-primary:disabled{color:#7f9498;font-weight:600;background:rgba(255,255,255,.05);box-shadow:none;}',
+        '#vtb-drawer .vtb-act.vtb-danger{color:#d99aa6;}',
+        '#vtb-drawer .vtb-act.vtb-danger:hover{color:#ffd0da;background:rgba(255,102,140,.13);}',
+        '#vtb-drawer .vtb-act.vtb-sel{color:#a5f4df;background:rgba(84,206,183,.16);}',
         '#vtb-drawer .vtb-row{padding:10px 0;}',
         '#vtb-drawer .vtb-name{font-size:12px;font-weight:600;color:#dcebe9;}',
         '#vtb-drawer .vtb-name small{font-size:11px;font-weight:400;color:#8da6a9;line-height:1.45;margin-top:3px;}',
         '#vtb-drawer .vtb-sw{width:40px;height:23px;background:#394c52;}',
         '#vtb-drawer .vtb-sw.vtb-on{background:linear-gradient(135deg,#45cbb2,#40aeb0);}',
         '#vtb-drawer .vtb-sw.vtb-on::after{left:20px;}',
+        // 预览是一次性视图，用琥珀色轨道与常态设置区分。
+        '#vtb-drawer .vtb-sw.vtb-pv.vtb-on{background:linear-gradient(135deg,#ffb865,#f08a4b);}',
+        '#vtb-drawer .vtb-sw:disabled{opacity:.4;cursor:not-allowed;}',
         '#vtb-drawer .vtb-badge{color:#8ee9d1;background:rgba(89,217,194,.09);border:1px solid rgba(89,217,194,.13);border-radius:8px;padding:5px 7px;text-align:center;}',
         '#vtb-drawer .vtb-slider{padding:8px 2px 12px;}',
         '#vtb-drawer input.vtb-range{accent-color:#66dcc3;}',
@@ -7275,13 +7281,7 @@ return IndexedLedger;
         '#vtb-drawer .vtb-debug-sub{margin-top:8px;}',
         '@media (max-width:330px){#vtb-drawer .vtb-app-icon{width:42px;height:42px;border-radius:13px;font-size:21px;}#vtb-drawer .vtb-app-name{font-size:10px;}#vtb-drawer .vtb-app-hint{display:none;}#vtb-drawer .vtb-app-unavailable .vtb-app-hint{display:block;font-size:9px;}}',
         '#vtb-drawer .vtb-bl-note{margin:8px 0 2px;line-height:1.65;}',
-        '#vtb-drawer .vtb-bl-restore{display:flex;align-items:stretch;gap:8px;margin-top:10px;}',
-        '#vtb-drawer .vtb-bl-restore input{min-width:0;flex:2;padding:7px 9px;border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.18);font:12px sans-serif;}',
-        '#vtb-drawer .vtb-bl-restore .vtb-act{flex:1;}',
-        '#vtb-drawer .vtb-bl-id{display:block;font-size:10px;color:#8da6a9;margin-top:2px;}',
         '#vtb-drawer .vtb-act:disabled{opacity:.45;cursor:not-allowed;}',
-        'border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.22);',
-        'font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;overflow:auto;}',
         '#vtb-toast.vtb-show{opacity:1;}'
       ].join('\n'));
     }
@@ -7582,7 +7582,7 @@ return IndexedLedger;
         panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : '共青春影院动漫筛选列表', '即时生效', 'blue') +
         swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
         '<div class="vtb-tip vtb-bl-note">' + (google
           ? '沿用 Google 的下一页链接，网页、图片、新闻和视频标签页都适用；页面底部原分页保留，加载失败时可重试或改用原分页。'
           : '沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。') + '</div></section>';
@@ -7668,21 +7668,23 @@ return IndexedLedger;
         panelHead('⊘', '影片黑名单', '只屏蔽自己标记的影片', '即时生效', 'rose') +
         swRow('vtb_gqc_blacklist_off', '启用黑名单', '关闭后显示所有影片，不删除名单') +
         '<div class="vtb-tip vtb-bl-note">在影片列表卡片点击「屏蔽」，或在详情、播放页标记当前影片。按影片编号隐藏整部作品，不阻止直接访问。</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-current" id="vtb-bl-current">标记当前影片</button></div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-preview" id="vtb-bl-preview" aria-pressed="false">暂时显示已屏蔽影片</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">预览时以边框标记，点卡片上的「已屏蔽 · 解除」即可撤销；刷新后恢复隐藏。</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="bl-current" id="vtb-bl-current">标记当前影片</button></div>' +
+        '<div class="vtb-row"><div class="vtb-name">暂时显示已屏蔽影片<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
+        '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示已屏蔽影片" data-vtb-act="bl-preview" id="vtb-bl-preview"></button></div>' +
         '<div class="vtb-group-label">已屏蔽 <span id="vtb-bl-count">0</span> 部影片</div>' +
         '<div class="vtb-tip vtb-bl-note" id="vtb-bl-info">名单不在工具箱中展开显示。</div>' +
-        '<div class="vtb-bl-restore"><input id="vtb-bl-id" type="text" inputmode="numeric" aria-label="影片编号" placeholder="输入影片编号">' +
-        '<button class="vtb-act" type="button" data-vtb-act="bl-remove">解除屏蔽</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单；可先导出副本。</div><div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button></div><div class="vtb-btnrow"><input type="file" id="vtb-bl-import" accept="application/json,.json" hidden><button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本（只增加）</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院生效。')) +
+        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单，可先导出副本。</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button>' +
+        '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院生效。')) +
 
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
         swRow('vtb_ubl_off', '启用搜索屏蔽', '隐藏命中规则的 Google 搜索结果') +
         swRow('vtb_ubl_buttons_off', '结果屏蔽按钮', '悬停时显示「⊘ 屏蔽本站」', false) +
         '<div class="vtb-tip vtb-status-line" id="vtb-ubl-status">正在读取规则…</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-preview" id="vtb-ubl-preview" aria-pressed="false">暂时显示被屏蔽的结果</button></div>' +
+        '<div class="vtb-row"><div class="vtb-name">暂时显示被屏蔽的结果<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
+        '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示被屏蔽的结果" data-vtb-act="ubl-preview" id="vtb-ubl-preview"></button></div>' +
         '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」，或在被屏蔽的条目里点「解除」。规则内容与备份统一放在「云端备份」里，这里不再单独保留编辑器和同步入口。</div>' +
         '</section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
@@ -7690,10 +7692,12 @@ return IndexedLedger;
         panelHead('☁', 'Google Drive', '连接一次，整个浏览器复用', '同步测试版', 'blue') +
         '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(VTB_CLOUD ? VTB_CLOUD.text() : driveStatus) + '</div>' +
         (VTB_BLACKLIST || VTB_UBL ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync">还没有同步动作</div>' : '') +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="drive-renew">检查续期</button></div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
-        (VTB_BLACKLIST ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-blacklist">同步影片黑名单</button></div>' : '') +
-        (VTB_UBL ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-rules">同步屏蔽规则</button></div>' : '') +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="drive-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="drive-renew">检查续期</button></div>' +
+        ((VTB_BLACKLIST || VTB_UBL) ? '<div class="vtb-btnrow">' +
+          (VTB_BLACKLIST ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-blacklist">同步影片黑名单</button>' : '') +
+          (VTB_UBL ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-rules">同步屏蔽规则</button>' : '') +
+          '</div>' : '') +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
 
         '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
         (VTB_BLACKLIST || VTB_UBL ? '本页有可同步的数据时，也可以在这里手动同步。' : '本页没有可同步的数据时，这里只负责连接与续期，数据仍完整保存在本机。') +
@@ -7744,14 +7748,13 @@ return IndexedLedger;
       if (previewBtn) {
         var showing = VTB_BLACKLIST.preview();
         previewBtn.disabled = !VTB_BLACKLIST.enabled();
-        previewBtn.setAttribute('aria-pressed', showing ? 'true' : 'false');
-        previewBtn.classList.toggle('vtb-sel', showing);
-        previewBtn.textContent = showing ? '退出预览，恢复隐藏' : '暂时显示已屏蔽影片';
+        previewBtn.setAttribute('aria-checked', showing ? 'true' : 'false');
+        previewBtn.classList.toggle('vtb-on', showing);
       }
       if (!count || !currentBtn) return;
       var items = VTB_BLACKLIST.read();
       count.textContent = items ? String(items.length) : '不可读取';
-      if (info) info.textContent = items ? '名单不在工具箱中展开显示。可输入详情页链接中的影片编号解除屏蔽。' : '黑名单无法读取，请检查站点存储；现有数据不会被覆盖。';
+      if (info) info.textContent = items ? '名单不在工具箱中展开显示；解除在卡片上点「已屏蔽 · 解除」。' : '黑名单无法读取，请检查站点存储；现有数据不会被覆盖。';
       var current = VTB_BLACKLIST.current();
       var already = !!(current && items && items.some(function (x) { return x.id === current.id; }));
       currentBtn.disabled = !current || !items || already;
@@ -7814,9 +7817,8 @@ return IndexedLedger;
       if (pv) {
         var on = VTB_UBL.preview();
         pv.disabled = !VTB_UBL.enabled();
-        pv.setAttribute('aria-pressed', on ? 'true' : 'false');
-        pv.classList.toggle('vtb-sel', on);
-        pv.textContent = on ? '退出预览，恢复隐藏' : '暂时显示被屏蔽的结果';
+        pv.setAttribute('aria-checked', on ? 'true' : 'false');
+        pv.classList.toggle('vtb-on', on);
       }
       if (st) {
         var pend = VTB_UBL.pendingRemovals ? VTB_UBL.pendingRemovals() : 0;
@@ -8037,16 +8039,6 @@ return IndexedLedger;
           VTB_BLACKLIST.setPreview(showingBlocked);
           if (showingBlocked) closeDrawer();
           vtbToast(showingBlocked ? '已显示并标记屏蔽影片，点击卡片上的解除按钮' : '已退出预览，屏蔽影片重新隐藏');
-        }
-        else if (a === 'bl-remove' && VTB_BLACKLIST) {
-          var input = drawer.querySelector('#vtb-bl-id');
-          var id = input ? input.value.trim() : '';
-          var stored = VTB_BLACKLIST.read();
-          if (!/^\d+$/.test(id)) vtbToast('请输入影片编号，例如 359525');
-          else if (!stored) vtbToast('黑名单无法读取，请检查站点存储');
-          else if (!stored.some(function (x) { return x.id === id; })) vtbToast('黑名单中没有这个影片编号');
-          else if (await VTB_BLACKLIST.change(id, '', true)) { input.value = ''; vtbToast('已解除该影片的屏蔽'); }
-          else vtbToast('无法保存黑名单，请检查站点存储');
         }
         else if (a === 'bl-import' && VTB_BLACKLIST) { var fileInput=drawer.querySelector('#vtb-bl-import'); if(fileInput)fileInput.click(); }
         else if (a === 'ubl-preview' && VTB_UBL) {
