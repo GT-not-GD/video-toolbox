@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.21.3
+// @version      3.21.4
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -696,6 +696,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E·M 仅在 YouTube 生效。
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
  * YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满第一屏，继续往下滚就能看到简介和评论区；
+ *   新版 full-bleed 布局会把 title/简介叠在画面上，这里统一改回「播放器在上、简介评论在下」的排版；
  *   顶栏隐藏、鼠标移到顶部才出现，Esc 临时退出（再点一次影院模式即恢复）。
  *   配置键：vtb_yt_webfs_off（值为 1 关闭）。
  * YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
@@ -1185,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.21.3';
+  var VTB_VERSION = '3.21.4';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7334,31 +7335,54 @@ return IndexedLedger;
     if (!isYouTube || !top) return;
 
     var OFF = 'vtb_yt_webfs_off';
-    var active = false, suppressed = false, barTimer = null, box = null, painted = [], paintedSig = '';
-    // 播放器占满第一屏但留在正常文档流里：继续往下滚就能看到简介和评论。
-    var BOX_PROPS = {
-      position: 'relative', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto',
-      width: '100vw', height: '100vh', 'max-width': 'none', 'max-height': 'none',
-      margin: '0', 'border-radius': '0', 'z-index': '0', background: '#000'
-    };
-    var FILL_PROPS = { width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none', 'border-radius': '0' };
+    var active = false, suppressed = false, barTimer = null, box = null, belowBox = null, painted = [];
+    // 尺寸全部交给 CSS（见下面的 CSS）：播放器正好一屏、简介和评论排在它下面。
+    // JS 只负责确认播放器外层容器回到了正常文档流；尺寸不再逐个写内联样式，
+    // 免得和 YouTube 自己（尤其新版的 full-bleed 布局）互相打架。
+    var BOX_PROPS = { position: 'relative', 'border-radius': '0', 'z-index': '0' };
+    var PLAYER_CHAIN =
+      'html.vtb-webfs ytd-watch-flexy #player-container-outer,' +
+      'html.vtb-webfs ytd-watch-flexy #player-theater-container,' +
+      'html.vtb-webfs ytd-watch-flexy #player-container-inner,' +
+      'html.vtb-webfs ytd-watch-flexy #player,' +
+      'html.vtb-webfs ytd-watch-flexy ytd-player';
     var CSS =
+      // 页面自己能滚：新 UI 把滚动放在 ytd-app 上，这里让 html 也能滚。
       'html.vtb-webfs{overflow-x:hidden!important;overflow-y:auto!important;}' +
+      // 顶栏默认藏起来，鼠标靠上才滑出。
       'html.vtb-webfs #masthead-container{position:fixed!important;top:0!important;left:0!important;right:0!important;' +
         'width:auto!important;z-index:2147482400!important;opacity:0!important;pointer-events:none!important;' +
         'transition:opacity .16s ease!important;}' +
       'html.vtb-webfs.vtb-bar #masthead-container{opacity:1!important;pointer-events:auto!important;}' +
       'html.vtb-webfs ytd-masthead{background:#0f0f0f!important;}' +
       'html.vtb-webfs #page-manager{margin-top:0!important;}' +
-      'html.vtb-webfs ytd-watch-flexy #primary,html.vtb-webfs ytd-watch-flexy #primary-inner{' +
-        'width:100%!important;max-width:100%!important;}' +
-      'html.vtb-webfs ytd-watch-flexy #below{' +
-        'display:block!important;width:100%!important;max-width:1400px!important;margin:0 auto!important;' +
-        'padding:0 24px!important;box-sizing:border-box!important;}' +
+      // 播放器整条容器链统一成「宽度铺满、高度正好一屏」，并且留在正常文档流里。
+      PLAYER_CHAIN + '{height:100vh!important;min-height:0!important;max-height:100vh!important;' +
+        'width:100%!important;max-width:none!important;margin:0!important;' +
+        'position:relative!important;top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;}' +
+      // 新版 full-bleed 的外层容器自己不占固定高度，交给里面那一屏播放器撑开。
+      'html.vtb-webfs ytd-watch-flexy #full-bleed-container{height:auto!important;min-height:100vh!important;' +
+        'max-height:none!important;position:relative!important;}' +
+      'html.vtb-webfs ytd-watch-flexy #movie_player{position:absolute!important;top:0!important;left:0!important;' +
+        'width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;border-radius:0!important;}' +
+      // 简介/评论改成纵向排列：排在播放器下面，不再被叠在画面上。
+      'html.vtb-webfs ytd-watch-flexy #single-column-container,' +
+      'html.vtb-webfs ytd-watch-flexy #columns,' +
+      'html.vtb-webfs ytd-watch-flexy #primary,' +
+      'html.vtb-webfs ytd-watch-flexy #primary-inner{display:flex!important;flex-direction:column!important;' +
+        'align-items:stretch!important;width:100%!important;max-width:100%!important;' +
+        'height:auto!important;min-height:0!important;}' +
+      'html.vtb-webfs ytd-watch-flexy #below{position:static!important;top:auto!important;left:auto!important;' +
+        'right:auto!important;bottom:auto!important;transform:none!important;float:none!important;' +
+        'display:block!important;width:100%!important;max-width:1400px!important;height:auto!important;' +
+        'max-height:none!important;overflow:visible!important;z-index:auto!important;background:none!important;' +
+        'margin:16px auto 32px!important;padding:0 24px!important;box-sizing:border-box!important;}' +
       'html.vtb-webfs ytd-watch-flexy #secondary,' +
       'html.vtb-webfs ytd-watch-flexy #chat,' +
       'html.vtb-webfs ytd-watch-flexy #chat-container,' +
-      'html.vtb-webfs ytd-watch-flexy #related{display:none!important;}';
+      'html.vtb-webfs ytd-watch-flexy #related{display:none!important;}' +
+      // 新 UI 里在播放器上滚动到底会冒出推荐视频网格，网页全屏里关掉它。
+      'html.vtb-webfs .ytp-fullscreen-grid{display:none!important;}';
 
     function on() { return lsGet(OFF, '0') !== '1'; }
     function flexy() { try { return document.querySelector('ytd-watch-flexy'); } catch (_) { return null; } }
@@ -7400,27 +7424,35 @@ return IndexedLedger;
         } catch (_) {}
       }
       painted = [];
-      paintedSig = '';
+      if (belowBox) {
+        try { belowBox.style.removeProperty('margin-top'); } catch (_) {}
+        belowBox = null;
+      }
     }
-    // 每 400 毫秒复查一次：YouTube 换了容器就重新记录，尺寸被它改回去就重新压上。
+    // 兜底：万一 YouTube 还是把简介（#below）叠在画面上，就按实测位置把它推到播放器下面。
+    // 正常情况下 CSS 已经把它放回文档流，这里量出来是正的间距，什么都不做。
+    function syncBelow() {
+      try {
+        var f = flexy();
+        var below = f && f.querySelector('#below');
+        if (!below || !box || !box.getBoundingClientRect) return;
+        var pr = box.getBoundingClientRect(), br = below.getBoundingClientRect();
+        if (!pr.height || !br.height) return; // jsdom 量不到尺寸，直接跳过
+        var gap = br.top - pr.bottom;         // 小于 0 表示被叠在播放器上了
+        var cur = parseFloat(below.style.marginTop) || 0;
+        if (gap < -2) below.style.setProperty('margin-top', Math.round(cur - gap + 8) + 'px', 'important');
+        else if (cur > 0 && gap > 40) below.style.removeProperty('margin-top');
+        belowBox = below;
+      } catch (_) {}
+    }
+    // 每 400 毫秒复查一次：YouTube 换了容器就重新记录，简介被叠回去就再推下来。
     function paintPlayer() {
       var found = playerBox();
-      if (found && found !== box) { unpaintAll(); box = found; }
-      else if (!box) box = found;
-      var m = document.getElementById('movie_player');
-      var yp = m && m.closest ? m.closest('ytd-player') : null;
-      var targets = [];
-      if (box) targets.push([box, BOX_PROPS]);
-      if (m && m !== box) targets.push([m, FILL_PROPS]);
-      if (yp && yp !== box && yp !== m) targets.push([yp, FILL_PROPS]);
-      var sig = '';
-      for (var i = 0; i < targets.length; i++) sig += (i + ':' + (targets[i][0].id || targets[i][0].tagName) + ',');
-      if (sig !== paintedSig) {
-        paintedSig = sig;
-        painted = [];
-        for (var j = 0; j < targets.length; j++) painted.push({ el: targets[j][0], props: targets[j][1] });
-      }
-      for (var k = 0; k < targets.length; k++) setProps(targets[k][0], targets[k][1]);
+      if (!found) return;
+      if (found !== box) { unpaintAll(); box = found; }
+      setProps(box, BOX_PROPS);
+      painted = [{ el: box, props: BOX_PROPS }];
+      syncBelow();
     }
     function setBar(show) {
       if (barTimer) { NATIVE.clearTimeout(barTimer); barTimer = null; }
