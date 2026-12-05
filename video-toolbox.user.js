@@ -2,8 +2,8 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.5.1
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；共青春影院影片黑名单与动漫列表自动翻页。
+// @version      3.6.0
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -66,6 +66,49 @@ function materialize(log){
 return {validate,merge,append,materialize};
 
 })();
+const UBL=(function(){
+/* Internal prototype for search-result block rules (uBlacklist compatible text).
+   Only additive/removal operations over rule lines; no network, no page data. */
+
+const LIMIT=20000, MAX_LINE=300, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1;
+const SHAPE='actor,clock,kind,line';
+function validate(op){
+  if(!op||typeof op!=='object'||Array.isArray(op)||Object.keys(op).sort().join(',')!==SHAPE)throw Error('Invalid rule operation');
+  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
+  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
+  if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
+  if(typeof op.line!=='string'||!op.line||op.line.length>MAX_LINE)throw Error('Invalid rule line');
+  return {actor:op.actor,clock:op.clock,kind:op.kind,line:op.line};
+}
+function merge(...logs){
+  const map=new Map();let count=0;
+  for(const log of logs){
+    if(!Array.isArray(log))throw Error('Invalid rule log');
+    if(log.length>LIMIT)throw Error('Rule operation limit exceeded');
+    for(const raw of log){
+      if(++count>LIMIT*10)throw Error('Input limit exceeded');
+      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key);
+      if(prev&&JSON.stringify(prev)!==JSON.stringify(op))throw Error('Rule operation collision');
+      map.set(key,op);
+      if(map.size>LIMIT)throw Error('Rule operation limit exceeded');
+    }
+  }
+  return [...map.values()].sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0));
+}
+function append(log,actor,kind,line){
+  const safe=merge(log);let max=0;
+  for(const op of safe)max=Math.max(max,op.clock);
+  if(max>=MAX_CLOCK)throw Error('Clock exhausted');
+  return merge(safe,[validate({actor,clock:max+1,kind,line:String(line)})]);
+}
+function materialize(log){
+  const latest=new Map();
+  for(const op of merge(log))latest.set(op.line,op);
+  return [...latest.values()].filter(x=>x.kind==='add').map(x=>x.line);
+}
+return {validate,merge,append,materialize,LIMIT,MAX_LINE};
+
+})();
 const DRIVE=(function(){
 /* Internal Drive transport prototype. No network unless a request adapter is supplied. */
 
@@ -84,11 +127,15 @@ class DriveTransport {
     if(typeof r.text!=='string'||r.text.length>MAX_BYTES)throw Error('Drive response too large or invalid');
     try{return JSON.parse(r.text)}catch(_){throw Error('Invalid Drive response');}
   }
-  async listSnapshots(folder){
-    safeId(folder);let files=[],page=null,seen=new Set(),pages=0;
+  async listSnapshots(folder,propKey,propValue){
+    safeId(folder);
+    const key=propKey===undefined?'vtbSnapshot':propKey,value=propValue===undefined?'v1':propValue;
+    if(typeof key!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key))throw Error('Invalid snapshot property');
+    if(typeof value!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(value))throw Error('Invalid snapshot property value');
+    let files=[],page=null,seen=new Set(),pages=0;
     do{
       if(++pages>500)throw Error('Too many listing pages; sync stopped');
-      const q="'"+folder+"' in parents and trashed = false and appProperties has { key='vtbSnapshot' and value='v1' }";
+      const q="'"+folder+"' in parents and trashed = false and appProperties has { key='"+key+"' and value='"+value+"' }";
       const args=new URLSearchParams({q,fields:'nextPageToken,files(id,name,appProperties)',pageSize:'100'});if(page)args.set('pageToken',page);
       const data=await this.call('GET',API+'?'+args);
       if(!Array.isArray(data.files))throw Error('Invalid Drive listing');
@@ -99,16 +146,19 @@ class DriveTransport {
     return files;
   }
   async readSnapshot(fileId){safeId(fileId);return this.call('GET',API+'/'+encodeURIComponent(fileId)+'?alt=media');}
-  async readAll(folder,validate){
+  async readAll(folder,validate,propKey,propValue){
     if(typeof validate!=='function')throw Error('Missing snapshot validator');
-    const files=await this.listSnapshots(folder),values=[];
+    const files=await this.listSnapshots(folder,propKey,propValue),values=[];
     for(const file of files)values.push(validate(await this.readSnapshot(file.id)));
     return values;
   }
-  async createSnapshot(folder,snapshot,digest){
+  async createSnapshot(folder,snapshot,digest,options){
     safeId(folder);validDigest(digest);const data=JSON.stringify(snapshot);if(data.length>MAX_BYTES-2048)throw Error('Snapshot too large');
+    const opts=options||{},propKey=opts.propKey===undefined?'vtbSnapshot':opts.propKey,propValue=opts.propValue===undefined?'v1':opts.propValue;
+    if(typeof propKey!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(propKey)||typeof propValue!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(propValue))throw Error('Invalid snapshot property');
+    const baseName=typeof opts.name==='string'&&opts.name?opts.name:'视频工具箱备份';
     // Content-derived idempotency key; concurrent creates can duplicate but cannot overwrite.
-    const meta={name:'视频工具箱备份-'+digest.slice(0,12)+'.json',mimeType:'application/json',parents:[folder],appProperties:{vtbSnapshot:'v1',vtbDigest:digest}};
+    const meta={name:baseName+'-'+digest.slice(0,12)+'.json',mimeType:'application/json',parents:[folder],appProperties:{[propKey]:propValue,vtbDigest:digest}};
     const boundary='vtb_'+digest;const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(meta)+'\r\n--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+data+'\r\n--'+boundary+'--\r\n';
     const result=await this.call('POST',UPLOAD+'?uploadType=multipart&fields=id,name',body,'multipart/related; boundary='+boundary);
     if(!result.id)throw Error('Create result unclear');safeId(result.id);return result;
@@ -202,17 +252,24 @@ const WORKER=(function(){
 
 const {DriveTransport}=DRIVE;
 const core=CORE;
+const ruleCore=UBL;
 const SCHEMA='vtb-sync-snapshot-v1';
+const RULE_SCHEMA='vtb-ubl-snapshot-v1';
 function buildWorker(request,token,folder,account,sha256){
   if(typeof folder!=='string'||!/^[\w-]{1,256}$/.test(folder))throw Error('Invalid authorized folder');
   if(typeof account!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(account))throw Error('Invalid Google account identifier');
   if(typeof sha256!=='function')throw Error('Hash implementation missing');
-  const drive=new DriveTransport(request,token), allowed=new Set();
+  const drive=new DriveTransport(request,token), allowed=new Set(), ruleAllowed=new Set();
   function keys(obj,expected){if(!obj||Array.isArray(obj)||typeof obj!=='object'||Object.keys(obj).sort().join(',')!==expected)throw Error('Invalid worker command');}
   async function validatedSnapshot(doc,digest){
     if(!doc||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='operations,schema'||doc.schema!==SCHEMA)throw Error('Invalid backup');
     const ops=core.merge(doc.operations);const clean={schema:SCHEMA,operations:ops};
     if(await sha256(JSON.stringify(clean))!==digest)throw Error('Backup checksum mismatch');return clean;
+  }
+  async function validatedRuleSnapshot(doc,digest){
+    if(!doc||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='operations,schema'||doc.schema!==RULE_SCHEMA)throw Error('Invalid rules backup');
+    const ops=ruleCore.merge(doc.operations);const clean={schema:RULE_SCHEMA,operations:ops};
+    if(await sha256(JSON.stringify(clean))!==digest)throw Error('Rules checksum mismatch');return clean;
   }
   return async function(command){
     if(!command||typeof command.action!=='string')throw Error('Invalid worker command');
@@ -232,6 +289,24 @@ function buildWorker(request,token,folder,account,sha256){
       keys(command,'action,digest,snapshot');const clean=await validatedSnapshot(command.snapshot,command.digest);
       return drive.createSnapshot(folder,clean,command.digest);
     }
+    if(command.action==='rulesList'){
+      keys(command,'action');const files=await drive.listSnapshots(folder,'vtbUbl','v1');ruleAllowed.clear();
+      for(const f of files){
+        if(!f.appProperties||f.appProperties.vtbUbl!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid rules metadata');
+        ruleAllowed.add(f.id);
+      }
+      return files.map(f=>({id:f.id,appProperties:{vtbUbl:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+    }
+    if(command.action==='rulesRead'){
+      keys(command,'action,id');if(!ruleAllowed.has(command.id))throw Error('Rules backup is not in authorized folder');
+      const all=await drive.listSnapshots(folder,'vtbUbl','v1'),file=all.find(x=>x.id===command.id);
+      if(!file||!file.appProperties||file.appProperties.vtbUbl!=='v1')throw Error('Rules backup no longer in folder');
+      return validatedRuleSnapshot(await drive.readSnapshot(command.id),file.appProperties.vtbDigest);
+    }
+    if(command.action==='rulesCreate'){
+      keys(command,'action,digest,snapshot');const clean=await validatedRuleSnapshot(command.snapshot,command.digest);
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-屏蔽规则',propKey:'vtbUbl',propValue:'v1'});
+    }
     throw Error('Unsupported worker command');
   };
 }
@@ -244,8 +319,11 @@ const FRAME=(function(){
 const {acceptInTrustedFrame}=HANDOFF;
 const {startWorker}=MAIL;
 const {buildWorker}=WORKER;
-function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random}){
-  if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox-auth/callback.html'||isTop)throw Error('Refused untrusted frame');
+function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,allowTop}){
+  if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox-auth/callback.html')throw Error('Refused untrusted frame');
+  // A top-level worker runs only in the dedicated background tab this script opened
+  // for its own callback origin; the token still never leaves that origin.
+  if(isTop&&allowTop!==true)throw Error('Refused untrusted frame');
   let stopWorker=null,expiryTimer=null,closed=false,generation=0;
   async function initialize(token,session,expires){
     if(closed)throw Error('Worker closed'); const epoch=++generation;
@@ -275,7 +353,13 @@ function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random}){
     const session=random();
     initialize(cached.token,session,cached.expires).then(()=>gm.set('vtb_token_ack_v1_'+workerId,{worker:workerId,session,status:'ready',expires:cached.expires})).catch(()=>{});
   }else if(cached)gm.del('vtb_token_cache_v1');
-  return ()=>{closed=true;generation++;stopHandoff();if(stopWorker)stopWorker();if(expiryTimer)clearTimeout(expiryTimer);};
+  let closeWatch=null,idleTimer=null;
+  if(allowTop===true&&isTop){
+    // Background worker tab: closes itself when the toolbox asks, or after a short idle life.
+    closeWatch=gm.listen('vtb_worker_close_v1_'+workerId,(_k,_old,value)=>{if(value)try{window.close();}catch(_){}});
+    idleTimer=setTimeout(()=>{try{window.close();}catch(_){}},180000);
+  }
+  return ()=>{closed=true;generation++;if(idleTimer)clearTimeout(idleTimer);if(closeWatch!==null)gm.removeListener(closeWatch);stopHandoff();if(stopWorker)stopWorker();if(expiryTimer)clearTimeout(expiryTimer);};
 }
 return {startTrustedFrame};
 
@@ -480,6 +564,13 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
  * 共青春影院自动翻页：仅在动漫筛选列表生效，接近列表末尾时追加下一页，并保留原分页供备用。
+ * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
+ *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
+ *   配置键：vtb_g_pager_off（值为 1 即暂停）。
+ * 搜索屏蔽（兼容 uBlacklist）：按规则隐藏 Google 搜索结果，规则支持匹配模式 *://*.example.com/*、
+ *   正则 /example\.(net|org)/、表达式 host $= ".example.com"，@ 前缀解除屏蔽、@N 前缀高亮。
+ *   规则保存在脚本管理器存储（跨 Google 域名共用），可导出／导入 .txt，并可合并到自己的 Google Drive。
+ *   配置键：vtb_ubl_off（值为 1 即暂停）、vtb_ubl_buttons_off（值为 1 隐藏结果上的屏蔽按钮）。
  * ────────────────────────────
  */
 
@@ -489,8 +580,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  const REDIRECT='https://gt-not-gd.github.io/video-toolbox-auth/callback.html';
  const SCOPE='https://www.googleapis.com/auth/drive.file',PENDING='oauth_pending',RESULT='oauth_result';
  const callback=location.origin==='https://gt-not-gd.github.io'&&location.pathname==='/video-toolbox-auth/callback.html';
+ const SITE_HOST=/^(?:www\.)?gqc2\.top$/i,GOOGLE_HOST=/^(?:www\.)?google\.[a-z]{2,}(?:\.[a-z]{2,})*$/i;
  let top=false;try{top=window.top===window;}catch(_){}
- if(!callback&&(!top||! /^(?:www\.)?gqc2\.top$/i.test(location.hostname)))return;
+ if(!callback&&(!top||!(SITE_HOST.test(location.hostname)||GOOGLE_HOST.test(location.hostname))))return;
  const gm={get:(k,d)=>GM_getValue(k,d),set:(k,v)=>GM_setValue(k,v),del:k=>GM_deleteValue(k),listen:(k,f)=>GM_addValueChangeListener(k,f),removeListener:id=>GM_removeValueChangeListener(id)};
  const random=()=>{const a=new Uint8Array(16);crypto.getRandomValues(a);return Array.from(a,x=>x.toString(16).padStart(2,'0')).join('');};
  const report=(status,reason)=>GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
@@ -501,6 +593,15 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    if(!/^[a-f0-9]{32}$/.test(workerId||''))return;
    try{FRAME.startTrustedFrame({location:{origin:location.origin,pathname:location.pathname},isTop:false,workerId,gm,request,sha256:sha,random});}catch(_){}
    return;
+ }
+ // Background worker tab, used where the hosting page's CSP blocks a cross-origin iframe.
+ if(callback&&top){
+   const hp=new URLSearchParams(location.hash.slice(1));
+   if(hp.get('vtb-tab')==='1'&&/^[a-f0-9]{32}$/.test(hp.get('vtb-worker')||'')){
+     document.title='视频工具箱 · 后台同步';
+     try{FRAME.startTrustedFrame({location:{origin:location.origin,pathname:location.pathname},isTop:true,allowTop:true,workerId:hp.get('vtb-worker'),gm,request,sha256:sha,random});}catch(_){}
+     return;
+   }
  }
  async function callbackTop(){
    const p=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'',location.pathname);
@@ -529,32 +630,91 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  if(callback){callbackTop().finally(()=>setTimeout(()=>window.close(),350));return;}
  function emit(v){if(v&&typeof v.status==='string')window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:v.status,reason:v.reason||''})}));}
  let activeFrame=null,ackListener=null;
- function createWorkerFrame(){
-   const wid=random();PRIVATE_SYNC.workerId=wid;PRIVATE_SYNC.session=null;PRIVATE_SYNC.send=null;
-   if(ackListener!==null)gm.removeListener(ackListener);if(activeFrame)activeFrame.remove();
-   const iframe=document.createElement('iframe');iframe.hidden=true;iframe.setAttribute('aria-hidden','true');iframe.src=REDIRECT+'#vtb-worker='+wid;
-   (document.body||document.documentElement).appendChild(iframe);activeFrame=iframe;
+ function resetWorkerSession(){PRIVATE_SYNC.session=null;PRIVATE_SYNC.send=null;PRIVATE_SYNC.expires=null;}
+ function notifyReady(){
+   const waiters=PRIVATE_SYNC.waiters||[];PRIVATE_SYNC.waiters=[];
+   if(typeof PRIVATE_SYNC.onReady==='function')try{PRIVATE_SYNC.onReady();}catch(_){}
+   for(const w of waiters){if(w)try{w.resolve(PRIVATE_SYNC.send);}catch(_){}}
+ }
+ function armAck(wid){
+   if(ackListener!==null)gm.removeListener(ackListener);
    ackListener=gm.listen('vtb_token_ack_v1_'+wid,(_key,_old,v,remote)=>{
      if(!remote||!v||v.worker!==wid||v.status!=='ready'||PRIVATE_SYNC.workerId!==wid)return;
      PRIVATE_SYNC.session=v.session;PRIVATE_SYNC.expires=v.expires;PRIVATE_SYNC.send=MAIL.makeCaller(gm,v.session,random,45000);
-     if(typeof PRIVATE_SYNC.onReady==='function')PRIVATE_SYNC.onReady();
+     notifyReady();
    });
+ }
+ function createWorkerFrame(){
+   const wid=random();PRIVATE_SYNC.workerId=wid;resetWorkerSession();PRIVATE_SYNC.usedTab=false;
+   if(activeFrame)activeFrame.remove();
+   const iframe=document.createElement('iframe');iframe.hidden=true;iframe.setAttribute('aria-hidden','true');iframe.src=REDIRECT+'#vtb-worker='+wid;
+   (document.body||document.documentElement).appendChild(iframe);activeFrame=iframe;
+   armAck(wid);
    return wid;
  }
- // Silent startup; cached token is read only by the trusted iframe itself.
- if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{try{createWorkerFrame();}catch(_){}});
- else try{createWorkerFrame();}catch(_){}
+ function createWorkerTab(){
+   const wid=random();PRIVATE_SYNC.workerId=wid;resetWorkerSession();PRIVATE_SYNC.usedTab=true;
+   if(activeFrame){activeFrame.remove();activeFrame=null;}
+   armAck(wid);
+   GM_openInTab(REDIRECT+'#vtb-worker='+wid+'&vtb-tab=1',{active:false,insert:true,setParent:true});
+   return wid;
+ }
+ // Silent startup on the cinema site; search engines create the worker on demand instead.
+ if(!GOOGLE_HOST.test(location.hostname)){
+   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{try{createWorkerFrame();}catch(_){}});
+   else try{createWorkerFrame();}catch(_){}
+ }
 
  GM_addValueChangeListener(RESULT,(_k,_old,v,remote)=>{if(remote)emit(v);});
  window.addEventListener('vtb-google-bridge-connect',function(){
    const state=random();let wid;
-   try{wid=createWorkerFrame();}catch(_){emit({status:'error',reason:'无法创建后台连接'});return;}
+   try{wid=GOOGLE_HOST.test(location.hostname)?createWorkerTab():createWorkerFrame();}catch(_){emit({status:'error',reason:'无法创建后台连接'});return;}
    GM_setValue(PENDING,{state,created:Date.now(),worker:wid});
    const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
    for(const [k,v] of Object.entries({client_id:CLIENT,redirect_uri:REDIRECT,response_type:'token',scope:SCOPE,state,include_granted_scopes:'true'}))url.searchParams.set(k,v);
    try{GM_openInTab(url.toString(),{active:true,insert:true,setParent:true});emit({status:'opened'});}catch(_){GM_deleteValue(PENDING);if(activeFrame)activeFrame.remove();emit({status:'error',reason:'无法打开 Google 授权窗口'});}
  });
- window.addEventListener('vtb-google-bridge-cancel',()=>{GM_deleteValue(PENDING);GM_deleteValue('vtb_token_cache_v1');if(activeFrame)activeFrame.remove();activeFrame=null;PRIVATE_SYNC.send=null;PRIVATE_SYNC.session=null;emit({status:'cancelled'});});
+ window.addEventListener('vtb-google-bridge-cancel',()=>{GM_deleteValue(PENDING);GM_deleteValue('vtb_token_cache_v1');if(activeFrame)activeFrame.remove();activeFrame=null;resetWorkerSession();if(PRIVATE_SYNC.usedTab&&PRIVATE_SYNC.workerId)try{GM_setValue('vtb_worker_close_v1_'+PRIVATE_SYNC.workerId,{at:Date.now()});}catch(_){};PRIVATE_SYNC.usedTab=false;emit({status:'cancelled'});});
+
+ /* Public hooks for on-demand cloud sessions (used by the search-blocking rules). */
+ PRIVATE_SYNC.waiters=PRIVATE_SYNC.waiters||[];
+ PRIVATE_SYNC.ensureSession=function(timeout){
+   if(PRIVATE_SYNC.send&&PRIVATE_SYNC.session)return Promise.resolve(PRIVATE_SYNC.send);
+   const wait=Number.isSafeInteger(timeout)?Math.min(90000,Math.max(4000,timeout)):25000;
+   const google=GOOGLE_HOST.test(location.hostname);
+   return new Promise((resolve,reject)=>{
+     let settled=false,timer=null,fallback=null,waiter=null;
+     function cleanup(){
+       if(timer)clearTimeout(timer);
+       if(fallback)clearTimeout(fallback);
+       if(waiter)PRIVATE_SYNC.waiters=(PRIVATE_SYNC.waiters||[]).filter(x=>x!==waiter);
+     }
+     function finish(error,value){
+       if(settled)return;settled=true;cleanup();
+       if(error&&PRIVATE_SYNC.usedTab&&PRIVATE_SYNC.workerId){
+         // 连不上时不要把后台标签页留在那里。
+         try{GM_setValue('vtb_worker_close_v1_'+PRIVATE_SYNC.workerId,{at:Date.now()});}catch(_){}
+       }
+       if(error)reject(error);else resolve(value);
+     }
+     waiter={resolve:function(send){finish(null,send);}};
+     PRIVATE_SYNC.waiters.push(waiter);
+     try{
+       if(google){
+         // Try the hidden frame first; fall back to a background worker tab if CSP blocks it.
+         try{createWorkerFrame();}catch(_){}
+         fallback=setTimeout(()=>{if(settled||PRIVATE_SYNC.send)return;try{createWorkerTab();}catch(_){}},4000);
+       }else if(!PRIVATE_SYNC.workerId){createWorkerFrame();}
+     }catch(e){finish(e);return;}
+     timer=setTimeout(()=>finish(Error('后台连接超时，请检查脚本管理器是否允许新标签页')),wait);
+   });
+ };
+ PRIVATE_SYNC.releaseSession=function(){
+   if(PRIVATE_SYNC.usedTab&&PRIVATE_SYNC.workerId){
+     try{GM_setValue('vtb_worker_close_v1_'+PRIVATE_SYNC.workerId,{at:Date.now()});}catch(_){}
+     PRIVATE_SYNC.workerId=null;resetWorkerSession();PRIVATE_SYNC.usedTab=false;
+   }
+ };
 })();
 
 
@@ -563,7 +723,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox-auth/callback.html') return;
 
-  var VTB_VERSION = '3.5.1';
+  var VTB_VERSION = '3.6.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -692,6 +852,13 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   }
   function lsDel(k) {
     try { localStorage.removeItem(k); } catch (e) {}
+  }
+  /* ── 脚本管理器存储（跨域名共用；用于搜索屏蔽规则等全局数据）── */
+  function gmGet(k, dflt) {
+    try { return typeof GM_getValue === 'function' ? GM_getValue(k, dflt) : dflt; } catch (e) { return dflt; }
+  }
+  function gmSet(k, v) {
+    try { if (typeof GM_setValue === 'function') GM_setValue(k, v); } catch (e) {}
   }
 
   var HLSFIX_OFF = lsGet('hlsfix_off', '0') === '1';
@@ -5503,6 +5670,1031 @@ return IndexedLedger;
     else init();
   })();
 
+  /* ═══════════ 模块I：Google 搜索页公共工具（无限翻页与搜索屏蔽共用）═══════════ */
+  var VTB_GOOGLE = (function () {
+    var hostLike = /^(?:www\.)?google\.[a-z]{2,}(?:\.[a-z]{2,})*$/i;
+    var active = hostLike.test(host) && location.pathname === '/search';
+
+    function category() {
+      var t = '';
+      try { t = new URLSearchParams(location.search).get('tbm') || ''; } catch (_) {}
+      if (t === 'isch') return 'images';
+      if (t === 'nws') return 'news';
+      if (t === 'vid' || t === 'video') return 'videos';
+      return 'web';
+    }
+
+    function root(doc) {
+      var d = doc || document;
+      if (category() === 'images') {
+        return d.querySelector('#islrg') || d.querySelector('#rso') || d.querySelector('#center_col') || null;
+      }
+      return d.querySelector('#rso') || d.querySelector('#center_col') || null;
+    }
+
+    function nextLink(doc, base) {
+      var d = doc || document, a = d.querySelector('a#pnnext');
+      if (!a) return null;
+      var href = a.getAttribute('href');
+      if (!href) return null;
+      try {
+        var u = new URL(href, base || location.href);
+        if (u.hostname !== location.hostname) return null;
+        if (u.pathname !== '/search') return null;
+        if (!/^\d+$/.test(u.searchParams.get('start') || '')) return null;
+        return u.href;
+      } catch (_) { return null; }
+    }
+
+    function external(url) {
+      if (typeof url !== 'string' || !url) return null;
+      try {
+        var u = new URL(url);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+        if (hostLike.test(u.hostname)) return null;
+        return u.href;
+      } catch (_) { return null; }
+    }
+
+    function anchorUrl(a) {
+      var raw = a && a.getAttribute ? a.getAttribute('href') : '';
+      if (!raw) return null;
+      try {
+        var u = new URL(raw, location.href);
+        if (u.pathname === '/url') {
+          var q = u.searchParams.get('q') || u.searchParams.get('url') || '';
+          return external(q);
+        }
+        if (u.pathname === '/imgres') {
+          var page = u.searchParams.get('url') || u.searchParams.get('imgrefurl') || '';
+          return external(page);
+        }
+        return external(u.href);
+      } catch (_) { return null; }
+    }
+
+    function uniq(list) {
+      var out = [], seen = {};
+      for (var i = 0; i < list.length; i++) {
+        var x = list[i];
+        if (x && !seen[x]) { seen[x] = 1; out.push(x); }
+      }
+      return out;
+    }
+
+    function blockOf(rootEl, node) {
+      var el = node;
+      while (el && el.parentElement && el.parentElement !== rootEl) {
+        el = el.parentElement;
+        if (!el || el === document.body || el === document.documentElement) return null;
+      }
+      return el && el !== rootEl && rootEl.contains(el) ? el : null;
+    }
+
+    function webItems(rootEl) {
+      var out = [], seenEl = new Set(), heads = rootEl.querySelectorAll('h3');
+      for (var i = 0; i < heads.length; i++) {
+        var h = heads[i];
+        var a = h.closest('a') || h.querySelector('a');
+        if (!a) continue;
+        var url = anchorUrl(a);
+        if (!url) continue;
+        var block = blockOf(rootEl, a);
+        if (!block || seenEl.has(block)) continue;
+        // 结果被包在更大的分组容器里时，向内退到单条结果的外框。
+        if (block.querySelectorAll('h3').length > 1) {
+          var inner = a.closest('div[data-hveid]');
+          if (inner && inner !== block && block.contains(inner)) block = inner;
+        }
+        if (seenEl.has(block)) continue;
+        seenEl.add(block);
+        out.push({ el: block, urls: [url], title: (h.textContent || '').trim().slice(0, 300) });
+      }
+      return out;
+    }
+
+    function imageItems(rootEl) {
+      var items = Array.prototype.slice.call(rootEl.querySelectorAll('[data-ri]'));
+      if (!items.length) {
+        items = Array.prototype.slice.call(rootEl.querySelectorAll('a[href*="/imgres"]')).map(function (a) {
+          return a.closest('[data-ri]') || a.closest('div') || a;
+        });
+      }
+      var out = [], seenEl = new Set();
+      for (var i = 0; i < items.length; i++) {
+        var el = items[i];
+        if (!el || seenEl.has(el) || !rootEl.contains(el)) continue;
+        var urls = [], anchors = el.querySelectorAll('a[href]');
+        for (var j = 0; j < anchors.length; j++) {
+          try {
+            var u = new URL(anchors[j].getAttribute('href'), location.href);
+            if (u.pathname === '/imgres') {
+              ['url', 'imgrefurl', 'imgurl'].forEach(function (k) {
+                var v = u.searchParams.get(k);
+                if (v && external(v)) urls.push(v);
+              });
+            } else {
+              var direct = anchorUrl(anchors[j]);
+              if (direct) urls.push(direct);
+            }
+          } catch (_) {}
+        }
+        urls = uniq(urls);
+        if (!urls.length) continue;
+        seenEl.add(el);
+        var titleEl = el.querySelector('h3, [role="heading"]');
+        out.push({ el: el, urls: urls, title: ((titleEl && titleEl.textContent) || el.textContent || '').trim().slice(0, 300) });
+      }
+      return out;
+    }
+
+    function results(rootEl) {
+      if (!rootEl) return [];
+      return category() === 'images' ? imageItems(rootEl) : webItems(rootEl);
+    }
+
+    function urlsOf(el) {
+      var urls = [], anchors = el.querySelectorAll('a[href]');
+      for (var i = 0; i < anchors.length; i++) {
+        var u = anchorUrl(anchors[i]);
+        if (u) urls.push(u);
+      }
+      return uniq(urls);
+    }
+
+    function sanitize(copy, base) {
+      // 追加的页面来自外部请求：只留下展示所需内容，去掉可执行代码与危险 URL。
+      copy.querySelectorAll('script,style,iframe,object,embed,form,link,meta,base,noscript,template').forEach(function (n) { n.remove(); });
+      var all = [copy].concat(Array.prototype.slice.call(copy.querySelectorAll('*')));
+      all.forEach(function (n) {
+        if (!n.attributes) return;
+        Array.prototype.slice.call(n.attributes).forEach(function (attr) {
+          var key = attr.name.toLowerCase();
+          if (/^on/.test(key) || key === 'srcdoc') { n.removeAttribute(attr.name); return; }
+          if (key === 'srcset' || key === 'imagesrcset') { n.removeAttribute(attr.name); return; }
+          if (key === 'style' && /expression\s*\(|javascript\s*:|@import/i.test(attr.value)) { n.removeAttribute(attr.name); return; }
+          if (key === 'href' || key === 'src' || key === 'poster' || key === 'action') {
+            try {
+              var u = new URL(attr.value, base);
+              if (u.protocol !== 'http:' && u.protocol !== 'https:') n.removeAttribute(attr.name);
+              else n.setAttribute(attr.name, u.href);
+            } catch (_) { n.removeAttribute(attr.name); }
+          }
+        });
+        var lazy = n.getAttribute && (n.getAttribute('data-src') || n.getAttribute('data-lazy-src') || n.getAttribute('data-original'));
+        if (lazy) {
+          try {
+            var img = new URL(lazy, base);
+            if ((img.protocol === 'http:' || img.protocol === 'https:') && n.tagName === 'IMG' && !n.getAttribute('src')) n.setAttribute('src', img.href);
+          } catch (_) {}
+        }
+      });
+    }
+
+    function importChildren(fromRoot, toRoot, base, seenPool) {
+      var added = 0, kids = Array.prototype.slice.call(fromRoot.children);
+      for (var i = 0; i < kids.length; i++) {
+        var kid = kids[i];
+        if (!kid || !kid.querySelector) continue;
+        if (kid.hasAttribute('data-text-ad') || kid.querySelector('[data-text-ad]')) continue;
+        if (category() === 'images' && !kid.hasAttribute('data-ri') && !kid.querySelector('[data-ri]')) continue;
+        var urls = urlsOf(kid);
+        if (!urls.length) continue;
+        var dup = false;
+        for (var k = 0; k < urls.length; k++) { if (seenPool[urls[k]]) { dup = true; break; } }
+        if (dup) continue;
+        var copy = document.importNode(kid, true);
+        sanitize(copy, base);
+        toRoot.appendChild(copy);
+        for (var m = 0; m < urls.length; m++) seenPool[urls[m]] = 1;
+        added++;
+      }
+      return added;
+    }
+
+    return {
+      active: active, category: category, root: root, nextLink: nextLink, results: results,
+      urlsOf: urlsOf, anchorUrl: anchorUrl, external: external, importChildren: importChildren
+    };
+  })();
+
+  /* ═══════════ 模块J：搜索结果屏蔽（兼容 uBlacklist 规则）═══════════ */
+  var VTB_UBL = null;
+  (function () {
+    var isTop = false;
+    try { isTop = win.top === win; } catch (_) {}
+    if (!isTop || !VTB_GOOGLE.active) return;
+
+    var OFF = 'vtb_ubl_off', BTN_KEY = 'vtb_ubl_buttons_off';
+    var LOG_KEY = 'vtb_ubl_log_v1', ACTOR_KEY = 'vtb_ubl_actor_v1', SCHEMA = 'vtb-ubl-snapshot-v1';
+    var compiled = { block: [], unblock: [], highlight: [], invalid: [] };
+    var rev = 0, scheduled = 0, applying = false;
+    var recs = new Map();
+    var hits = { blocked: 0, highlighted: 0 };
+
+    /* ── 规则存储（脚本管理器存储，跨 Google 域名共用）── */
+    function readLog() {
+      var raw = gmGet(LOG_KEY, null);
+      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.operations)) return { operations: [], rev: 0 };
+      try {
+        return { operations: UBL.merge(raw.operations), rev: Number.isSafeInteger(raw.rev) ? raw.rev : 0 };
+      } catch (_) { return { operations: [], rev: 0 }; }
+    }
+    function writeLog(operations) {
+      var current = readLog();
+      var data = { operations: UBL.merge(operations), rev: current.rev + 1, at: Date.now() };
+      gmSet(LOG_KEY, data);
+      return data;
+    }
+    function deviceActor() {
+      var a = gmGet(ACTOR_KEY, '');
+      if (typeof a === 'string' && /^[a-f0-9]{32}$/.test(a)) return a;
+      var bytes = new Uint8Array(16);
+      (win.crypto || crypto).getRandomValues(bytes);
+      a = Array.from(bytes, function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+      gmSet(ACTOR_KEY, a);
+      return a;
+    }
+    function ruleLines() { return UBL.materialize(readLog().operations); }
+    function rulesText() { return ruleLines().join('\n'); }
+
+    /* ── 规则解析：匹配模式、正则、表达式，支持 @ 解除与 @N 高亮 ── */
+    function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+    function patternRegExp(pattern) {
+      var m = /^(\*|[A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^]*)$/.exec(pattern);
+      if (!m) return null;
+      var scheme = m[1] === '*' ? '(?:[a-z][a-z0-9+.-]*)' : escRe(m[1]);
+      var hostPart = m[2];
+      if (!hostPart) return null;
+      var hostRe;
+      if (hostPart === '*') hostRe = '[^/?#:]+';
+      else if (hostPart.slice(0, 2) === '*.') hostRe = '(?:[^/?#:]+\\.)?' + escRe(hostPart.slice(2));
+      else hostRe = escRe(hostPart);
+      var pathPart = m[3] || '/*';
+      if (pathPart.charAt(0) !== '/') return null;
+      var pathRe = pathPart.split('*').map(escRe).join('.*');
+      try { return new RegExp('^' + scheme + '://' + hostRe + '(?::\\d+)?' + pathRe + '$', 'i'); }
+      catch (_) { return null; }
+    }
+
+    function parseExpression(src) {
+      var pos = 0, n = src.length;
+      function skip() { while (pos < n && /\s/.test(src.charAt(pos))) pos++; }
+      function readString() {
+        pos++;
+        var out = '';
+        while (pos < n) {
+          var c = src.charAt(pos++);
+          if (c === '\\' && pos < n) {
+            var e = src.charAt(pos++);
+            out += e === 'n' ? '\n' : e === 't' ? '\t' : e;
+            continue;
+          }
+          if (c === '"') return out;
+          out += c;
+        }
+        throw Error('字符串未结束');
+      }
+      function readRegex() {
+        pos++;
+        var body = '', inClass = false, closed = false;
+        while (pos < n) {
+          var c = src.charAt(pos);
+          if (c === '\\') { body += c + src.charAt(pos + 1); pos += 2; continue; }
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          else if (c === '/' && !inClass) { pos++; closed = true; break; }
+          body += c;
+          pos++;
+        }
+        if (!closed) throw Error('正则未结束');
+        var flags = '';
+        while (pos < n && /[a-z]/i.test(src.charAt(pos))) { flags += src.charAt(pos); pos++; }
+        if (!/^[gimsuy]*$/.test(flags)) throw Error('正则标志无效');
+        try { return new RegExp(body, flags.replace(/[gy]/g, '')); } catch (_) { throw Error('正则无效'); }
+      }
+      function parseOr() {
+        var a = parseAnd();
+        skip();
+        while (src.charAt(pos) === '|') { pos++; a = { k: 'or', a: a, b: parseAnd() }; skip(); }
+        return a;
+      }
+      function parseAnd() {
+        var a = parseNot();
+        skip();
+        while (src.charAt(pos) === '&') { pos++; a = { k: 'and', a: a, b: parseNot() }; skip(); }
+        return a;
+      }
+      function parseNot() {
+        skip();
+        if (src.charAt(pos) === '!' && src.charAt(pos + 1) !== '=') { pos++; return { k: 'not', a: parseNot() }; }
+        return parseAtom();
+      }
+      function parseAtom() {
+        skip();
+        if (src.charAt(pos) === '(') {
+          pos++;
+          var e = parseOr();
+          skip();
+          if (src.charAt(pos) !== ')') throw Error('括号不匹配');
+          pos++;
+          return e;
+        }
+        var start = pos;
+        while (pos < n && /[A-Za-z0-9_$]/.test(src.charAt(pos))) pos++;
+        var name = src.slice(start, pos).toLowerCase();
+        skip();
+        if (!name) {
+          if (src.charAt(pos) === '/') return { k: 'match', v: 'url', op: '=~', val: { re: readRegex() } };
+          throw Error('缺少变量');
+        }
+        if (!/^(url|title|host|path|scheme|\$category)$/.test(name)) throw Error('未知变量 ' + name);
+        var om = /^(=~|\^=|\$=|\*=|=)/.exec(src.slice(pos));
+        if (!om) {
+          if (src.charAt(pos) === '/') return { k: 'match', v: name, op: '=~', val: { re: readRegex() } };
+          throw Error('缺少运算符');
+        }
+        pos += om[1].length;
+        skip();
+        var val;
+        if (src.charAt(pos) === '"') val = { str: readString() };
+        else if (src.charAt(pos) === '/') val = { re: readRegex() };
+        else {
+          var token = /^[^\s&|)]+/.exec(src.slice(pos));
+          if (!token) throw Error('缺少取值');
+          val = { str: token[0] };
+          pos += token[0].length;
+        }
+        skip();
+        if (src.charAt(pos) === 'i' && !/[A-Za-z0-9_$]/.test(src.charAt(pos + 1) || '')) { pos++; if (val.str !== undefined) val.ci = true; }
+        return { k: 'match', v: name, op: om[1], val: val };
+      }
+      var tree = parseOr();
+      skip();
+      if (pos !== n) throw Error('表达式无法解析');
+      return tree;
+    }
+
+    function evalTree(node, ctx) {
+      if (!node) return false;
+      if (node.k === 'or') return evalTree(node.a, ctx) || evalTree(node.b, ctx);
+      if (node.k === 'and') return evalTree(node.a, ctx) && evalTree(node.b, ctx);
+      if (node.k === 'not') return !evalTree(node.a, ctx);
+      if (node.k !== 'match') return false;
+      var value = ctx[node.v];
+      if (value === undefined || value === null) return false;
+      value = String(value);
+      var val = node.val || {};
+      if (val.re) { val.re.lastIndex = 0; return val.re.test(value); }
+      if (val.str === undefined) return false;
+      var needle = val.str;
+      if (val.ci) { value = value.toLowerCase(); needle = needle.toLowerCase(); }
+      if (node.op === '=') return value === needle;
+      if (node.op === '^=') return value.indexOf(needle) === 0;
+      if (node.op === '$=') return needle.length <= value.length && value.slice(-needle.length) === needle;
+      if (node.op === '*=') return value.indexOf(needle) !== -1;
+      return false;
+    }
+
+    function compile(text) {
+      var out = { block: [], unblock: [], highlight: [], invalid: [] };
+      var lines = String(text || '').split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var raw = lines[i];
+        var body = raw.replace(/\s+#.*$/, '').trim();
+        if (!body || body.charAt(0) === '#') continue;
+        var action = 'block';
+        if (body.charAt(0) === '@') {
+          var head = /^@(\d*)/.exec(body);
+          action = head && head[1] ? 'highlight' : 'unblock';
+          body = body.slice(head[0].length).trim();
+          if (!body) { out.invalid.push({ line: i + 1, text: raw }); continue; }
+        }
+        // 纯域名写成完整匹配模式，方便直接粘贴域名清单。
+        if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(body)) body = '*://*.' + body + '/*';
+        try {
+          if (/^(?:\*|[A-Za-z][A-Za-z0-9+.-]*):\/\//.test(body)) {
+            var re = patternRegExp(body);
+            if (!re) throw Error('匹配模式无效');
+            out[action].push({ re: re });
+          } else {
+            out[action].push({ tree: parseExpression(body) });
+          }
+        } catch (_) { out.invalid.push({ line: i + 1, text: raw }); }
+      }
+      return out;
+    }
+
+    function contextOf(url, title) {
+      var ctx = { url: url, title: title || '', host: '', path: '', scheme: '', $category: VTB_GOOGLE.category() };
+      try {
+        var u = new URL(url);
+        ctx.host = u.hostname;
+        ctx.path = u.pathname + u.search;
+        ctx.scheme = u.protocol.replace(':', '');
+      } catch (_) {}
+      return ctx;
+    }
+    var memo = new Map();
+    function actionFor(url, title) {
+      var key = url + '\u0000' + title;
+      var cached = memo.get(key);
+      if (cached !== undefined) return cached;
+      var ctx = contextOf(url, title), rank = 0, action = '';
+      function check(list, act, r) {
+        for (var i = 0; i < list.length; i++) {
+          var rule = list[i], hit = false;
+          if (rule.re) { rule.re.lastIndex = 0; hit = rule.re.test(url); }
+          else hit = evalTree(rule.tree, ctx);
+          if (hit && r > rank) { rank = r; action = act; }
+        }
+      }
+      check(compiled.block, 'block', 1);
+      check(compiled.unblock, 'unblock', 2);
+      check(compiled.highlight, 'highlight', 3);
+      if (memo.size > 4000) memo.clear();
+      memo.set(key, action);
+      return action;
+    }
+    function bestAction(item) {
+      var rank = 0, best = '';
+      for (var i = 0; i < item.urls.length; i++) {
+        var action = actionFor(item.urls[i], item.title);
+        var r = action === 'highlight' ? 3 : action === 'unblock' ? 2 : action === 'block' ? 1 : 0;
+        if (r > rank) { rank = r; best = action; }
+      }
+      return best;
+    }
+
+    function recompile() {
+      compiled = compile(rulesText());
+      memo.clear();
+      rev++;
+      return compiled;
+    }
+
+    /* ── 页面应用 ── */
+    function enabled() { return lsGet(OFF, '0') !== '1'; }
+    function buttonsOn() { return lsGet(BTN_KEY, '0') !== '1'; }
+    function tell() { try { document.dispatchEvent(new CustomEvent('__vtb_ubl_change__')); } catch (_) {} }
+
+    function record(el) {
+      var rec = recs.get(el);
+      if (!rec) {
+        rec = { el: el, sig: '', action: '', hidden: false, oldDisplay: '', oldPriority: '', chip: null, btn: null,
+          positioned: false, oldPosition: '', oldPositionPriority: '', outlined: false, oldOutline: '', oldOutlinePriority: '', oldOffset: '', oldOffsetPriority: '' };
+        recs.set(el, rec);
+      }
+      return rec;
+    }
+    function hide(rec) {
+      if (rec.hidden) return;
+      rec.oldDisplay = rec.el.style.getPropertyValue('display');
+      rec.oldPriority = rec.el.style.getPropertyPriority('display');
+      rec.el.style.setProperty('display', 'none', 'important');
+      rec.hidden = true;
+    }
+    function show(rec) {
+      if (!rec.hidden) return;
+      if (rec.el.style.getPropertyValue('display') === 'none' && rec.el.style.getPropertyPriority('display') === 'important') {
+        if (rec.oldDisplay) rec.el.style.setProperty('display', rec.oldDisplay, rec.oldPriority);
+        else rec.el.style.removeProperty('display');
+      }
+      rec.hidden = false;
+    }
+    function outline(rec, on) {
+      if (on) {
+        if (rec.outlined) return;
+        rec.oldOutline = rec.el.style.getPropertyValue('outline');
+        rec.oldOutlinePriority = rec.el.style.getPropertyPriority('outline');
+        rec.oldOffset = rec.el.style.getPropertyValue('outline-offset');
+        rec.oldOffsetPriority = rec.el.style.getPropertyPriority('outline-offset');
+        rec.el.style.setProperty('outline', '2px solid #6f7bff', 'important');
+        rec.el.style.setProperty('outline-offset', '2px', 'important');
+        rec.outlined = true;
+        return;
+      }
+      if (!rec.outlined) return;
+      if (rec.el.style.getPropertyPriority('outline') === 'important') {
+        if (rec.oldOutline) rec.el.style.setProperty('outline', rec.oldOutline, rec.oldOutlinePriority);
+        else rec.el.style.removeProperty('outline');
+        if (rec.oldOffset) rec.el.style.setProperty('outline-offset', rec.oldOffset, rec.oldOffsetPriority);
+        else rec.el.style.removeProperty('outline-offset');
+      }
+      rec.outlined = false;
+    }
+    function hostOf(url) { try { return new URL(url).hostname; } catch (_) { return ''; } }
+    function addRule(line) {
+      var text = rulesText(), list = text ? text.split('\n') : [];
+      if (list.indexOf(line) !== -1) return false;
+      list.push(line);
+      applyRules(list.join('\n'));
+      return true;
+    }
+    function setChip(rec, item) {
+      if (rec.chip || !item.urls.length) return;
+      var host = hostOf(item.urls[0]);
+      var chip = document.createElement('div');
+      chip.setAttribute('data-vtb-ubl-chip', '');
+      chip.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 6px;padding:6px 10px;border:1px dashed rgba(150,150,150,.45);border-radius:8px;font:12px/1.4 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;color:#8a8f98;';
+      var label = document.createElement('span');
+      label.textContent = '已屏蔽：' + (host || '命中的站点');
+      chip.appendChild(label);
+      var undo = document.createElement('button');
+      undo.type = 'button';
+      undo.textContent = '解除';
+      undo.style.cssText = 'padding:2px 8px;border:1px solid rgba(150,150,150,.5);border-radius:6px;background:transparent;color:inherit;font:11px sans-serif;cursor:pointer;';
+      undo.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (host && addRule('@*://' + host + '/*')) vtbToastLocal('已解除 ' + host + '，规则已加入「解除屏蔽」');
+      });
+      chip.appendChild(undo);
+      var parent = rec.el.parentNode;
+      if (parent) parent.insertBefore(chip, rec.el.nextSibling);
+      rec.chip = chip;
+    }
+    function clearChip(rec) {
+      if (rec.chip && rec.chip.parentNode) rec.chip.parentNode.removeChild(rec.chip);
+      rec.chip = null;
+    }
+    function vtbToastLocal(msg) {
+      try { document.dispatchEvent(new CustomEvent('__vtb_ubl_toast__', { detail: String(msg) })); } catch (_) {}
+    }
+    function setButton(rec, item) {
+      if (rec.btn || !item.urls.length) return;
+      var host = hostOf(item.urls[0]);
+      if (!host) return;
+      if (!rec.positioned) {
+        var cs = null;
+        try { cs = getComputedStyle(rec.el).position; } catch (_) {}
+        if (!cs || cs === 'static') {
+          rec.oldPosition = rec.el.style.getPropertyValue('position');
+          rec.oldPositionPriority = rec.el.style.getPropertyPriority('position');
+          rec.el.style.setProperty('position', 'relative');
+          rec.positioned = true;
+        }
+      }
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = '⊘';
+      b.title = '屏蔽 ' + host;
+      b.setAttribute('data-vtb-ubl-block', '');
+      b.style.cssText = 'position:absolute;top:2px;right:2px;z-index:60;width:20px;height:20px;padding:0;border:1px solid rgba(120,120,120,.45);border-radius:6px;background:rgba(250,250,250,.92);color:#555;font:12px/1 sans-serif;cursor:pointer;opacity:0;transition:opacity .15s;';
+      function showBtn() { b.style.opacity = '1'; }
+      function hideBtn() { b.style.opacity = '0'; }
+      rec.el.addEventListener('mouseenter', showBtn);
+      rec.el.addEventListener('mouseleave', hideBtn);
+      b.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (addRule('*://*.' + host + '/*')) vtbToastLocal('已屏蔽 ' + host);
+      });
+      rec.el.appendChild(b);
+      rec.btn = b;
+    }
+    function clearButton(rec) {
+      if (rec.btn && rec.btn.parentNode) rec.btn.parentNode.removeChild(rec.btn);
+      rec.btn = null;
+      if (rec.positioned) {
+        if (rec.el.style.getPropertyValue('position') === 'relative') {
+          if (rec.oldPosition) rec.el.style.setProperty('position', rec.oldPosition, rec.oldPositionPriority);
+          else rec.el.style.removeProperty('position');
+        }
+        rec.positioned = false;
+      }
+    }
+
+    function applyAction(rec, action, item) {
+      var images = VTB_GOOGLE.category() === 'images';
+      if (action === 'block') {
+        hide(rec);
+        outline(rec, false);
+        clearButton(rec);
+        if (!images) setChip(rec, item);
+      } else {
+        show(rec);
+        clearChip(rec);
+        outline(rec, action === 'highlight');
+        if (buttonsOn()) setButton(rec, item);
+        else clearButton(rec);
+      }
+      rec.action = action;
+    }
+
+    function scan() {
+      scheduled = 0;
+      if (applying) return;
+      applying = true;
+      try {
+        var rootEl = VTB_GOOGLE.root();
+        var on = enabled() && rootEl;
+        var items = on ? VTB_GOOGLE.results(rootEl) : [];
+        var seen = new Set(), blocked = 0, highlighted = 0;
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          if (!item.el || seen.has(item.el)) continue;
+          seen.add(item.el);
+          var rec = record(item.el);
+          var action = on ? bestAction(item) : '';
+          var sig = (on ? '1' : '0') + '|' + rev + '|' + action + '|' + item.urls.join(' ') + '|' + item.title;
+          if (rec.sig !== sig) {
+            rec.sig = sig;
+            applyAction(rec, action, item);
+          } else if (rec.action === 'block' && !rec.chip && VTB_GOOGLE.category() !== 'images') {
+            setChip(rec, item);
+          } else if (rec.action !== 'block' && buttonsOn() && !rec.btn) {
+            setButton(rec, item);
+          }
+          if (rec.action === 'block') blocked++;
+          else if (rec.action === 'highlight') highlighted++;
+        }
+        recs.forEach(function (rec, el) {
+          if (!on || !el.isConnected || !seen.has(el)) {
+            show(rec);
+            outline(rec, false);
+            clearChip(rec);
+            clearButton(rec);
+            recs.delete(el);
+          }
+        });
+        hits.blocked = blocked;
+        hits.highlighted = highlighted;
+      } finally {
+        applying = false;
+      }
+      tell();
+    }
+    function schedule() { if (!scheduled && !applying) scheduled = NATIVE.setTimeout(scan, 150); }
+
+    function applyRules(text) {
+      var next = [], seen = {}, list = String(text || '').split(/\r?\n/);
+      for (var i = 0; i < list.length; i++) {
+        var line = list[i].trim();
+        if (!line || seen[line] || line.length > UBL.MAX_LINE) continue;
+        seen[line] = 1;
+        next.push(line);
+      }
+      var current = ruleLines(), currentSet = new Set(current), nextSet = new Set(next);
+      var ops = readLog().operations, actor = deviceActor(), clock = 0;
+      for (var o = 0; o < ops.length; o++) clock = Math.max(clock, ops[o].clock);
+      var removed = 0, added = 0;
+      // 批量追加：一次性排序，导入上千条订阅规则时也不会逐条重排。
+      current.forEach(function (line) { if (!nextSet.has(line)) { ops.push({ actor: actor, clock: ++clock, kind: 'remove', line: line }); removed++; } });
+      next.forEach(function (line) { if (!currentSet.has(line)) { ops.push({ actor: actor, clock: ++clock, kind: 'add', line: line }); added++; } });
+      if (added || removed) writeLog(ops);
+      recompile();
+      scan();
+      scheduleCloudSync(1500);
+      return { added: added, removed: removed, invalid: compiled.invalid.length };
+    }
+
+    /* ── Google Drive：规则备份（与影片黑名单同一文件夹、不同快照类型）── */
+    var cloud = { state: 'idle', text: '未连接 Google；规则保存在本地', busy: false, last: 0 };
+    function cloudStatus(text, state) {
+      cloud.text = text;
+      if (state) cloud.state = state;
+      tell();
+    }
+    function sha256hex(text) {
+      return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (buf) {
+        return Array.from(new Uint8Array(buf), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+      });
+    }
+    function send(command) {
+      if (!PRIVATE_SYNC.send) return Promise.reject(Error('云端连接未就绪'));
+      return PRIVATE_SYNC.send(command);
+    }
+
+    async function syncCloud() {
+      if (cloud.busy) return cloud;
+      if (!enabled()) { cloudStatus('搜索屏蔽已关闭，未同步规则', 'off'); return cloud; }
+      cloud.busy = true;
+      cloudStatus('正在同步规则…', 'syncing');
+      try {
+        await PRIVATE_SYNC.ensureSession(30000);
+        var files = await send({ action: 'rulesList' });
+        if (!Array.isArray(files)) throw Error('云端列表无效');
+        var logs = [], digests = {}, cloudBytes = 0;
+        for (var i = 0; i < files.length; i++) {
+          var file = files[i];
+          if (!file || typeof file.id !== 'string' || !file.appProperties || !/^[a-f0-9]{64}$/.test(file.appProperties.vtbDigest || '')) throw Error('云端规则信息无效');
+          var digest = file.appProperties.vtbDigest;
+          if (digests[digest]) continue;
+          var doc = await send({ action: 'rulesRead', id: file.id });
+          if (!doc || doc.schema !== SCHEMA || !Array.isArray(doc.operations)) throw Error('云端规则备份无效');
+          var ops = UBL.merge(doc.operations);
+          var canon = { schema: SCHEMA, operations: ops };
+          var check = await sha256hex(JSON.stringify(canon));
+          if (check !== digest) throw Error('云端规则校验失败');
+          digests[digest] = 1;
+          logs.push(ops);
+          cloudBytes += JSON.stringify(canon).length;
+        }
+        if (files.length > 400) throw Error('云端规则快照过多（' + files.length + '），请先整理 Drive 备份');
+        var remote = UBL.merge.apply(null, [[]].concat(logs));
+        var local = readLog();
+        var merged = UBL.merge(local.operations, remote);
+        var snapshot = { schema: SCHEMA, operations: merged };
+        var snapshotDigest = await sha256hex(JSON.stringify(snapshot));
+        if (!digests[snapshotDigest]) await send({ action: 'rulesCreate', snapshot: snapshot, digest: snapshotDigest });
+        if (JSON.stringify(merged) !== JSON.stringify(local.operations)) writeLog(merged);
+        recompile();
+        scan();
+        cloud.last = Date.now();
+        cloudStatus('规则已同步（' + UBL.materialize(merged).length + ' 条）', 'synced');
+      } catch (e) {
+        cloudStatus('同步暂停：' + ((e && e.message) || '请重试'), 'error');
+      } finally {
+        cloud.busy = false;
+        try { PRIVATE_SYNC.releaseSession(); } catch (_) {}
+        tell();
+      }
+      return cloud;
+    }
+    var syncTimer = null;
+    function linked() { return gmGet('vtb_drive_linked_v1', false) === true; }
+    function scheduleCloudSync(delay) {
+      if (!PRIVATE_SYNC.send || !linked()) return;
+      if (syncTimer) win.clearTimeout(syncTimer);
+      syncTimer = win.setTimeout(function () { syncTimer = null; syncCloud(); }, delay == null ? 2500 : delay);
+    }
+    function connect() {
+      gmSet('vtb_drive_linked_v1', true);
+      cloudStatus('正在打开 Google 授权；如无反应，请检查弹窗与脚本权限', 'opening');
+      try { win.dispatchEvent(new CustomEvent('vtb-google-bridge-connect')); }
+      catch (_) { cloudStatus('无法打开授权窗口', 'error'); }
+    }
+    function disconnect() {
+      gmSet('vtb_drive_linked_v1', false);
+      try { win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel')); } catch (_) {}
+      cloudStatus('已断开本次连接；未撤销 Google 授权，本地规则保留', 'off');
+    }
+
+    function initUbl() {
+      recompile();
+      scan();
+      if (typeof MutationObserver !== 'undefined') {
+        var observer = new MutationObserver(function () { if (!applying) schedule(); });
+        try { observer.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] }); } catch (_) {}
+      }
+      win.addEventListener('popstate', function () { recompile(); scan(); });
+      win.addEventListener('storage', function (ev) { if (!ev.key || ev.key === OFF || ev.key === BTN_KEY) scan(); });
+      try {
+        if (typeof GM_addValueChangeListener === 'function') {
+          GM_addValueChangeListener(LOG_KEY, function (_k, _old, value, remote) {
+            if (!remote) return;
+            recompile();
+            scan();
+            tell();
+          });
+        }
+      } catch (_) {}
+      document.addEventListener('__vtb_ubl_cfg__', scan);
+      PRIVATE_SYNC.onReady = function () { gmSet('vtb_drive_linked_v1', true); scheduleCloudSync(300); };
+      win.addEventListener('vtb-google-bridge-status', function (ev) {
+        try {
+          var d = JSON.parse(ev.detail);
+          if (d.status === 'opened') cloudStatus('请在 Google 页面选择账号并授权', 'opening');
+          else if (d.status === 'created' || d.status === 'existing') cloudStatus('Google 已连接，正在同步规则…', 'syncing');
+          else if (d.status === 'error') cloudStatus('操作未完成：' + String(d.reason || '请重试'), 'error');
+          else if (d.status === 'cancelled') cloudStatus('已断开本次连接；本地规则保留', 'off');
+        } catch (_) {}
+      });
+    }
+
+    VTB_UBL = {
+      enabled: enabled,
+      rulesText: rulesText,
+      lineCount: function () { return ruleLines().length; },
+      invalidCount: function () { return compiled.invalid.length; },
+      applyRules: applyRules,
+      addRule: addRule,
+      hits: function () { return { blocked: hits.blocked, highlighted: hits.highlighted }; },
+      scan: scan,
+      syncCloud: syncCloud,
+      connect: connect,
+      disconnect: disconnect,
+      cloud: function () { return { state: cloud.state, text: cloud.text, busy: cloud.busy, last: cloud.last }; },
+      categories: VTB_GOOGLE.category
+    };
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initUbl);
+    else initUbl();
+  })();
+
+  /* ═══════════ 模块K：Google 搜索结果无限翻页 ═══════════ */
+  var VTB_GPAGER = null;
+  (function () {
+    var isTop = false;
+    try { isTop = win.top === win; } catch (_) {}
+    if (!isTop || !VTB_GOOGLE.active) return;
+
+    var OFF = 'vtb_g_pager_off';
+    var container = null, marker = null, notice = null, action = null, next = null;
+    var phase = '正在识别搜索结果…';
+    var busy = false, ended = false, paused = false, pages = 0, generation = 0, chain = 0;
+    var requested = new Set(), seenPool = {}, aborter = null, observer = null, checkTimer = null, startStamp = '';
+
+    function on() { return lsGet(OFF, '0') !== '1'; }
+    function changed() { try { document.dispatchEvent(new CustomEvent('__vtb_gpager_change__')); } catch (_) {} }
+    function status() { return phase; }
+    function update(text, canContinue) {
+      phase = text;
+      if (notice) notice.textContent = text;
+      if (action) { action.hidden = !canContinue; action.textContent = paused ? '继续加载' : '重试加载'; }
+      changed();
+    }
+    function screenStamp() {
+      var u = new URL(location.href);
+      return u.pathname + '?' + u.search;
+    }
+    function nearEnd() {
+      if (!marker || !marker.isConnected) return false;
+      var r = marker.getBoundingClientRect();
+      return r.top <= (win.innerHeight || document.documentElement.clientHeight || 0) + 1200 && r.bottom >= -400;
+    }
+    function queueCheck() {
+      if (checkTimer) return;
+      checkTimer = NATIVE.setTimeout(function () {
+        checkTimer = null;
+        if (on() && !busy && !ended && !paused && nearEnd()) load(false);
+      }, 250);
+    }
+
+    async function load(manual) {
+      if (!on() || busy || ended || !next || !container || !container.isConnected) return;
+      if (paused && !manual) return;
+      if (manual) { paused = false; chain = 0; }
+      if (requested.has(next)) { ended = true; update('没有更多页面了', false); return; }
+      if (pages >= 40) { paused = true; update('已连续加载 40 页，点击继续', true); return; }
+      var target = next, myGen = generation;
+      busy = true;
+      update('正在加载下一页…', false);
+      aborter = typeof AbortController === 'function' ? new AbortController() : null;
+      var controller = aborter;
+      var timer = NATIVE.setTimeout(function () { if (controller) controller.abort(); }, 20000);
+      try {
+        if (!NATIVE.fetch) throw new Error('浏览器不支持页面请求');
+        var opt = { credentials: 'same-origin' };
+        if (controller) opt.signal = controller.signal;
+        var response = await Reflect.apply(NATIVE.fetch, win, [target, opt]);
+        if (!response.ok) throw new Error('请求失败（HTTP ' + response.status + '）');
+        var finalUrl = new URL(response.url || target, target);
+        if (finalUrl.hostname !== location.hostname || /\/sorry\//.test(finalUrl.pathname)) throw new Error('Google 要求验证，请完成验证后重试');
+        var type = response.headers && response.headers.get && response.headers.get('content-type');
+        if (type && !/text\/html|application\/xhtml\+xml/i.test(type)) throw new Error('返回内容不是网页');
+        var html = await response.text();
+        if (generation !== myGen || !on()) return;
+        var parsed = new DOMParser().parseFromString(html, 'text/html');
+        var from = VTB_GOOGLE.root(parsed);
+        if (!from) throw new Error('未识别到下一页结果，可能遇到网站验证或页面结构变化');
+        var added = VTB_GOOGLE.importChildren(from, container, finalUrl.href, seenPool);
+        var following = VTB_GOOGLE.nextLink(parsed, finalUrl.href);
+        requested.add(target);
+        startStamp = screenStamp();
+        next = following;
+        pages++;
+        if (!added && !following) throw new Error('没有取到新的结果');
+        if (!next || requested.has(next) || next === target) {
+          ended = true;
+          update('已加载到最后一页', false);
+        } else {
+          chain++;
+          if (chain >= 5 && nearEnd()) { paused = true; update('已连续加载 5 页，点击继续', true); }
+          else update('已追加 ' + added + ' 条结果，继续向下滚动', false);
+        }
+      } catch (err) {
+        if (generation === myGen && on()) {
+          paused = true;
+          update('加载未完成：' + ((err && err.name === 'AbortError') ? '请求超时' : ((err && err.message) || '请检查网络')), true);
+        }
+      } finally {
+        NATIVE.clearTimeout(timer);
+        if (generation === myGen) {
+          busy = false;
+          aborter = null;
+          changed();
+          if (!paused && !ended) queueCheck();
+        }
+      }
+    }
+
+    function createMarker() {
+      marker = document.createElement('div');
+      marker.setAttribute('data-vtb-gpager-marker', '');
+      marker.style.cssText = 'clear:both;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:14px 8px;font:13px/1.5 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;color:#8a8f98;text-align:center;';
+      notice = document.createElement('span');
+      action = document.createElement('button');
+      action.type = 'button';
+      action.style.cssText = 'padding:5px 12px;border:1px solid rgba(120,150,220,.45);border-radius:8px;background:rgba(90,130,220,.12);color:inherit;font:12px sans-serif;cursor:pointer;';
+      action.hidden = true;
+      action.addEventListener('click', function () { load(true); });
+      marker.appendChild(notice);
+      marker.appendChild(action);
+      if (container.parentNode) container.parentNode.insertBefore(marker, container.nextSibling);
+    }
+
+    function resetForNewScreen() {
+      generation++;
+      if (aborter) aborter.abort();
+      aborter = null;
+      busy = false;
+      paused = false;
+      ended = false;
+      chain = 0;
+      pages = 0;
+      requested = new Set();
+      seenPool = {};
+      container = null;
+      if (marker && marker.parentNode) marker.parentNode.removeChild(marker);
+      marker = null;
+      notice = null;
+      action = null;
+    }
+
+    function init() {
+      resetForNewScreen();
+      container = VTB_GOOGLE.root();
+      if (!container) { update('未识别到搜索结果，可使用页面底部原分页', false); return; }
+      VTB_GOOGLE.results(container).forEach(function (item) {
+        item.urls.forEach(function (u) { seenPool[u] = 1; });
+      });
+      startStamp = screenStamp();
+      requested.add(location.href.split('#')[0]);
+      next = VTB_GOOGLE.nextLink(document, location.href);
+      if (!next) ended = true;
+      createMarker();
+      if (typeof IntersectionObserver === 'function') {
+        observer = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) queueCheck();
+        }, { rootMargin: '1200px 0px' });
+        observer.observe(marker);
+      }
+      win.addEventListener('scroll', queueCheck, { passive: true });
+      win.addEventListener('resize', queueCheck, { passive: true });
+      win.addEventListener('scroll', function () { if (!nearEnd() && !paused) chain = 0; }, { passive: true });
+      if (!ended) update('无限翻页已开启，接近结果底部时加载下一页', false);
+      else update('没有可加载的下一页', false);
+      queueCheck();
+    }
+
+    function cfg() {
+      generation++;
+      if (aborter) aborter.abort();
+      aborter = null;
+      busy = false;
+      paused = false;
+      chain = 0;
+      if (marker) { marker.hidden = !on(); marker.style.display = on() ? 'flex' : 'none'; }
+      if (!on()) update('已暂停无限翻页，已加载内容保留', false);
+      else if (ended) update('已加载到最后一页', false);
+      else { update('无限翻页已开启，接近结果底部时加载下一页', false); queueCheck(); }
+    }
+
+    // Google 可能在不刷新页面的情况下切换结果（筛选、相关搜索）：检测到变化后重新接管。
+    function watchScreen() {
+      NATIVE.setInterval(function () {
+        if (!on()) return;
+        var stamp = screenStamp();
+        if (stamp === startStamp) return;
+        var current = VTB_GOOGLE.root();
+        if (!current) return;
+        startStamp = stamp;
+        generation++;
+        if (aborter) aborter.abort();
+        aborter = null;
+        busy = false;
+        paused = false;
+        ended = false;
+        chain = 0;
+        pages = 0;
+        requested = new Set([location.href.split('#')[0]]);
+        container = current;
+        seenPool = {};
+        VTB_GOOGLE.results(container).forEach(function (item) { item.urls.forEach(function (u) { seenPool[u] = 1; }); });
+        next = VTB_GOOGLE.nextLink(document, location.href);
+        if (!next) ended = true;
+        if (!marker || !marker.isConnected) createMarker();
+        if (!ended) update('已切换搜索结果，继续加载新页面', false);
+        else update('没有可加载的下一页', false);
+        queueCheck();
+      }, 1200);
+    }
+
+    VTB_GPAGER = {
+      supported: true,
+      status: status,
+      load: function () { load(true); },
+      canLoad: function () { return !!(on() && container && container.isConnected && next && !busy && !ended); },
+      configure: cfg
+    };
+    document.addEventListener('__vtb_gpager_cfg__', cfg);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { init(); watchScreen(); });
+    else { init(); watchScreen(); }
+  })();
+
   /* ═══════════ 模块D：设置中心（悬浮按钮 + 设置抽屉，Trusted Types 兼容）═══════════ */
   (function () {
     'use strict';
@@ -5514,7 +6706,7 @@ return IndexedLedger;
     var fab = null, drawer = null, drawerOpen = false, peekTimer = null;
     var uiMini = lsGet('vtb_ui_off', '0') === '1';
     var lastRemote = { host: '', summary: '' };
-    var driveStatus = '未连接 Google；黑名单保存在本地';
+    var driveStatus = VTB_BLACKLIST ? '未连接 Google；黑名单保存在本地' : '未连接 Google；规则保存在本地';
     try {
       win.addEventListener('message', function (ev) {
         try {
@@ -5717,6 +6909,10 @@ return IndexedLedger;
         '#vtb-drawer .vtb-bl-remove{flex:none;padding:6px 9px;border:1px solid rgba(178,223,216,.16);border-radius:8px;color:#b9dfd7;background:rgba(201,235,230,.06);font-size:11px;cursor:pointer;}',
         '#vtb-drawer .vtb-bl-remove:hover{background:rgba(100,221,197,.14);}',
         '#vtb-drawer .vtb-act:disabled{opacity:.45;cursor:not-allowed;}',
+        '#vtb-drawer .vtb-ubl-input{width:100%;box-sizing:border-box;min-height:108px;max-height:220px;resize:vertical;padding:8px 9px;',
+        'border:1px solid rgba(178,223,216,.16);border-radius:9px;color:#e0eeeb;background:rgba(0,0,0,.22);',
+        'font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;overflow:auto;}',
+        '#vtb-drawer .vtb-ubl-input:focus{outline:2px solid #7cc4ff;outline-offset:1px;}',
         '#vtb-toast.vtb-show{opacity:1;}'
       ].join('\n'));
     }
@@ -5810,6 +7006,19 @@ return IndexedLedger;
         if (e.skipped > 0) adParts.push('跳过 ×' + e.skipped);
         if (e.sabrRecovered > 0) adParts.push('秒恢复 ×' + e.sabrRecovered);
         h += row('YT 去广告', dot('vtb-ok') + adParts.join(' · '));
+      }
+
+      // 搜索屏蔽（Google 结果）
+      if (VTB_UBL) {
+        var uh = VTB_UBL.hits();
+        var uline = '规则 ' + VTB_UBL.lineCount() + ' 条';
+        if (!VTB_UBL.enabled()) uline = '已关闭，' + uline + '仍保留';
+        else uline = '已屏蔽 ' + uh.blocked + ' 条 · ' + uline;
+        h += row('搜索屏蔽', dot(VTB_UBL.enabled() ? 'vtb-ok' : 'vtb-off') + esc(uline));
+        h += row('规则备份', dot(VTB_UBL.cloud().state === 'synced' ? 'vtb-ok' : VTB_UBL.cloud().state === 'error' ? 'vtb-warn' : 'vtb-off') + esc(VTB_UBL.cloud().text));
+      }
+      if (VTB_GPAGER) {
+        h += row('无限翻页', dot('vtb-ok') + esc(VTB_GPAGER.status()));
       }
 
       // F. 自动滚屏
@@ -5987,9 +7196,28 @@ return IndexedLedger;
         (effect ? '<span class="vtb-live">' + esc(effect) + '</span>' : '') + '</div>';
     }
 
+    function pagerApi() { return VTB_GPAGER || VTB_PAGER; }
+
+    function pagerPanelHtml() {
+      var api = pagerApi();
+      if (!api || !api.supported) {
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果或共青春影院动漫筛选列表生效。');
+      }
+      var google = !!VTB_GPAGER;
+      return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
+        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : '共青春影院动漫筛选列表', '即时生效', 'blue') +
+        swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
+        '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">' + (google
+          ? '沿用 Google 的下一页链接，网页、图片、新闻和视频标签页都适用；页面底部原分页保留，加载失败时可重试或改用原分页。'
+          : '沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。') + '</div></section>';
+    }
+
     function buildDrawer() {
       drawer = document.createElement('div');
       drawer.id = 'vtb-drawer';
+      var pagerPanel = pagerPanelHtml();
       setSafeHTML(drawer,
         '<div class="vtb-head"><div class="vtb-brand"><span class="vtb-brand-icon">' + ICON_GEAR + '</span>' +
         '<span class="vtb-brand-copy"><span class="vtb-eyebrow">VIDEO TOOLBOX</span>' +
@@ -6005,8 +7233,9 @@ return IndexedLedger;
         appTile('youtube', '▶', 'YouTube', '原声 · 去广告', 'purple', !isYouTube) +
         appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
         appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose', !VTB_BLACKLIST) +
-        appTile('drive', '☁', '云端备份', 'Google', 'blue', !VTB_BLACKLIST) +
-        appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !VTB_PAGER || !VTB_PAGER.supported) +
+        appTile('ubl', '⛔', '搜索屏蔽', 'Google 结果', 'rose', !VTB_UBL) +
+        appTile('drive', '☁', '云端备份', 'Google', 'blue', !(VTB_BLACKLIST || VTB_UBL)) +
+        appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
         appTile('interface', '◐', '界面', '外观', 'slate') +
         appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
@@ -6074,19 +7303,33 @@ return IndexedLedger;
         '<button class="vtb-act" type="button" data-vtb-act="bl-remove">解除屏蔽</button></div>' +
         '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单；可先导出副本。</div><div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button></div><div class="vtb-btnrow"><input type="file" id="vtb-bl-import" accept="application/json,.json" hidden><button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本（只增加）</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院生效。')) +
 
-        (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
+        (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
+        panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
+        swRow('vtb_ubl_off', '启用搜索屏蔽', '隐藏命中规则的 Google 搜索结果') +
+        swRow('vtb_ubl_buttons_off', '结果屏蔽按钮', '悬停时显示「⊘ 屏蔽本站」', false) +
+        '<div class="vtb-tip vtb-status-line" id="vtb-ubl-status">正在读取规则…</div>' +
+        '<div class="vtb-group-label">规则（每行一条）</div>' +
+        '<textarea id="vtb-ubl-rules" class="vtb-ubl-input" spellcheck="false" autocomplete="off" aria-label="屏蔽规则"></textarea>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-save">保存规则</button><button class="vtb-act" type="button" data-vtb-act="ubl-reload">重新读取</button></div>' +
+        '<div class="vtb-tip vtb-bl-note" id="vtb-ubl-tip">支持匹配模式（*://*.example.com/*）、正则（/example\.(net|org)/）和表达式（host $= ".example.com"）；以 @ 开头表示解除屏蔽，@1 表示高亮。</div>' +
+        '<div class="vtb-group-label">快速添加</div>' +
+        '<div class="vtb-bl-restore"><input id="vtb-ubl-host" type="text" spellcheck="false" aria-label="要屏蔽的域名" placeholder="example.com"><button class="vtb-act" type="button" data-vtb-act="ubl-add">屏蔽域名</button></div>' +
+        '<div class="vtb-btnrow"><input type="file" id="vtb-ubl-import" accept=".txt,text/plain,.json,application/json" hidden><button class="vtb-act" type="button" data-vtb-act="ubl-import">导入规则文件</button><button class="vtb-act" type="button" data-vtb-act="ubl-export">导出规则文件</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">导入只增加规则，不会删除已有规则；规则文本与 uBlacklist 的规则写法一致，可直接使用订阅里的规则片段。</div>' +
+        '<div class="vtb-group-label">云端备份</div>' +
+        '<div class="vtb-tip vtb-status-line" id="vtb-ubl-cloud">未连接 Google；规则保存在本地</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-sync">立即上传并合并</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="ubl-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="ubl-disconnect">断开</button></div>' +
+        '<div class="vtb-tip vtb-bl-note">规则保存在脚本管理器里，换 Google 域名也共用；备份只写进你自己 Drive 的「视频工具箱」文件夹。Google 页面会用后台同步标签页，完成或闲置后会自动关闭。</div></section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
+
+        ((VTB_BLACKLIST || VTB_UBL) ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
         panelHead('☁', 'Google Drive', '连接自己的 Google 账号', '同步测试版', 'blue') +
-        '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">未连接 Google；黑名单保存在本地</div>' +
+        '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(driveStatus) + '</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-connect">连接 Google</button></div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-local">冲突时保留本地屏蔽</button></div><div class="vtb-btnrow vtb-drive-conflict" hidden><button class="vtb-act" type="button" data-vtb-act="drive-choose-cloud">冲突时以云端解除为准</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">连接后会把黑名单同步到你的 Google Drive。短期令牌保存在脚本管理器中；过期后请重新连接。初次合并若遇到删除冲突，将暂停并保留本地数据。</div></section>' : unsupportedPanel('drive', '云端备份', '仅支持共青春影院的影片黑名单。')) +
+        '<div class="vtb-tip vtb-bl-note">连接后会把影片黑名单和搜索屏蔽规则同步到你的 Google Drive。短期令牌保存在脚本管理器中；过期后请重新连接。初次合并若遇到删除冲突，将暂停并保留本地数据。</div></section>' : unsupportedPanel('drive', '云端备份', '仅在共青春影院或 Google 结果页生效。')) +
 
-        (VTB_PAGER && VTB_PAGER.supported ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
-        panelHead('⤓', '无限翻页', '共青春影院动漫筛选列表', '即时生效', 'blue') +
-        swRow('vtb_gqc_pager_off', '自动加载下一页', '接近影片列表底部时自动追加') +
-        '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
-        '<div class="vtb-tip vtb-bl-note">沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。</div></section>' : unsupportedPanel('pager', '无限翻页', '仅在共青春影院动漫筛选列表生效。')) +
+        pagerPanel +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-interface" data-vtb-panel="interface" aria-labelledby="vtb-app-interface" hidden>' +
         panelHead('◐', '界面', '调整工具箱按钮的外观', '即时生效', 'slate') +
@@ -6116,6 +7359,7 @@ return IndexedLedger;
       refreshScUI();
       refreshBlacklistUI();
       refreshPagerUI();
+      refreshUblUI();
       refreshDriveUI();
     }
 
@@ -6147,8 +7391,9 @@ return IndexedLedger;
       if (box) box.textContent = driveStatus;
     }
     function driveDisconnected() {
+      gmSet('vtb_drive_linked_v1', false);
       win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel'));
-      driveStatus = '已断开本次连接；未撤销 Google 授权，本地名单保留'; refreshDriveUI();
+      driveStatus = '已断开本次连接；未撤销 Google 授权，本地数据保留'; refreshDriveUI();
     }
     function openDriveAuth() {
       driveStatus = '正在打开 Google 授权；如无反应，请检查弹窗与脚本权限'; refreshDriveUI();
@@ -6173,11 +7418,36 @@ return IndexedLedger;
     });
 
     function refreshPagerUI() {
-      if (!drawer || !VTB_PAGER) return;
+      var api = pagerApi();
+      if (!drawer || !api) return;
       var st = drawer.querySelector('#vtb-pager-status');
       var btn = drawer.querySelector('#vtb-pager-load');
-      if (st) st.textContent = VTB_PAGER.status();
-      if (btn) btn.disabled = !VTB_PAGER.canLoad();
+      if (st) st.textContent = api.status();
+      if (btn) btn.disabled = !api.canLoad();
+    }
+
+    function refreshUblUI() {
+      if (!drawer || !VTB_UBL) return;
+      var st = drawer.querySelector('#vtb-ubl-status');
+      var cloudBox = drawer.querySelector('#vtb-ubl-cloud');
+      var area = drawer.querySelector('#vtb-ubl-rules');
+      var tip = drawer.querySelector('#vtb-ubl-tip');
+      var hits = VTB_UBL.hits();
+      if (area && document.activeElement !== area) area.value = VTB_UBL.rulesText();
+      if (st) {
+        st.textContent = !VTB_UBL.enabled()
+          ? '搜索屏蔽已关闭；规则仍保留'
+          : '规则 ' + VTB_UBL.lineCount() + ' 条 · 本页已屏蔽 ' + hits.blocked + ' 条' +
+            (hits.highlighted ? ' · 高亮 ' + hits.highlighted + ' 条' : '') +
+            (VTB_UBL.invalidCount() ? ' · ' + VTB_UBL.invalidCount() + ' 条无法识别' : '');
+      }
+      if (tip) {
+        tip.textContent = VTB_UBL.invalidCount()
+          ? '有 ' + VTB_UBL.invalidCount() + ' 条规则无法识别，已跳过；其余规则正常生效。'
+          : '支持匹配模式（*://*.example.com/*）、正则（/example\\.(net|org)/）和表达式（host $= ".example.com"）；以 @ 开头表示解除屏蔽，@1 表示高亮。';
+      }
+      var c = VTB_UBL.cloud();
+      if (cloudBox) cloudBox.textContent = c.text + (c.busy ? '…' : '');
     }
 
     function notifyAutoScrollCfg() {
@@ -6242,6 +7512,19 @@ return IndexedLedger;
       }
       drawer.addEventListener('change', async function(e){
         var target=e.target;
+        if(target&&target.id==='vtb-ubl-import'&&VTB_UBL&&target.files&&target.files[0]){
+          var rfile=target.files[0];target.value='';
+          if(rfile.size>4*1024*1024){vtbToast('规则文件过大，未导入');return;}
+          try {
+            var txt=await rfile.text();
+            if(/^\s*[[{]/.test(txt)){vtbToast('这是 JSON 文件；请改选 uBlacklist 规则文本（.txt）');return;}
+            var before=VTB_UBL.lineCount();
+            var res=VTB_UBL.applyRules(VTB_UBL.rulesText()+ (VTB_UBL.rulesText()?'\n':'') + txt);
+            refreshUblUI();
+            vtbToast('已导入规则：新增 ' + (VTB_UBL.lineCount()-before) + ' 条' + (res.invalid?'，'+res.invalid+' 条无法识别':''));
+          } catch (_) { vtbToast('无法读取该文件'); }
+          return;
+        }
         if(!target||target.id!=='vtb-bl-import'||!VTB_BLACKLIST||!target.files||!target.files[0])return;
         var file=target.files[0];target.value='';
         if(file.size>64*1024*1024){vtbToast('副本过大，未导入');return;}
@@ -6286,6 +7569,31 @@ return IndexedLedger;
             uiMini = toMini;
             applyMini();
             vtbToast(toMini ? '已切换为迷你按钮，点圆点可展开' : '已恢复标准按钮');
+          } else if (key === 'vtb_g_pager_off' && VTB_GPAGER) {
+            var gStart = lsGet(key, '0') === '1';
+            try {
+              if (gStart) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', gStart);
+              document.dispatchEvent(new CustomEvent('__vtb_gpager_cfg__'));
+              vtbToast(gStart ? '无限翻页已开启' : '无限翻页已暂停');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_ubl_off' && VTB_UBL) {
+            var ublWasOff = lsGet(key, '0') === '1';
+            try {
+              if (ublWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', ublWasOff);
+              document.dispatchEvent(new CustomEvent('__vtb_ubl_cfg__'));
+              refreshUblUI();
+              vtbToast(ublWasOff ? '搜索屏蔽已启用' : '搜索屏蔽已暂停，规则仍保留');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_ubl_buttons_off' && VTB_UBL) {
+            var btnWasOff = lsGet(key, '0') === '1';
+            try {
+              if (btnWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', btnWasOff);
+              VTB_UBL.scan();
+              vtbToast(btnWasOff ? '已显示结果的屏蔽按钮' : '已隐藏结果的屏蔽按钮');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
           } else if (key === 'vtb_gqc_pager_off' && VTB_PAGER) {
             var pagerWasOff = lsGet(key, '0') === '1';
             try {
@@ -6325,10 +7633,16 @@ return IndexedLedger;
         if (!act) return;
         var a = act.getAttribute('data-vtb-act');
         if (a === 'close') closeDrawer();
-        else if (a === 'drive-connect' && VTB_BLACKLIST) { openDriveAuth(); }
-        else if (a === 'drive-disconnect' && VTB_BLACKLIST) { driveDisconnected(); }
+        else if (a === 'drive-connect') {
+          if (VTB_BLACKLIST) openDriveAuth();
+          else if (VTB_UBL) { VTB_UBL.connect(); refreshUblUI(); }
+        }
+        else if (a === 'drive-disconnect') {
+          if (VTB_BLACKLIST) driveDisconnected();
+          else if (VTB_UBL) { VTB_UBL.disconnect(); refreshUblUI(); }
+        }
         else if ((a === 'drive-choose-local' || a === 'drive-choose-cloud') && VTB_BLACKLIST) { var mode=a==='drive-choose-local'?'local':'cloud'; var msg=mode==='local'?'冲突影片将重新加入屏蔽并同步到云端，确定？':'冲突影片将按云端记录解除屏蔽，确定？'; if(win.confirm(msg)) VTB_BLACKLIST.resolveSyncConflict(mode); }
-        else if (a === 'pager-load' && VTB_PAGER) { VTB_PAGER.load(); }
+        else if (a === 'pager-load' && pagerApi()) { pagerApi().load(); }
         else if (a === 'bl-preview' && VTB_BLACKLIST) {
           if (!VTB_BLACKLIST.enabled()) { vtbToast('请先启用黑名单'); return; }
           var showingBlocked = !VTB_BLACKLIST.preview();
@@ -6347,6 +7661,44 @@ return IndexedLedger;
           else vtbToast('无法保存黑名单，请检查站点存储');
         }
         else if (a === 'bl-import' && VTB_BLACKLIST) { var fileInput=drawer.querySelector('#vtb-bl-import'); if(fileInput)fileInput.click(); }
+        else if (a === 'ubl-save' && VTB_UBL) {
+          var area = drawer.querySelector('#vtb-ubl-rules');
+          if (!area) return;
+          var saved = VTB_UBL.applyRules(area.value);
+          vtbToast('已保存规则：新增 ' + saved.added + ' 条，删除 ' + saved.removed + ' 条');
+          refreshUblUI();
+        }
+        else if (a === 'ubl-reload' && VTB_UBL) {
+          var area2 = drawer.querySelector('#vtb-ubl-rules');
+          if (area2) area2.value = VTB_UBL.rulesText();
+          refreshUblUI();
+          vtbToast('已重新读取本地规则');
+        }
+        else if (a === 'ubl-add' && VTB_UBL) {
+          var hostInput = drawer.querySelector('#vtb-ubl-host');
+          var domain = hostInput ? hostInput.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
+          if (!/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(domain)) { vtbToast('请输入域名，例如 example.com'); return; }
+          if (VTB_UBL.addRule('*://*.' + domain + '/*')) {
+            hostInput.value = '';
+            refreshUblUI();
+            vtbToast('已屏蔽 ' + domain + '；新搜索结果已生效');
+          } else vtbToast('该规则已存在');
+        }
+        else if (a === 'ubl-import' && VTB_UBL) { var uf = drawer.querySelector('#vtb-ubl-import'); if (uf) uf.click(); }
+        else if (a === 'ubl-export' && VTB_UBL) {
+          try {
+            var rtext = VTB_UBL.rulesText();
+            var rblob = new Blob([rtext + (rtext ? '\n' : '')], { type: 'text/plain;charset=utf-8' });
+            var rurl = URL.createObjectURL(rblob), rlink = document.createElement('a');
+            rlink.href = rurl; rlink.download = 'video-toolbox-ublacklist-rules.txt'; rlink.style.display = 'none';
+            document.body.appendChild(rlink); rlink.click(); rlink.remove();
+            setTimeout(function () { URL.revokeObjectURL(rurl); }, 1000);
+            vtbToast('已导出规则文件');
+          } catch (_) { vtbToast('导出失败，请检查浏览器下载权限'); }
+        }
+        else if (a === 'ubl-sync' && VTB_UBL) { VTB_UBL.syncCloud(); vtbToast('正在上传并合并规则…'); }
+        else if (a === 'ubl-connect' && VTB_UBL) { VTB_UBL.connect(); }
+        else if (a === 'ubl-disconnect' && VTB_UBL) { VTB_UBL.disconnect(); refreshUblUI(); }
         else if (a === 'bl-export' && VTB_BLACKLIST) {
           var backup=VTB_BLACKLIST.read();
           if(!backup){vtbToast('名单无法读取，未导出');return;}
@@ -6382,11 +7734,12 @@ return IndexedLedger;
         else if (a === 'reset-all') {
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
            'hlsfix_hosts', 'hlsfix_debug', 'vtb_ui_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off'].forEach(lsDel);
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off',
+           'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
           uiMini = false;
           applyMini();
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off'].forEach(function (k) {
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
             var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
             if (btn) btn.classList.add('vtb-on');
           });
@@ -6397,6 +7750,8 @@ return IndexedLedger;
           notifyAutoScrollCfg();
           if (VTB_BLACKLIST) document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
           if (VTB_PAGER) document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
+          if (VTB_GPAGER) document.dispatchEvent(new CustomEvent('__vtb_gpager_cfg__'));
+          if (VTB_UBL) { document.dispatchEvent(new CustomEvent('__vtb_ubl_cfg__')); refreshUblUI(); }
           refreshWdUI();
           refreshScUI();
           refreshStatus();
@@ -6409,6 +7764,9 @@ return IndexedLedger;
       });
       document.addEventListener('__vtb_bl_change__', refreshBlacklistUI);
       document.addEventListener('__vtb_pager_change__', refreshPagerUI);
+      document.addEventListener('__vtb_gpager_change__', refreshPagerUI);
+      document.addEventListener('__vtb_ubl_change__', refreshUblUI);
+      document.addEventListener('__vtb_ubl_toast__', function (ev) { vtbToast(String((ev && ev.detail) || '')); });
       document.addEventListener('__vtb_state__', function () {
         if (drawerOpen) { refreshStatus(); updateAdjStatus(); refreshScUI(); }
       });
@@ -6425,6 +7783,7 @@ return IndexedLedger;
       refreshScUI();
       refreshBlacklistUI();
       refreshPagerUI();
+      refreshUblUI();
       refreshDriveUI();
       lastRemote.host = ''; lastRemote.summary = '';
       updateAdjStatus();
