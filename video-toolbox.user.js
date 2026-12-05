@@ -2,7 +2,7 @@
 // @name         视频工具箱：破音修复·屏幕常亮·画面调整·YT原声·YT去广告·自动滚屏
 // @name:en      Video Toolbox: HLS Fix · NoSleep · Transformer · YT Audio · YT AdBlock · Auto Scroll
 // @namespace    arena/video-toolbox
-// @version      3.13.0
+// @version      3.14.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -418,11 +418,13 @@ const FRAME=(function(){
 const {acceptInTrustedFrame}=HANDOFF;
 const {startWorker}=MAIL;
 const {buildWorker}=WORKER;
-function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,allowTop}){
+function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,allowTop,bootstrap}){
   if(!location||location.origin!=='https://gt-not-gd.github.io'||location.pathname!=='/video-toolbox/callback.html')throw Error('Refused untrusted frame');
   // A top-level worker runs only in the dedicated background tab this script opened
   // for its own callback origin; the token still never leaves that origin.
   if(isTop&&allowTop!==true)throw Error('Refused untrusted frame');
+  // 告诉发起页「这个 worker 已经跑起来了」，它就不用再开后台标签页。
+  try{gm.set('vtb_worker_hello_'+workerId,{at:Date.now(),tab:isTop?1:0});}catch(_){}
   let stopWorker=null,expiryTimer=null,closed=false,generation=0;
   async function initialize(token,session,expires){
     if(closed)throw Error('Worker closed'); const epoch=++generation;
@@ -446,8 +448,16 @@ function startTrustedFrame({location,isTop,workerId,gm,request,sha256,random,all
     expiryTimer=setTimeout(()=>{if(stopWorker)stopWorker();stopWorker=null;const c=gm.get('vtb_token_cache_v1',null);if(c&&c.expires<=Date.now())gm.del('vtb_token_cache_v1');},Math.max(0,expires-Date.now()));
   }
   const stopHandoff=acceptInTrustedFrame(gm,workerId,true,initialize);
+  // 授权标签页在没有现成 worker 时，会用 bootstrap 直接把自己变成 worker。
+  const booted=bootstrap&&typeof bootstrap.token==='string'&&bootstrap.token&&
+    Number.isSafeInteger(bootstrap.expires)&&bootstrap.expires>Date.now();
+  if(booted){
+    initialize(bootstrap.token,bootstrap.session,bootstrap.expires)
+      .then(()=>gm.set('vtb_token_ack_v1_'+workerId,{worker:workerId,session:bootstrap.session,status:'ready',expires:bootstrap.expires}))
+      .catch(()=>{});
+  }
   // Only this trusted frame reads the short-lived extension-storage token cache.
-  const cached=gm.get('vtb_token_cache_v1',null);
+  const cached=booted?null:gm.get('vtb_token_cache_v1',null);
   if(cached&&typeof cached.token==='string'&&cached.token&&Number.isSafeInteger(cached.expires)&&cached.expires>Date.now()&&cached.expires<=Date.now()+3600000&&typeof random==='function'){
     const session=random();
     initialize(cached.token,session,cached.expires).then(()=>gm.set('vtb_token_ack_v1_'+workerId,{worker:workerId,session,status:'ready',expires:cached.expires})).catch(()=>{});
@@ -755,12 +765,24 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
        '<p id="vtb-oauth-p">这个标签页通常会自动关闭；如果没关闭，请确认上面的结果后手动关闭。</p></main>';
    }catch(_){}
  }
- function sayCallback(text){
-   try{var h=document.getElementById('vtb-oauth-h');if(h&&text)h.textContent=text;}catch(_){}
+ // 既可写工具自己生成的提示页，也能写仓库里 callback.html 的正文。
+ function sayCallback(text,note){
+   try{
+     var h=document.getElementById('vtb-oauth-h')||document.querySelector('main h1')||document.querySelector('h1');
+     if(h&&text)h.textContent=text;
+     if(note){
+       var p=document.getElementById('vtb-oauth-p')||document.querySelector('main p:not(.label)');
+       if(p)p.textContent=note;
+     }
+   }catch(_){}
  }
+ // 授权标签页自己当 worker 时不自动关闭，等工具箱不用了再关。
+ let keepAlive=false;
  const report=(status,reason)=>{
    GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
-   sayCallback(status==='error'?('授权未完成'+(reason?'：'+reason:'')):'连接完成，正在关闭标签页');
+   if(status==='error')sayCallback('授权未完成'+(reason?'：'+reason:''),'请回到工具箱重新点「连接 Google」。');
+   else if(keepAlive)sayCallback('已连接，正在后台同步','这个标签页由工具箱沿用，同步结束或闲置后会自动关闭，也可以手动关闭。');
+   else sayCallback('连接完成，正在关闭标签页','可以回到工具箱查看同步状态。');
  };
  const sha=async str=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str))),x=>x.toString(16).padStart(2,'0')).join('');
  const request=o=>new Promise((resolve,reject)=>GM_xmlhttpRequest({method:o.method,url:o.url,headers:o.headers,data:o.body,timeout:20000,onload:r=>resolve({status:r.status,text:r.responseText}),onerror:()=>reject(Error('网络连接失败')),ontimeout:()=>reject(Error('网络超时'))}));
@@ -804,12 +826,30 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      }
      let sec=Number(p.get('expires_in'));if(!Number.isFinite(sec)||sec<1)throw Error('Google 未返回有效令牌时效');
      const session=random(),expires=Date.now()+Math.min(sec,3590)*1000;
-     await HANDOFF.offerAndWait(gm,pending.worker,session,token,expires,15000);
      GM_setValue('vtb_token_cache_v1',{token,expires});
+     let handed=false;
+     try{await HANDOFF.offerAndWait(gm,pending.worker,session,token,expires,1500);handed=true;}catch(_){}
+     if(!handed){
+       // 隐藏框架被页面 CSP 挡掉、也没有后台标签页：直接用这个授权标签页当 worker。
+       // 这样一次连接最多只多出「一个」页面，而且就是用户正在看的这个。
+       try{
+         FRAME.startTrustedFrame({
+           location:{origin:location.origin,pathname:location.pathname},isTop:true,allowTop:true,
+           workerId:pending.worker,gm,request,sha256:sha,random,
+           bootstrap:{token,session,expires}
+         });
+         keepAlive=true;
+         document.title='视频工具箱 · 后台同步';
+       }catch(_){keepAlive=false;}
+     }
      report(state);
    }catch(e){report('error',e&&e.message||'连接未完成');}
  }
- if(callback){dressCallbackPage();callbackTop().finally(()=>setTimeout(()=>window.close(),350));return;}
+ if(callback){
+   dressCallbackPage();
+   callbackTop().finally(()=>{if(!keepAlive)setTimeout(()=>window.close(),350);});
+   return;
+ }
  function emit(v){if(v&&typeof v.status==='string')window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:v.status,reason:v.reason||''})}));}
  let activeFrame=null,ackListener=null;
  function resetWorkerSession(){PRIVATE_SYNC.session=null;PRIVATE_SYNC.send=null;PRIVATE_SYNC.expires=null;}
@@ -824,6 +864,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      if(!remote||!v||v.worker!==wid||v.status!=='ready'||PRIVATE_SYNC.workerId!==wid)return;
      PRIVATE_SYNC.session=v.session;PRIVATE_SYNC.expires=v.expires;PRIVATE_SYNC.send=MAIL.makeCaller(gm,v.session,random,45000);
      cancelFallback();
+     try{gm.del('vtb_worker_hello_'+wid);}catch(_){}
      markConnected(v.expires);
      emit({status:'connected',reason:String(v.expires||'')});
      notifyReady();
@@ -844,12 +885,27 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    GM_openInTab(REDIRECT+'#vtb-worker='+id+'&vtb-tab=1',{active:false,insert:true,setParent:true});
    return id;
  }
- let workerFallback=null;
- function cancelFallback(){if(workerFallback){clearTimeout(workerFallback);workerFallback=null;}}
- function armWorker(){
-   // 先试隐藏内嵌框架，多数站点允许；被页面 CSP 拦下时自动退回后台标签页。
+ let workerFallback=null,helloWatch=null;
+ function cancelFallback(){
+   if(workerFallback){clearTimeout(workerFallback);workerFallback=null;}
+   if(helloWatch!==null){try{gm.removeListener(helloWatch);}catch(_){}helloWatch=null;}
+ }
+ function armWorker(allowTab){
+   // 先试隐藏内嵌框架，多数站点允许。框架真的跑起来会写 hello，这时绝不再开标签页；
+   // 只有确认框架被 CSP 拦下、且这次没有授权标签页可以兜底（allowTab!==false）时才开后台标签页。
    const wid=createWorkerFrame();
    cancelFallback();
+   const helloKey='vtb_worker_hello_'+wid;
+   try{
+     if(gm.get(helloKey,null))return wid;
+     helloWatch=gm.listen(helloKey,(_k,_old,value,remote)=>{
+       if(!remote||!value)return;
+       // 由标签页充当 worker 时记下来，释放会话时顺手把它关掉。
+       if(value.tab===1)PRIVATE_SYNC.usedTab=true;
+       cancelFallback();
+     });
+   }catch(_){}
+   if(allowTab===false)return wid;
    workerFallback=setTimeout(function(){
      workerFallback=null;
      if(PRIVATE_SYNC.send)return;
@@ -883,9 +939,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    const state=random();
    let wid=existingWid;
    if(!wid){
-     // 共青春影院可挂隐藏框架；其它站点（含 Google）直接用后台标签页，避免主题页面 CSP 造成重复通道。
-     // 一律先挂隐藏 iframe；只有框架被页面 CSP 拦下时，armWorker 才退回后台标签页。
-   try{wid=armWorker();}
+     // 先挂隐藏 iframe；框架被页面 CSP 拦下时由授权标签页自己当 worker，不再多开页面。
+     try{wid=armWorker(false);}
      catch(_){emit({status:'error',reason:'无法创建后台连接'});return null;}
    }
    try{GM_setValue(PENDING,{state:state,created:Date.now(),worker:wid,silent:!!silent});}catch(_){}
@@ -981,7 +1036,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      // 授权记录还在浏览器里：静默续期，不需要用户再点一次「连接 Google」。
      const ready=waitReady(Math.max(wait,20000),true);
      let wid;
-     try{wid=armWorker();}catch(e){return Promise.reject(e);}
+     try{wid=armWorker(false);}catch(e){return Promise.reject(e);}
      startAuth(true,wid);
      return ready;
    }
@@ -1003,7 +1058,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.13.0';
+  var VTB_VERSION = '3.14.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
