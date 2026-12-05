@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.22.0
+// @version      3.22.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1188,7 +1188,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.22.0';
+  var VTB_VERSION = '3.22.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -9064,11 +9064,15 @@ return IndexedLedger;
       ballRemember(y);
       return y;
     }
-    /* ── 滑出 / 收回：自己用 rAF 补间，半路改变主意也不会跳 ── */
+    /* ── 滑出 / 收回：自己用 rAF 补间，半路改变主意也不会跳 ──
+       时长参考沉浸式翻译那个圆球（逐帧量过：22px / 约 0.22 秒，起步快、收尾轻）。
+       之前 2 秒太慢，慢到看起来像卡住，稍微一动就像在闪。 */
     var BALL_HIDE = 24;        // 平时藏在右边多少像素
-    var BALL_OUT_MS = 2000;    // 滑出时长
-    var BALL_IN_MS = 1700;     // 收回时长
-    var BALL_LEAVE_MS = 280;   // 移开多久之后才开始收回（防止边缘抖动反复触发）
+    var BALL_OUT_MS = 280;     // 滑出时长
+    var BALL_IN_MS = 260;      // 收回时长
+    var BALL_LEAVE_MS = 60;    // 离开判定的小缓冲
+    var BALL_ZONE_X = 78;      // 鼠标离右边多近就算「靠近」
+    var BALL_ZONE_Y = 34;      // 上下各放宽多少
     var ballX = BALL_HIDE, ballGoal = BALL_HIDE, ballRaf = null, ballLeaveTimer = null, ballHovering = false;
 
     function ballRafReq(fn) {
@@ -9089,8 +9093,8 @@ return IndexedLedger;
       if (!fab) return;
       try { fab.style.setProperty('transform', 'translateY(-50%) translateX(' + (Math.round(x * 100) / 100) + 'px)', 'important'); } catch (_) {}
     }
-    // 正弦缓动：两头速度都归零，所以收回途中被打断再滑出去也不会「顿」一下。
-    function ballEase(t) { return 0.5 - 0.5 * Math.cos(Math.PI * t); }
+    // 起步快、收尾轻：和参考动画逐帧的位移节奏一致（4,2,2,2,2,2,1,1…）。
+    function ballEase(t) { var u = 1 - t; return 1 - u * u * u; }
     // 从「当前所在位置」补间到目标位置：动画被打断时接着走，不会重头播一遍。
     function ballSlide(target, dur) {
       // 已经在朝同一个方向走了就别重开一遍（pointerenter / mouseenter 会先后各触发一次）。
@@ -9193,6 +9197,19 @@ return IndexedLedger;
       ['pointerleave', 'mouseleave'].forEach(function (t) {
         fab.addEventListener(t, function () { if (!dragging) ballIn(); });
       });
+      // 关键：判定用「屏幕右边一条固定的感应带」，不跟着滑动的球走。
+      // 这样球滑出去/缩回来时鼠标不会一会儿在里面、一会儿在外面，也就不会闪。
+      document.addEventListener('mousemove', function (e) {
+        if (!fab || dragging) return;
+        var vw = win.innerWidth || document.documentElement.clientWidth || 0;
+        var cy = parseFloat(fab.style.top);
+        if (!Number.isFinite(cy)) return;
+        var x = Number(e.clientX) || 0, y = Number(e.clientY) || 0;
+        var inBand = y >= cy - BALL_ZONE_Y && y <= cy + BALL_ZONE_Y;
+        if (inBand && x >= vw - BALL_ZONE_X) { if (!ballHovering) ballOut(); }
+        else if (ballHovering || ballLeaveTimer) ballIn();
+      }, { passive: true });
+      document.addEventListener('mouseleave', function () { if (!dragging) ballIn(); });
       fab.addEventListener('focus', function () { ballOut(); });
       fab.addEventListener('blur', function () { ballIn(); });
       // 拖动时球应该整个露出来。
