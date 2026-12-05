@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.21.1
+// @version      3.21.2
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1185,7 +1185,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.21.1';
+  var VTB_VERSION = '3.21.2';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7702,17 +7702,17 @@ return IndexedLedger;
         '#vtb-fab{color-scheme:dark;pointer-events:auto;position:fixed;right:0;top:50%;z-index:2147483646;width:48px;height:44px;',
         'display:block;cursor:pointer;touch-action:none;user-select:none;',
         'transform:translateY(-50%) translateX(24px);',
-        'transition:transform .52s cubic-bezier(.22,.61,.36,1);}',
+        'transition:transform 1s cubic-bezier(.3,.72,.4,1);}',
         '#vtb-fab .vtb-fab-bed{position:absolute;inset:0;border-radius:15px 0 0 15px;',
         'background:linear-gradient(150deg,rgba(38,45,54,.95),rgba(16,19,24,.97));',
         'border:1px solid rgba(255,255,255,.11);border-right:none;',
         'box-shadow:0 8px 22px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.09);',
-        'backdrop-filter:blur(10px);opacity:.55;transition:opacity .52s ease;}',
+        'backdrop-filter:blur(10px);opacity:.55;transition:opacity .9s ease;}',
         '#vtb-fab .vtb-fab-face{position:absolute;left:7px;top:5px;width:34px;height:34px;border-radius:50%;',
         'display:flex;align-items:center;justify-content:center;color:#dff3ee;',
         'background:linear-gradient(140deg,rgba(52,62,72,.96),rgba(22,26,33,.98));',
         'border:1px solid rgba(140,235,215,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);',
-        'transition:border-color .52s ease,color .52s ease;}',
+        'transition:border-color .9s ease,color .9s ease;}',
         '#vtb-fab .vtb-fab-face svg{width:17px;height:17px;}',
         '#vtb-fab:hover,#vtb-fab:focus-visible,#vtb-fab.vtb-drag{transform:translateY(-50%) translateX(0);}',
         '#vtb-fab:hover .vtb-fab-bed,#vtb-fab:focus-visible .vtb-fab-bed,#vtb-fab.vtb-drag .vtb-fab-bed{opacity:1;}',
