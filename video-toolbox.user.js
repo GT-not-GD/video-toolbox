@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.28.1
+// @version      3.29.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.28.1';
+  var VTB_VERSION = '3.29.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1301,6 +1301,190 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     scan();
     // 低频兜底：部分 SPA 在元素插入后才挂开放 ShadowRoot，普通 DOM 观察器收不到该动作。
     try { win.setInterval(function () { if (!document.hidden) scan(); }, 1200); } catch (_) {}
+  })();
+
+  // Arena AI：提供一个独立的复制输入框，将文本装入名为 txt.jpg 的纯文本文件并交给原生附件控件。
+  // 用户需要检查附件预览并自行决定是否发送；文件扩展名是 .jpg，但内容不是 JPEG 图片。
+  (function installArenaTextFileComposer() {
+    var hostName = '';
+    try { hostName = win.location.hostname.toLowerCase(); } catch (_) {}
+    if (hostName !== 'arena.ai' && !hostName.endsWith('.arena.ai')) return;
+
+    var host = null, input = null, status = null, uploadButton = null, target = null;
+    var scanTimer = 0, observer = null, scanQueued = false;
+
+    function visible(el) {
+      try {
+        if (!el || !el.isConnected || el.closest('#vtb-arena-txtjpg')) return false;
+        var cs = win.getComputedStyle(el), r = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0 &&
+          r.width > 80 && r.height > 18 && r.bottom > 0 && r.top < win.innerHeight;
+      } catch (_) { return false; }
+    }
+    function walkRoots(root, callback, visited) {
+      if (!root) return;
+      visited = visited || new Set();
+      if (visited.has(root)) return;
+      visited.add(root);
+      callback(root);
+      var all = [];
+      try { all = root.querySelectorAll('*'); } catch (_) { return; }
+      for (var i = 0; i < all.length; i++) {
+        try { if (all[i].shadowRoot) walkRoots(all[i].shadowRoot, callback, visited); } catch (_) {}
+      }
+    }
+    function findComposer() {
+      var candidates = [];
+      walkRoots(document, function (root) {
+        try {
+          var found = root.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"]');
+          for (var i = 0; i < found.length; i++) {
+            var el = found[i];
+            if (!visible(el) || el.id === 'vtb-arena-txtjpg-input') continue;
+            var label = [el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('data-placeholder')].join(' ').toLowerCase();
+            var rect = el.getBoundingClientRect();
+            // Prefer prompt/composer fields; if the app changes its wording, use the lowest visible text field.
+            var semantic = /prompt|message|ask|chat|发送|提问|输入/.test(label);
+            candidates.push({ el: el, score: (semantic ? 100000 : 0) + rect.bottom });
+          }
+        } catch (_) {}
+      });
+      candidates.sort(function (a, b) { return b.score - a.score; });
+      return candidates.length ? candidates[0].el : null;
+    }
+    function copyAppearance(from, clone) {
+      try {
+        var cs = win.getComputedStyle(from), r = from.getBoundingClientRect();
+        var props = ['font','fontFamily','fontSize','fontWeight','lineHeight','letterSpacing','color','backgroundColor',
+          'border','borderRadius','boxShadow','padding','textAlign'];
+        for (var i = 0; i < props.length; i++) clone.style[props[i]] = cs[props[i]];
+        clone.style.boxSizing = 'border-box';
+        clone.style.display = 'block';
+        clone.style.width = '100%';
+        clone.style.height = Math.max(56, Math.min(118, r.height)) + 'px';
+        clone.style.minHeight = '56px';
+        clone.style.maxHeight = '118px';
+        clone.style.resize = 'vertical';
+        clone.style.overflow = 'auto';
+        clone.style.margin = '0';
+        clone.style.outline = 'none';
+      } catch (_) {
+        clone.style.cssText += 'box-sizing:border-box;width:100%;min-height:56px;height:72px;';
+      }
+    }
+    function createWidget(source) {
+      host = document.createElement('div');
+      host.id = 'vtb-arena-txtjpg';
+      host.style.cssText = 'position:fixed;z-index:2147483000;display:none;box-sizing:border-box;padding:10px;' +
+        'border:1px solid rgba(105,92,160,.32);border-radius:14px;background:rgba(255,255,255,.98);' +
+        'box-shadow:0 8px 28px rgba(20,20,40,.20);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#222;';
+      var title = document.createElement('div');
+      title.textContent = '文字文件上传 · txt.jpg（纯文本内容，非 JPEG 图片）';
+      title.style.cssText = 'margin:0 0 7px;font-size:12px;font-weight:600;color:#51447b;';
+      var clone = source.cloneNode(false);
+      clone.id = 'vtb-arena-txtjpg-input';
+      clone.removeAttribute('name');
+      clone.removeAttribute('form');
+      clone.removeAttribute('autofocus');
+      clone.removeAttribute('required');
+      clone.setAttribute('aria-label', '输入文本并制作 txt.jpg 附件');
+      clone.setAttribute('placeholder', '在此输入要作为 txt.jpg 附件上传的文字…');
+      clone.disabled = false;
+      clone.readOnly = false;
+      clone.required = false;
+      if (clone.matches('textarea,input')) clone.value = '';
+      else { clone.textContent = ''; clone.setAttribute('contenteditable', 'true'); clone.setAttribute('role', 'textbox'); }
+      copyAppearance(source, clone);
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:7px;';
+      uploadButton = document.createElement('button');
+      uploadButton.type = 'button';
+      uploadButton.textContent = '制作 txt.jpg 并上传';
+      uploadButton.style.cssText = 'border:0;border-radius:8px;padding:7px 12px;background:#6653a6;color:#fff;' +
+        'font:600 12px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap;';
+      status = document.createElement('span');
+      status.setAttribute('role', 'status');
+      status.textContent = '上传后不会自动发送，可在 Arena 输入框检查附件。';
+      status.style.cssText = 'font-size:11px;color:#666;';
+      row.appendChild(uploadButton);
+      row.appendChild(status);
+      host.appendChild(title);
+      host.appendChild(clone);
+      host.appendChild(row);
+      document.body.appendChild(host);
+      input = clone;
+      target = source;
+      uploadButton.addEventListener('click', uploadAsAttachment);
+    }
+    function updateWidget() {
+      scanQueued = false;
+      if (!document.body) return;
+      var source = findComposer();
+      if (!source) { if (host) host.style.display = 'none'; return; }
+      if (!host || !host.isConnected || source !== target) {
+        if (host && host.parentNode) host.parentNode.removeChild(host);
+        createWidget(source);
+      }
+      try {
+        var rect = source.getBoundingClientRect();
+        var width = Math.min(Math.max(rect.width, 280), win.innerWidth - 16);
+        host.style.width = width + 'px';
+        host.style.left = Math.max(8, Math.min(rect.left, win.innerWidth - width - 8)) + 'px';
+        host.style.display = 'block';
+        var h = host.getBoundingClientRect().height;
+        var top = rect.top - h - 9;
+        if (top < 8) top = Math.min(win.innerHeight - h - 8, rect.bottom + 9);
+        host.style.top = Math.max(8, top) + 'px';
+      } catch (_) { host.style.display = 'none'; }
+    }
+    function scheduleScan() {
+      if (scanQueued) return;
+      scanQueued = true;
+      try { win.requestAnimationFrame(updateWidget); } catch (_) { updateWidget(); }
+    }
+    function collectFileInputs() {
+      var result = [];
+      walkRoots(document, function (root) {
+        try {
+          var found = root.querySelectorAll('input[type="file"]');
+          for (var i = 0; i < found.length; i++) if (found[i].isConnected && !found[i].disabled) result.push(found[i]);
+        } catch (_) {}
+      });
+      return result;
+    }
+    function uploadAsAttachment() {
+      var text = input && (input.matches('textarea,input') ? input.value : input.innerText || input.textContent) || '';
+      if (!String(text).trim()) { status.textContent = '请先输入要上传的文字。'; return; }
+      var files = collectFileInputs();
+      if (!files.length) { status.textContent = '暂未找到 Arena 附件控件；请刷新页面后重试。'; return; }
+      try {
+        var file = new win.File([String(text)], 'txt.jpg', { type: 'text/plain', lastModified: Date.now() });
+        var transfer = new win.DataTransfer();
+        transfer.items.add(file);
+        var chosen = files[0];
+        // Prefer an attachment control associated with the composer form when available.
+        try {
+          var form = target && target.closest('form');
+          if (form) for (var i = 0; i < files.length; i++) if (form.contains(files[i])) { chosen = files[i]; break; }
+        } catch (_) {}
+        chosen.files = transfer.files;
+        chosen.dispatchEvent(new win.Event('input', { bubbles: true }));
+        chosen.dispatchEvent(new win.Event('change', { bubbles: true }));
+        status.textContent = '已交给 Arena 附件控件；请检查附件预览，再手动发送。';
+      } catch (err) {
+        status.textContent = '上传附件失败：当前页面浏览器不支持程序化附加文件。';
+      }
+    }
+    function initWidget() {
+      scheduleScan();
+      try { observer = new MutationObserver(scheduleScan); observer.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+      try { win.addEventListener('resize', scheduleScan, { passive: true }); win.addEventListener('scroll', scheduleScan, { passive: true, capture: true }); } catch (_) {}
+      try { scanTimer = win.setInterval(function () { if (!document.hidden) scheduleScan(); }, 1600); } catch (_) {}
+    }
+    if (document.body) initWidget();
+    else {
+      try { document.addEventListener('DOMContentLoaded', initWidget, { once: true }); } catch (_) {}
+    }
   })();
 
   /* ── 在 document-start 预先捕获原生 DOM/CSSOM 与 JS/网络接口（早于页面脚本与扩展代理劫持）── */
