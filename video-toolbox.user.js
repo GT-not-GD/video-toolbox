@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.27.0
+// @version      3.27.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续任务」。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续任务」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -1192,7 +1192,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.27.0';
+  var VTB_VERSION = '3.27.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1203,14 +1203,16 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     try { win.__VTB_BOOTED__ = VTB_VERSION; } catch (e2) {}
   }
 
-  // Arena AI：任务结束反馈出现时，自动点击精确名为「继续任务」的按钮。
-  // 仅在 arena.ai 域名启用；MutationObserver 可处理 SPA 后续动态挂载的反馈框。
+  // Arena AI：在 arena.ai/agent 等页面监听反馈框，自动点击精确标记为「继续任务」的可见控件。
+  // 同时遍历开放的 Shadow DOM；Tampermonkey 设置开关后需刷新页面以重新挂载/卸载监听。
   (function installArenaContinueTask() {
     var host = '';
-    try { host = location.hostname.toLowerCase(); } catch (_) {}
-    if (host !== 'arena.ai' && !host.endsWith('.arena.ai')) return;
+    try { host = win.location.hostname.toLowerCase(); } catch (_) {}
+    if ((host !== 'arena.ai' && !host.endsWith('.arena.ai')) || lsGet('vtb_arena_continue_off', '0') === '1') return;
 
     var clicked = new WeakSet();
+    var observedRoots = new WeakSet();
+    var observer;
     function visible(el) {
       try {
         if (!el.isConnected || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
@@ -1219,29 +1221,75 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
           style.opacity !== '0' && el.getClientRects().length > 0;
       } catch (_) { return false; }
     }
-    function label(el) {
-      var text = '';
+    function matchesLabel(el) {
+      var labels = [];
       try {
-        text = el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.title || '';
+        labels.push(el.innerText, el.textContent, el.value, el.getAttribute('aria-label'), el.title);
       } catch (_) {}
-      return String(text).replace(/[\s\u200b\ufeff]+/g, '').trim();
+      for (var i = 0; i < labels.length; i++) {
+        if (String(labels[i] || '').replace(/[\s\u200b\ufeff]+/g, '').trim() === '继续任务') return true;
+      }
+      return false;
     }
-    function scan() {
-      var buttons;
-      try { buttons = document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]'); }
+    function observeRoot(root) {
+      if (!root || observedRoots.has(root)) return;
+      observedRoots.add(root);
+      try { observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'style', 'class'] }); } catch (_) {}
+    }
+    function scanRoot(root) {
+      var controls;
+      try { controls = root.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"], [tabindex="0"]'); }
       catch (_) { return; }
-      for (var i = 0; i < buttons.length; i++) {
-        var button = buttons[i];
-        if (!clicked.has(button) && label(button) === '继续任务' && visible(button)) {
-          clicked.add(button);
-          try { button.click(); } catch (_) {}
+      for (var i = 0; i < controls.length; i++) {
+        var control = controls[i];
+        if (!matchesLabel(control)) continue;
+        if (!visible(control)) { clicked.delete(control); continue; }
+        if (!clicked.has(control)) {
+          clicked.add(control);
+          try { control.click(); } catch (_) {}
         }
+        try { if (control.shadowRoot) scanShadowTree(control.shadowRoot); } catch (_) {}
+      }
+      // 捕捉非语义按钮实现：只将精确文案的文本节点交给最近的按钮/可点击祖先。
+      try {
+        var walker = document.createTreeWalker(root, win.NodeFilter ? win.NodeFilter.SHOW_TEXT : 4);
+        var node;
+        while ((node = walker.nextNode())) {
+          if (String(node.nodeValue || '').replace(/[\s\u200b\ufeff]+/g, '').trim() !== '继续任务') continue;
+          var parent = node.parentElement, depth = 0;
+          while (parent && depth++ < 5 && !/^(BUTTON|INPUT)$/.test(parent.tagName) &&
+            parent.getAttribute('role') !== 'button' && parent.tabIndex < 0 &&
+            win.getComputedStyle(parent).cursor !== 'pointer') parent = parent.parentElement;
+          if (parent && !visible(parent)) { clicked.delete(parent); continue; }
+          if (parent && !clicked.has(parent)) {
+            clicked.add(parent);
+            try { parent.click(); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+    function scanShadowTree(root) {
+      observeRoot(root);
+      scanRoot(root);
+      var all;
+      try { all = root.querySelectorAll('*'); } catch (_) { return; }
+      for (var i = 0; i < all.length; i++) {
+        try { if (all[i].shadowRoot) scanShadowTree(all[i].shadowRoot); } catch (_) {}
       }
     }
+    function scan() {
+      observeRoot(document);
+      scanRoot(document);
+      var all;
+      try { all = document.querySelectorAll('*'); } catch (_) { return; }
+      for (var i = 0; i < all.length; i++) {
+        try { if (all[i].shadowRoot) scanShadowTree(all[i].shadowRoot); } catch (_) {}
+      }
+    }
+    try { observer = new MutationObserver(scan); } catch (_) { return; }
     scan();
-    try {
-      new MutationObserver(scan).observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'style', 'class'] });
-    } catch (_) {}
+    // 低频兜底：部分 SPA 在元素插入后才挂开放 ShadowRoot，普通 DOM 观察器收不到该动作。
+    try { win.setInterval(function () { if (!document.hidden) scan(); }, 1200); } catch (_) {}
   })();
 
   /* ── 在 document-start 预先捕获原生 DOM/CSSOM 与 JS/网络接口（早于页面脚本与扩展代理劫持）── */
@@ -1385,6 +1433,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     /(^|\.)youtubekids\.com$/.test(host);
   var isYouTubeExcluded = host === 'studio.youtube.com' || host === 'accounts.youtube.com';
   var isYouTube = isYouTubeDomain && !isYouTubeExcluded;
+  var isArena = host === 'arena.ai' || host.endsWith('.arena.ai');
 
   if (isYouTube && (!YT_OFF || !YTAD_OFF)) {
     ensureToStringCloak();
@@ -8682,9 +8731,16 @@ return IndexedLedger;
         appTile('ubl', '⛔', '搜索屏蔽', 'Google 结果', 'rose', !VTB_UBL) +
         appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
         appTile('drive', '☁', '云端备份', (VTB_CLOUD && VTB_CLOUD.connected()) ? '已连接' : 'Google', 'blue', false) +
+        appTile('arena', '↻', 'Arena 续作', '继续任务', 'purple', !isArena) +
         appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
         '<div class="vtb-app-empty" id="vtb-app-empty"><span class="vtb-empty-mark">✧</span><span>选择上方功能，查看详细设置</span></div>' +
+
+        (isArena ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-arena" data-vtb-panel="arena" aria-labelledby="vtb-app-arena" hidden>' +
+        panelHead('↻', 'Arena AI 续作', 'arena.ai/agent 任务结束反馈', '自动检测', 'purple') +
+        swRow('vtb_arena_continue_off', '自动点击「继续任务」', '出现任务反馈时自动继续；关闭后刷新页面生效') +
+        '<div class="vtb-tip vtb-bl-note">仅匹配可见且按钮文案为「继续任务」的控件，不会点击「是」或「否」。适用于 arena.ai 及其子域名。</div>' +
+        '</section>' : unsupportedPanel('arena', 'Arena AI 续作', '仅在 arena.ai 页面生效。')) +
 
         (isYouTubeDomain ? unsupportedPanel('fix', '破音修复', 'YouTube 使用原生流，无需此项。') : '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-fix" data-vtb-panel="fix" aria-labelledby="vtb-app-fix" hidden>' +
         panelHead('◉', '破音修复', '旧版 HLS 修复与站点声音守护', '刷新生效', 'mint') +
