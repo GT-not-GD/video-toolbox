@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.27.2
+// @version      3.27.3
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续任务」（可在工具箱开关）。
@@ -1192,7 +1192,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.27.2';
+  var VTB_VERSION = '3.27.3';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1203,7 +1203,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     try { win.__VTB_BOOTED__ = VTB_VERSION; } catch (e2) {}
   }
 
-  // Arena AI：在 arena.ai/agent 等页面监听反馈框，自动点击精确标记为「继续任务」的可见控件。
+  // Arena AI：在 arena.ai/agent 等页面监听反馈框，自动点击可见的「继续工作」控件。
   // 同时遍历开放的 Shadow DOM；Tampermonkey 设置开关后需刷新页面以重新挂载/卸载监听。
   (function installArenaContinueTask() {
     var host = '';
@@ -1217,7 +1217,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       report('自动点击已关闭；重新打开后刷新页面生效');
       return;
     }
-    report('正在监听页面反馈，等待「继续任务」按钮');
+    report('正在监听页面反馈，等待「继续工作」按钮');
 
     var clicked = new WeakSet();
     var observedRoots = new WeakSet();
@@ -1237,7 +1237,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       } catch (_) {}
       for (var i = 0; i < labels.length; i++) {
         var normalized = String(labels[i] || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase();
-        if (normalized.indexOf('继续任务') >= 0 || normalized.indexOf('continuetask') >= 0) return true;
+        if (normalized.indexOf('继续工作') >= 0 || normalized.indexOf('继续任务') >= 0 ||
+          normalized.indexOf('keepworking') >= 0 || normalized.indexOf('continuework') >= 0 || normalized.indexOf('continuetask') >= 0) return true;
       }
       return false;
     }
@@ -1246,10 +1247,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       clicked.add(el);
       try {
         el.click();
-        report('检测到「继续任务」，已触发点击');
+        report('检测到「继续工作」，已触发点击');
       } catch (_) {
         clicked.delete(el);
-        report('检测到「继续任务」，但点击失败');
+        report('检测到「继续工作」，但点击失败');
       }
     }
     function observeRoot(root) {
@@ -1274,7 +1275,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
         var node;
         while ((node = walker.nextNode())) {
           var normalizedNode = String(node.nodeValue || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase();
-          if (normalizedNode.indexOf('继续任务') < 0 && normalizedNode.indexOf('continuetask') < 0) continue;
+          if (normalizedNode.indexOf('继续工作') < 0 && normalizedNode.indexOf('继续任务') < 0 &&
+            normalizedNode.indexOf('keepworking') < 0 && normalizedNode.indexOf('continuework') < 0 && normalizedNode.indexOf('continuetask') < 0) continue;
           var parent = node.parentElement;
           if (!parent) continue;
           var target = parent.closest('button, [role="button"], input[type="button"], input[type="submit"], [tabindex="0"]') || parent;
@@ -8746,16 +8748,16 @@ return IndexedLedger;
         appTile('ubl', '⛔', '搜索屏蔽', 'Google 结果', 'rose', !VTB_UBL) +
         appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
         appTile('drive', '☁', '云端备份', (VTB_CLOUD && VTB_CLOUD.connected()) ? '已连接' : 'Google', 'blue', false) +
-        appTile('arena', '↻', 'Arena 续作', '继续任务', 'purple', !isArena) +
+        appTile('arena', '↻', 'Arena 续作', '继续工作', 'purple', !isArena) +
         appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
         '<div class="vtb-app-empty" id="vtb-app-empty"><span class="vtb-empty-mark">✧</span><span>选择上方功能，查看详细设置</span></div>' +
 
         (isArena ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-arena" data-vtb-panel="arena" aria-labelledby="vtb-app-arena" hidden>' +
         panelHead('↻', 'Arena AI 续作', 'arena.ai/agent 任务结束反馈', '自动检测', 'purple') +
-        swRow('vtb_arena_continue_off', '自动点击「继续任务」', '出现任务反馈时自动继续；关闭后刷新页面生效') +
+        swRow('vtb_arena_continue_off', '自动点击「继续工作」', '反馈出现后自动继续；关闭后刷新页面生效') +
         '<div class="vtb-tip vtb-status-line" id="vtb-arena-status">正在检查状态…</div>' +
-        '<div class="vtb-tip vtb-bl-note">匹配可见的「继续任务」中文或 Continue task 按钮/控件，不会点击「是」或「否」。适用于 arena.ai 及其子域名。</div>' +
+        '<div class="vtb-tip vtb-bl-note">识别可见的「继续工作」/ Keep working 按钮，也兼容「继续任务」/ Continue task 文案；不会点击「是」或「否」。适用于 arena.ai 及其子域名。</div>' +
         '</section>' : unsupportedPanel('arena', 'Arena AI 续作', '仅在 arena.ai 页面生效。')) +
 
         (isYouTubeDomain ? unsupportedPanel('fix', '破音修复', 'YouTube 使用原生流，无需此项。') : '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-fix" data-vtb-panel="fix" aria-labelledby="vtb-app-fix" hidden>' +
@@ -8981,7 +8983,7 @@ return IndexedLedger;
     function refreshArenaUI() {
       if (!drawer) return;
       var box = drawer.querySelector('#vtb-arena-status');
-      if (box) box.textContent = win.__VTB_ARENA_STATUS__ || '正在监听页面反馈，等待「继续任务」按钮';
+      if (box) box.textContent = win.__VTB_ARENA_STATUS__ || '正在监听页面反馈，等待「继续工作」按钮';
     }
 
     function refreshPagerUI() {
