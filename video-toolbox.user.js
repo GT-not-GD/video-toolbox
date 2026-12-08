@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.26.0
+// @version      3.27.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续任务」。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -1192,7 +1192,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.26.0';
+  var VTB_VERSION = '3.27.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1202,6 +1202,47 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   } catch (e) {
     try { win.__VTB_BOOTED__ = VTB_VERSION; } catch (e2) {}
   }
+
+  // Arena AI：任务结束反馈出现时，自动点击精确名为「继续任务」的按钮。
+  // 仅在 arena.ai 域名启用；MutationObserver 可处理 SPA 后续动态挂载的反馈框。
+  (function installArenaContinueTask() {
+    var host = '';
+    try { host = location.hostname.toLowerCase(); } catch (_) {}
+    if (host !== 'arena.ai' && !host.endsWith('.arena.ai')) return;
+
+    var clicked = new WeakSet();
+    function visible(el) {
+      try {
+        if (!el.isConnected || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        var style = win.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden' &&
+          style.opacity !== '0' && el.getClientRects().length > 0;
+      } catch (_) { return false; }
+    }
+    function label(el) {
+      var text = '';
+      try {
+        text = el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.title || '';
+      } catch (_) {}
+      return String(text).replace(/[\s\u200b\ufeff]+/g, '').trim();
+    }
+    function scan() {
+      var buttons;
+      try { buttons = document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]'); }
+      catch (_) { return; }
+      for (var i = 0; i < buttons.length; i++) {
+        var button = buttons[i];
+        if (!clicked.has(button) && label(button) === '继续任务' && visible(button)) {
+          clicked.add(button);
+          try { button.click(); } catch (_) {}
+        }
+      }
+    }
+    scan();
+    try {
+      new MutationObserver(scan).observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'style', 'class'] });
+    } catch (_) {}
+  })();
 
   /* ── 在 document-start 预先捕获原生 DOM/CSSOM 与 JS/网络接口（早于页面脚本与扩展代理劫持）── */
   var NATIVE_ATTACH_SHADOW = null;
