@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.26.0
+// @version      3.26.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1192,7 +1192,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.26.0';
+  var VTB_VERSION = '3.26.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -8215,7 +8215,9 @@ return IndexedLedger;
         '#vtb-drawer .vtb-ver{font-size:10px;color:#9bbab9;background:rgba(130,206,197,.09);border:1px solid rgba(130,206,197,.12);padding:2px 7px;}',
         '#vtb-drawer .vtb-x{width:34px;height:34px;border-radius:11px;color:#a8bfc4;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.07);}',
         '#vtb-drawer .vtb-x:hover{color:#fff;background:rgba(117,220,205,.14);}',
-        '#vtb-drawer .vtb-body{padding:18px 16px 24px;gap:12px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#40565d transparent;}',
+        // 内容区滚动条不占位、不显示：否则一出现就把面板内容挤窄。
+        '#vtb-drawer .vtb-body{padding:18px 16px 24px;gap:12px;overscroll-behavior:contain;scrollbar-width:none;-ms-overflow-style:none;}',
+        '#vtb-drawer .vtb-body::-webkit-scrollbar{width:0;height:0;display:none;}',
         '#vtb-drawer .vtb-intro{padding:1px 4px 6px;}',
         '#vtb-drawer .vtb-intro-title{font-size:19px;font-weight:700;letter-spacing:.5px;color:#f0fbf8;}',
         '#vtb-drawer .vtb-spark{display:inline-block;margin-left:8px;font-size:14px;color:#79dec9;}',
