@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.1
+// @version      3.29.2
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.1';
+  var VTB_VERSION = '3.29.2';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1311,6 +1311,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     if (hostName !== 'arena.ai' && !hostName.endsWith('.arena.ai')) return;
 
     var host = null, input = null, status = null, uploadButton = null, target = null;
+    var modeAnchor = null, toggleButton = null, widgetOpen = false;
     var scanTimer = 0, observer = null, scanQueued = false;
 
     function visible(el) {
@@ -1352,6 +1353,29 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       candidates.sort(function (a, b) { return b.score - a.score; });
       return candidates.length ? candidates[0].el : null;
     }
+    function findModeControl(source) {
+      if (!source) return null;
+      var sourceRect = source.getBoundingClientRect(), sourceForm = null, best = null, bestScore = Infinity;
+      try { sourceForm = source.closest('form'); } catch (_) {}
+      walkRoots(document, function (root) {
+        try {
+          var controls = root.querySelectorAll('button,[role="button"],[role="combobox"],[aria-haspopup]');
+          for (var i = 0; i < controls.length; i++) {
+            var el = controls[i];
+            if (!visible(el) || (toggleButton && el === toggleButton)) continue;
+            var text = String(el.innerText || el.textContent || '').replace(/[▼▾⌄⌃﹀︾]+/g, '').trim().toLowerCase().replace(/ /g, '');
+            var aria = String(el.getAttribute('aria-label') || '').toLowerCase();
+            var isMode = /^(chat|agent)(mode)?$/.test(text) || aria.indexOf('chat') >= 0 || aria.indexOf('agent') >= 0;
+            if (!isMode) continue;
+            var rect = el.getBoundingClientRect();
+            var score = Math.abs(rect.top - sourceRect.bottom);
+            try { if (sourceForm && sourceForm.contains(el)) score -= 300; } catch (_) {}
+            if (score < bestScore) { best = el; bestScore = score; }
+          }
+        } catch (_) {}
+      });
+      return best;
+    }
     function copyAppearance(from, clone) {
       try {
         var cs = win.getComputedStyle(from), r = from.getBoundingClientRect();
@@ -1377,6 +1401,54 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
         clone.style.cssText += 'box-sizing:border-box;width:100%;min-height:56px;height:72px;';
       }
     }
+    function removeToggle() {
+      if (toggleButton && toggleButton.parentNode) toggleButton.parentNode.removeChild(toggleButton);
+      toggleButton = null;
+      modeAnchor = null;
+    }
+    function ensureToggle(mode, source) {
+      if (!toggleButton) {
+        toggleButton = document.createElement('button');
+        toggleButton.id = 'vtb-arena-txtjpg-toggle';
+        toggleButton.type = 'button';
+        toggleButton.textContent = '▤';
+        toggleButton.title = '打开 txt.jpg 文字附件工具';
+        toggleButton.setAttribute('aria-label', '打开或关闭 txt.jpg 文字附件工具');
+        toggleButton.setAttribute('aria-expanded', widgetOpen ? 'true' : 'false');
+        toggleButton.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;' +
+          'width:28px;height:28px;margin:0 0 0 6px;padding:0;border:1px solid rgba(151,176,198,.30);' +
+          'border-radius:8px;background:#17222d;color:#c9bcff;font:600 14px/1 sans-serif;cursor:pointer;' +
+          'vertical-align:middle;box-shadow:0 2px 8px rgba(0,0,0,.22);';
+        toggleButton.addEventListener('click', function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          widgetOpen = !widgetOpen;
+          toggleButton.setAttribute('aria-expanded', widgetOpen ? 'true' : 'false');
+          scheduleScan();
+          if (widgetOpen) win.setTimeout(function () { try { if (input) input.focus(); } catch (_) {} }, 50);
+        });
+      }
+      if (mode && mode.parentNode) {
+        if (modeAnchor !== mode || toggleButton.parentNode !== mode.parentNode || toggleButton.previousElementSibling !== mode) {
+          if (toggleButton.parentNode) toggleButton.parentNode.removeChild(toggleButton);
+          try { mode.insertAdjacentElement('afterend', toggleButton); }
+          catch (_) { mode.parentNode.appendChild(toggleButton); }
+        }
+        modeAnchor = mode;
+        toggleButton.style.position = 'static';
+        toggleButton.style.left = '';
+        toggleButton.style.top = '';
+      } else if (source) {
+        var rect = source.getBoundingClientRect();
+        if (toggleButton.parentNode !== document.body) document.body.appendChild(toggleButton);
+        modeAnchor = null;
+        toggleButton.style.position = 'fixed';
+        toggleButton.style.left = Math.max(8, Math.min(rect.right - 28, win.innerWidth - 36)) + 'px';
+        toggleButton.style.top = Math.max(8, Math.min(rect.bottom + 7, win.innerHeight - 36)) + 'px';
+        toggleButton.style.zIndex = '2147483001';
+      }
+      toggleButton.setAttribute('aria-expanded', widgetOpen ? 'true' : 'false');
+    }
     function createWidget(source) {
       host = document.createElement('div');
       host.id = 'vtb-arena-txtjpg';
@@ -1384,8 +1456,24 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
         'border:1px solid rgba(151,176,198,.22);border-radius:14px;background:rgba(13,20,28,.98);' +
         'box-shadow:0 10px 32px rgba(0,0,0,.48);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e5edf5;';
       var title = document.createElement('div');
-      title.textContent = '文字文件上传 · txt.jpg（纯文本内容，非 JPEG 图片）';
-      title.style.cssText = 'margin:0 0 7px;font-size:12px;font-weight:600;color:#c9bcff;';
+      title.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 7px;font-size:12px;font-weight:600;color:#c9bcff;';
+      var titleText = document.createElement('span');
+      titleText.textContent = '文字文件上传 · txt.jpg（纯文本内容，非 JPEG 图片）';
+      var closeButton = document.createElement('button');
+      closeButton.type = 'button';
+      closeButton.textContent = '×';
+      closeButton.title = '收起';
+      closeButton.setAttribute('aria-label', '收起 txt.jpg 输入框');
+      closeButton.style.cssText = 'width:24px;height:24px;flex:none;border:1px solid rgba(151,176,198,.2);border-radius:7px;' +
+        'background:#17222d;color:#aab7c5;font:18px/1 sans-serif;cursor:pointer;';
+      closeButton.addEventListener('click', function (event) {
+        event.preventDefault();
+        widgetOpen = false;
+        if (toggleButton) toggleButton.setAttribute('aria-expanded', 'false');
+        scheduleScan();
+      });
+      title.appendChild(titleText);
+      title.appendChild(closeButton);
       var clone = source.cloneNode(false);
       clone.id = 'vtb-arena-txtjpg-input';
       clone.removeAttribute('name');
@@ -1424,13 +1512,20 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     function updateWidget() {
       scanQueued = false;
       if (!document.body) return;
-      if (lsGet('vtb_arena_txtjpg_off', '0') === '1') { if (host) host.style.display = 'none'; return; }
+      if (lsGet('vtb_arena_txtjpg_off', '0') === '1') {
+        widgetOpen = false;
+        if (host) host.style.display = 'none';
+        removeToggle();
+        return;
+      }
       var source = findComposer();
-      if (!source) { if (host) host.style.display = 'none'; return; }
+      if (!source) { if (host) host.style.display = 'none'; removeToggle(); return; }
+      ensureToggle(findModeControl(source), source);
       if (!host || !host.isConnected || source !== target) {
         if (host && host.parentNode) host.parentNode.removeChild(host);
         createWidget(source);
       }
+      if (!widgetOpen) { host.style.display = 'none'; return; }
       try {
         var rect = source.getBoundingClientRect();
         var width = Math.min(Math.max(rect.width, 280), win.innerWidth - 16);
@@ -1490,7 +1585,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     try {
       document.addEventListener('__vtb_arena_txtjpg_cfg__', function () {
         if (lsGet('vtb_arena_txtjpg_off', '0') === '1') {
+          widgetOpen = false;
           if (host) host.style.display = 'none';
+          removeToggle();
         } else scheduleScan();
       });
     } catch (_) {}
@@ -8566,7 +8663,7 @@ return IndexedLedger;
         (isArena ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-arena" data-vtb-panel="arena" aria-labelledby="vtb-app-arena" hidden>' +
         panelHead('↻', 'Arena AI', '继续工作 · 文本附件', 'Arena 工具', 'purple') +
         swRow('vtb_arena_continue_off', '自动点击「继续工作」', '反馈出现后自动继续；关闭后刷新页面生效') +
-        swRow('vtb_arena_txtjpg_off', '文本附件输入框', '显示或隐藏 Arena 上方的 txt.jpg 输入框；即时生效') +
+        swRow('vtb_arena_txtjpg_off', 'txt.jpg 快捷按钮', '显示或隐藏 Chat / Agent 旁的按钮；即时生效') +
         '<div class="vtb-tip vtb-status-line" id="vtb-arena-status">正在检查状态…</div>' +
         '<div class="vtb-tip vtb-bl-note">识别可见的「继续工作」/ Keep working 按钮，也兼容「继续任务」/ Continue task 文案；不会点击「是」或「否」。适用于 arena.ai 及其子域名。</div>' +
         '</section>' : unsupportedPanel('arena', 'Arena AI 续作', '仅在 arena.ai 页面生效。')) +
