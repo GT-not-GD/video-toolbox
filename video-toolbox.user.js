@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.3
+// @version      3.29.4
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.3';
+  var VTB_VERSION = '3.29.4';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1375,6 +1375,36 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       });
       return best;
     }
+    function getModeTextRect(mode) {
+      var textRect = null;
+      try {
+        var walker = document.createTreeWalker(mode, win.NodeFilter ? win.NodeFilter.SHOW_TEXT : 4);
+        var node;
+        while ((node = walker.nextNode())) {
+          var raw = String(node.nodeValue || ''), match = raw.match(/chat|agent/i);
+          if (!match) continue;
+          var start = match.index, end = start + match[0].length;
+          var range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          var rect = range.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) { textRect = rect; break; }
+        }
+      } catch (_) {}
+      if (!textRect) return mode.getBoundingClientRect();
+      // Include an adjacent small chevron if the mode dropdown renders it as an SVG.
+      var right = textRect.right;
+      try {
+        var icons = mode.querySelectorAll('svg,[aria-hidden="true"]');
+        for (var i = 0; i < icons.length; i++) {
+          var iconRect = icons[i].getBoundingClientRect();
+          if (iconRect.width > 0 && iconRect.height > 0 && iconRect.width <= 20 &&
+            iconRect.left >= textRect.right - 2 && iconRect.left <= textRect.right + 24 &&
+            iconRect.top < textRect.bottom + 5 && iconRect.bottom > textRect.top - 5) right = Math.max(right, iconRect.right);
+        }
+      } catch (_) {}
+      return { left: textRect.left, right: right, top: textRect.top, bottom: textRect.bottom, height: textRect.height };
+    }
     function copyAppearance(from, clone) {
       try {
         var cs = win.getComputedStyle(from), r = from.getBoundingClientRect();
@@ -1433,7 +1463,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       if (mode) {
         // Position relative to the selector's bounding box instead of inserting into its flex row;
         // this keeps the icon beside the word and vertically centered, regardless of row spacing.
-        var modeRect = mode.getBoundingClientRect();
+        var modeRect = getModeTextRect(mode);
         var left = modeRect.right + 6;
         if (left + 28 > win.innerWidth - 6) left = modeRect.left - 34;
         toggleButton.style.left = Math.max(6, Math.min(left, win.innerWidth - 34)) + 'px';
