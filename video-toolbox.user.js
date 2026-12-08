@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.2
+// @version      3.29.3
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.2';
+  var VTB_VERSION = '3.29.3';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1364,9 +1364,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
             var el = controls[i];
             if (!visible(el) || (toggleButton && el === toggleButton)) continue;
             var text = String(el.innerText || el.textContent || '').replace(/[▼▾⌄⌃﹀︾]+/g, '').trim().toLowerCase().replace(/ /g, '');
-            var aria = String(el.getAttribute('aria-label') || '').toLowerCase();
-            var isMode = /^(chat|agent)(mode)?$/.test(text) || aria.indexOf('chat') >= 0 || aria.indexOf('agent') >= 0;
-            if (!isMode) continue;
+            // Anchor only to the actual visible Chat / Agent selector text, not other controls whose aria-label mentions a mode.
+            if (!/^(chat|agent)(mode)?$/.test(text)) continue;
             var rect = el.getBoundingClientRect();
             var score = Math.abs(rect.top - sourceRect.bottom);
             try { if (sourceForm && sourceForm.contains(el)) score -= 300; } catch (_) {}
@@ -1428,24 +1427,23 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
           if (widgetOpen) win.setTimeout(function () { try { if (input) input.focus(); } catch (_) {} }, 50);
         });
       }
-      if (mode && mode.parentNode) {
-        if (modeAnchor !== mode || toggleButton.parentNode !== mode.parentNode || toggleButton.previousElementSibling !== mode) {
-          if (toggleButton.parentNode) toggleButton.parentNode.removeChild(toggleButton);
-          try { mode.insertAdjacentElement('afterend', toggleButton); }
-          catch (_) { mode.parentNode.appendChild(toggleButton); }
-        }
+      if (toggleButton.parentNode !== document.body) document.body.appendChild(toggleButton);
+      toggleButton.style.position = 'fixed';
+      toggleButton.style.zIndex = '2147483001';
+      if (mode) {
+        // Position relative to the selector's bounding box instead of inserting into its flex row;
+        // this keeps the icon beside the word and vertically centered, regardless of row spacing.
+        var modeRect = mode.getBoundingClientRect();
+        var left = modeRect.right + 6;
+        if (left + 28 > win.innerWidth - 6) left = modeRect.left - 34;
+        toggleButton.style.left = Math.max(6, Math.min(left, win.innerWidth - 34)) + 'px';
+        toggleButton.style.top = Math.max(6, Math.min(modeRect.top + (modeRect.height - 28) / 2, win.innerHeight - 34)) + 'px';
         modeAnchor = mode;
-        toggleButton.style.position = 'static';
-        toggleButton.style.left = '';
-        toggleButton.style.top = '';
       } else if (source) {
         var rect = source.getBoundingClientRect();
-        if (toggleButton.parentNode !== document.body) document.body.appendChild(toggleButton);
         modeAnchor = null;
-        toggleButton.style.position = 'fixed';
         toggleButton.style.left = Math.max(8, Math.min(rect.right - 28, win.innerWidth - 36)) + 'px';
         toggleButton.style.top = Math.max(8, Math.min(rect.bottom + 7, win.innerHeight - 36)) + 'px';
-        toggleButton.style.zIndex = '2147483001';
       }
       toggleButton.setAttribute('aria-expanded', widgetOpen ? 'true' : 'false');
     }
