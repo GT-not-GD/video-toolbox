@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.4
+// @version      3.29.5
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.4';
+  var VTB_VERSION = '3.29.5';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1362,12 +1362,16 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
           var controls = root.querySelectorAll('button,[role="button"],[role="combobox"],[aria-haspopup]');
           for (var i = 0; i < controls.length; i++) {
             var el = controls[i];
-            if (!visible(el) || (toggleButton && el === toggleButton)) continue;
+            if (!el || !el.isConnected || (toggleButton && el === toggleButton) || el.closest('#vtb-arena-txtjpg')) continue;
+            var cs = win.getComputedStyle(el), rect = el.getBoundingClientRect();
+            // Mode selectors are compact (~70px wide), so do not use the composer-field 80px minimum.
+            if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0 || rect.width <= 20 || rect.height <= 18) continue;
             var text = String(el.innerText || el.textContent || '').replace(/[▼▾⌄⌃﹀︾]+/g, '').trim().toLowerCase().replace(/ /g, '');
-            // Anchor only to the actual visible Chat / Agent selector text, not other controls whose aria-label mentions a mode.
-            if (!/^(chat|agent)(mode)?$/.test(text)) continue;
-            var rect = el.getBoundingClientRect();
-            var score = Math.abs(rect.top - sourceRect.bottom);
+            var exactModeText = /^(chat|agent)(mode)?$/.test(text);
+            var isArenaModeControl = el.getAttribute('role') === 'combobox' && String(el.getAttribute('aria-label') || '').toLowerCase() === 'mode';
+            // Arena labels this dropdown "Mode" while the selected visible value is Chat or Agent.
+            if (!exactModeText) continue;
+            var score = Math.abs(rect.top - sourceRect.bottom) - (isArenaModeControl ? 1000 : 0);
             try { if (sourceForm && sourceForm.contains(el)) score -= 300; } catch (_) {}
             if (score < bestScore) { best = el; bestScore = score; }
           }
