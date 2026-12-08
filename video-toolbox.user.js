@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.24.1
+// @version      3.25.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -692,6 +692,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   F 自动滚屏（Auto Scroll 增强版）—— 全站智能悬浮「↑ 回顶部 / ↓ 回底部」双按钮：
  *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
  *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
+ *   O 响度均衡（音量标准化）—— 全站视频/音频自动增益：小声补足、过响压低，统一到目标响度
+ *     （轻声/标准/偏响三档），增强上限 2~24dB 可调，压缩器兜峰防爆音；页面自带音量条仍可微调轻重。
+ *     同源与 MSE/hls.js 媒体干净接管；跨源媒体（如 YouTube）走兼容接管，失败自动回退原声。
+ *     DRM 视频与浏览器之外的系统声音无法处理。
  *
  * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E·M 仅在 YouTube 生效。
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
@@ -710,6 +714,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   设置按域名分别存储。高级用户仍可用 localStorage 直接改键值：
  *   hlsfix_off / hlsfix_nosleep_off / vt_off / ytorig_off / ytad_off / vtb_sc_off（值为 1 即关闭），
  *   vtb_sc_hover_off / vtb_sc_speed / vtb_sc_pos / vtb_sc_xy（自动滚屏配置），
+ *   vtb_lx_off / vtb_lx_target / vtb_lx_boost（响度均衡配置），
  *   hlsfix_debug（值为 1 开启日志），hlsfix_hosts（JSON 名单，由守护开关自动维护），
  *   vtb_ball_y（圆球竖直位置，像素）、vtb_yt_webfs_off（值为 1 关闭影院模式网页全屏）。
  *
@@ -1186,7 +1191,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.24.1';
+  var VTB_VERSION = '3.25.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1344,7 +1349,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   }
 
   /* ── 模块状态上报通道（供设置中心读取，不污染页面）── */
-  var VTB = { version: VTB_VERSION, a: {}, b: {}, c: {}, e: {}, f: {} };
+  var VTB = { version: VTB_VERSION, a: {}, b: {}, c: {}, e: {}, f: {}, o: {} };
   try {
     if (!win.__VTB__) {
       Object.defineProperty(win, '__VTB__', {
@@ -1355,6 +1360,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       VTB.version = VTB_VERSION;
       if (!VTB.e) VTB.e = {};
       if (!VTB.f) VTB.f = {};
+      if (!VTB.o) VTB.o = {};
     }
   } catch (e) { try { win.__VTB__ = VTB; } catch (e2) {} }
 
@@ -7683,6 +7689,401 @@ return IndexedLedger;
     };
   })();
 
+  /* ═══════════ 模块O：响度均衡（音量标准化）═══════════ */
+  // 把页面里视频/音频的声音接进 Web Audio：小声的补足、过响的压低，统一到目标响度，
+  // 系统音量保持不动。同源 / blob（MSE、hls.js）媒体走 MediaElementSource 干净接管；
+  // 跨源媒体（如 YouTube 直链）走 captureStream 兼容接管（带自检，失败自动回退原声）。
+  // 闭环增益以「目标响度 × 页面音量条」为终点：无论浏览器把元素音量算在源里还是算在输出，
+  // 听感一致——页面自带音量条仍然可用，相当于在均衡后整体调轻/调重。
+  (function () {
+    'use strict';
+
+    if (typeof WeakMap !== 'function') return;
+
+    var LX_TARGETS = { quiet: -24, std: -20, loud: -16 };   // 目标 RMS（dBFS）
+    var LX_TARGET_LABELS = { quiet: '轻声', std: '标准', loud: '偏响' };
+    var MAX_HOOKS = 8;
+
+    var lxEnabled = true;
+    var lxTargetKey = 'std';
+    var lxBoostDb = 12;
+
+    var ctx = null;
+    var records = [];
+    var lxMap = new WeakMap();
+    var gestureBound = false;
+
+    function clampNum(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+    function loadCfg() {
+      lxEnabled = lsGet('vtb_lx_off', '0') !== '1';
+      var t = lsGet('vtb_lx_target', 'std');
+      lxTargetKey = LX_TARGETS[t] ? t : 'std';
+      var b = parseInt(lsGet('vtb_lx_boost', '12'), 10);
+      lxBoostDb = Number.isFinite(b) ? clampNum(b, 2, 24) : 12;
+    }
+
+    function targetDb() { return LX_TARGETS[lxTargetKey] || -20; }
+
+    function reportState() {
+      var direct = 0, capture = 0, alive = 0;
+      for (var i = 0; i < records.length; i++) {
+        var r = records[i];
+        if (!r.el || !r.el.isConnected) continue;
+        alive++;
+        if (r.mode === 'capture') capture++; else direct++;
+      }
+      vtbSet('o', {
+        enabled: lxEnabled,
+        target: lxTargetKey,
+        targetLabel: LX_TARGET_LABELS[lxTargetKey] || '标准',
+        boost: lxBoostDb,
+        hooked: alive,
+        direct: direct,
+        capture: capture
+      });
+    }
+
+    function ensureCtx() {
+      if (ctx) return ctx;
+      var Ctx = win.AudioContext || win.webkitAudioContext;
+      if (!Ctx) return null;
+      try { ctx = new Ctx(); } catch (e) { return null; }
+      return ctx;
+    }
+
+    function ctxRunning() {
+      try {
+        if (!ctx) return false;
+        if (ctx.state === 'running') return true;
+        if (ctx.state === 'suspended' && ctx.resume) {
+          ctx.resume();
+          return ctx.state === 'running';
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function bindGestureRetry() {
+      if (gestureBound) return;
+      gestureBound = true;
+      var kick = function () {
+        try { if (ctx && ctx.state === 'suspended' && ctx.resume) ctx.resume(); } catch (e) {}
+      };
+      document.addEventListener('pointerdown', kick, true);
+      document.addEventListener('keydown', kick, true);
+      document.addEventListener('touchstart', kick, true);
+    }
+
+    function isCrossOriginMedia(v) {
+      var src = '';
+      try { src = String(v.currentSrc || v.src || ''); } catch (e) {}
+      if (!src) return true;   // 拿不到地址按跨源处理（走更保守的兼容接管）
+      if (src.indexOf('blob:') === 0 || src.indexOf('data:') === 0 || src.indexOf('mediastream:') === 0) return false;
+      try {
+        var u = new URL(src, location.href);
+        return u.origin !== location.origin;
+      } catch (e) { return true; }
+    }
+
+    function isDrM(v) {
+      try {
+        return !!(v.mediaKeys || v.webkitKeys || (v.hasAttribute && v.hasAttribute('data-vtb-drm')));
+      } catch (e) { return false; }
+    }
+
+    function rmsOf(an, buf) {
+      try {
+        an.getFloatTimeDomainData(buf);
+        var sum = 0;
+        for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        return Math.sqrt(sum / buf.length);
+      } catch (e) { return 0; }
+    }
+
+    function makeChain(v, mode, srcNode) {
+      var c = ctx;
+      var agc = c.createGain();
+      agc.gain.value = 1;
+      var comp = c.createDynamicsCompressor();
+      try {
+        comp.threshold.value = -8;
+        comp.knee.value = 12;
+        comp.ratio.value = 6;
+        comp.attack.value = 0.004;
+        comp.release.value = 0.18;
+      } catch (e) {}
+      var out = c.createGain();
+      out.gain.value = 0;
+      var anIn = c.createAnalyser();
+      anIn.fftSize = 1024;
+      var anOut = c.createAnalyser();
+      anOut.fftSize = 1024;
+      try {
+        srcNode.connect(agc);
+        agc.connect(comp);
+        comp.connect(out);
+        out.connect(c.destination);
+        srcNode.connect(anIn);
+        out.connect(anOut);
+      } catch (e) {}
+      return {
+        el: v, mode: mode, srcNode: srcNode, agc: agc, comp: comp, out: out,
+        anIn: anIn, anOut: anOut,
+        bufIn: new Float32Array(anIn.fftSize),
+        bufOut: new Float32Array(anOut.fftSize),
+        gainDb: 0, silentTicks: 0, trim: 1, muted: false,
+        probe: null, writingVol: false, onVol: null, stream: null, passthrough: false
+      };
+    }
+
+    function tryHook(v) {
+      if (!lxMap || !v || v.nodeType !== 1 || !lxEnabled) return;
+      var st = lxMap.get(v);
+      if (st && st !== 'armed') return;
+      if (records.length >= MAX_HOOKS) return;
+      try {
+        if (v.paused || v.ended || v.readyState < 2) return;
+      } catch (e) { return; }
+      if (isDrM(v)) { lxMap.set(v, 'skip'); return; }
+      if (!ensureCtx()) { lxMap.set(v, 'skip'); return; }
+      if (!ctxRunning()) { bindGestureRetry(); return; }
+
+      if (!isCrossOriginMedia(v)) {
+        var srcNode;
+        try { srcNode = ctx.createMediaElementSource(v); }
+        catch (e) { lxMap.set(v, 'skip'); return; }
+        var rec = makeChain(v, 'direct', srcNode);
+        rec.trim = v.volume > 0.02 ? clampNum(v.volume, 0.02, 1) : 0;
+        rec.muted = !!v.muted;
+        rec.out.gain.value = rec.muted ? 0 : rec.trim;
+        lxMap.set(v, rec);
+        records.push(rec);
+        reportState();
+        return;
+      }
+
+      // 跨源：captureStream 兼容接管（先静音输出，自检通过才放行，绝不双响）
+      var stream;
+      try {
+        stream = v.captureStream ? v.captureStream() : (v.mozCaptureStream ? v.mozCaptureStream() : null);
+      } catch (e) { lxMap.set(v, 'skip'); return; }
+      if (!stream || !stream.getAudioTracks().length) { lxMap.set(v, 'skip'); return; }
+      var crec = makeChain(v, 'capture', ctx.createMediaStreamSource(stream));
+      crec.stream = stream;
+      crec.probe = { phase: 'base', t: 0, r0: 0, savedVol: 1 };
+      crec.onVol = function () {
+        if (crec.writingVol) return;
+        try {
+          crec.muted = !!v.muted;
+          if (crec.probe) {
+            // 探测期间不窃取音量；钉住阶段（post）防止播放器/用户改动音量漏声
+            if (crec.probe.phase === 'post' && v.volume > 0.02) {
+              crec.writingVol = true; v.volume = 0; crec.writingVol = false;
+            }
+            return;
+          }
+          if (v.volume > 0.02) {
+            crec.trim = clampNum(v.volume, 0.02, 1);
+            crec.writingVol = true;
+            v.volume = 0;
+            crec.writingVol = false;
+          }
+        } catch (e) {}
+      };
+      v.addEventListener('volumechange', crec.onVol);
+      lxMap.set(v, crec);
+      records.push(crec);
+      reportState();
+    }
+
+    function stepProbe(r) {
+      var v = r.el;
+      var p = r.probe;
+      var now = Date.now();
+      try {
+        if (p.phase === 'base') {
+          if (v.paused || v.ended) return;
+          var r0 = rmsOf(r.anIn, r.bufIn);
+          if (r0 < 0.001) return;              // 内容还没声：正常放着原声，继续等
+          p.r0 = r0;
+          p.savedVol = v.volume;
+          r.writingVol = true; v.volume = 0; r.writingVol = false;
+          p.phase = 'post';
+          p.t = now;
+        } else if (p.phase === 'post') {
+          if (now - p.t < 350) return;
+          var r1 = rmsOf(r.anIn, r.bufIn);
+          if (r1 > p.r0 * 0.25) {
+            // 源流不受元素音量影响 → 成功：钉住音量 0，增益链接管
+            r.probe = null;
+            r.trim = p.savedVol > 0.02 ? clampNum(p.savedVol, 0.02, 1) : 1;
+            r.out.gain.value = r.trim;
+            reportState();
+          } else {
+            // 源流跟着元素一起变哑 → 无法分离原声，放弃并还原
+            r.writingVol = true; v.volume = p.savedVol; r.writingVol = false;
+            giveUpCapture(r);
+          }
+        }
+      } catch (e) {
+        try { r.writingVol = true; v.volume = p.savedVol; r.writingVol = false; } catch (e2) {}
+        giveUpCapture(r);
+      }
+    }
+
+    function giveUpCapture(r) {
+      var idx = records.indexOf(r);
+      if (idx >= 0) dropRecord(idx, true);
+    }
+
+    function dropRecord(i, restoreVol) {
+      var r = records[i];
+      if (!r) return;
+      // MediaElementSource 的接管无法解除：元素还在就转透传，不断链
+      if (r.mode === 'direct' && r.el && r.el.isConnected && !restoreVol) {
+        r.passthrough = true;
+        return;
+      }
+      records.splice(i, 1);
+      try { if (r.onVol && r.el) r.el.removeEventListener('volumechange', r.onVol); } catch (e) {}
+      if (restoreVol && r.el) {
+        try {
+          r.writingVol = true;
+          r.el.volume = (r.probe && r.probe.savedVol > 0) ? r.probe.savedVol : (r.trim || 1);
+          r.writingVol = false;
+        } catch (e) {}
+      }
+      ['srcNode', 'agc', 'comp', 'out', 'anIn', 'anOut'].forEach(function (k) {
+        try { if (r[k]) r[k].disconnect(); } catch (e) {}
+      });
+      try { if (r.el && lxMap) lxMap.set(r.el, 'skip'); } catch (e) {}
+    }
+
+    function applyGain(r) {
+      try { r.agc.gain.value = Math.pow(10, r.gainDb / 20); } catch (e) {}
+    }
+
+    function tick() {
+      if (!lxMap) return;
+      for (var i = records.length - 1; i >= 0; i--) {
+        var r = records[i];
+        var v = r.el;
+        try {
+          if (!v || !v.isConnected) { dropRecord(i); continue; }
+          if (!lxEnabled) {
+            if (r.mode === 'capture') { dropRecord(i, true); continue; }
+            // direct 转透传：压缩器透明化，输出跟随页面音量条
+            r.passthrough = true;
+          }
+          if (r.probe) { stepProbe(r); continue; }
+
+          var muted = r.mode === 'capture' ? (r.muted || !!v.muted) : !!v.muted;
+          var trim = r.mode === 'capture'
+            ? r.trim
+            : (v.volume > 0.02 ? clampNum(v.volume, 0.02, 1) : 0);
+
+          if (r.passthrough) {
+            try {
+              r.agc.gain.value = 1;
+              r.comp.ratio.value = 1;
+              r.comp.threshold.value = 0;
+              r.out.gain.value = muted ? 0 : trim;
+            } catch (e) {}
+            continue;
+          }
+
+          if (muted || trim <= 0.02) {
+            r.out.gain.value = 0;
+            r.silentTicks = 0;
+            continue;
+          }
+          if (Math.abs(r.out.gain.value - trim) > 0.001) r.out.gain.value = trim;
+
+          var playing = !v.paused && !v.ended && v.readyState >= 2;
+          if (!playing) { r.silentTicks = 0; continue; }
+          if (ctx && ctx.state !== 'running') {
+            try { ctx.resume(); } catch (e) {}
+            continue;
+          }
+
+          var rms = rmsOf(r.anOut, r.bufOut);
+          if (rms < 0.0005) {                 // 静音段：冻结增益，防回上来爆音
+            r.silentTicks++;
+            if (r.silentTicks > 12 && Math.abs(r.gainDb) > 0.1) {
+              r.gainDb += (r.gainDb > 0 ? -0.5 : 0.5);
+              applyGain(r);
+            }
+            continue;
+          }
+          r.silentTicks = 0;
+
+          var rmsDb = 20 * Math.log10(rms);
+          var trimDb = 20 * Math.log10(Math.max(trim, 0.02));
+          var goal = targetDb() + trimDb;      // 目标听感 = 目标响度 × 页面音量
+          var err = goal - rmsDb;              // 测量已含当前增益，误差即增量
+          var step = clampNum(err, -2.5, 1.5); // 上行慢、下行快，防“呼吸感”
+          var next = clampNum(r.gainDb + step, -24, lxBoostDb);
+          if (Math.abs(next - r.gainDb) > 0.01) {
+            r.gainDb = next;
+            applyGain(r);
+          }
+        } catch (e) {}
+      }
+    }
+
+    function armElement(v) {
+      if (!lxMap || !v || v.nodeType !== 1) return;
+      var st = lxMap.get(v);
+      if (st) return;
+      lxMap.set(v, 'armed');
+      try {
+        v.addEventListener('playing', function () { tryHook(v); });
+      } catch (e) {}
+      tryHook(v);
+    }
+
+    function scan() {
+      if (!lxEnabled || !lxMap) return;
+      try {
+        var els = document.querySelectorAll('video, audio');
+        for (var i = 0; i < els.length && records.length < MAX_HOOKS; i++) {
+          armElement(els[i]);
+        }
+      } catch (e) {}
+    }
+
+    loadCfg();
+    try { NATIVE.setInterval(scan, 1000); } catch (e) {}
+    try { NATIVE.setInterval(tick, 250); } catch (e) {}
+    scan();
+    reportState();
+
+    document.addEventListener('__vtb_lx_cfg__', function () {
+      loadCfg();
+      for (var i = records.length - 1; i >= 0; i--) {
+        var r = records[i];
+        if (!lxEnabled) {
+          if (r.mode === 'capture') dropRecord(i, true);
+          else {
+            r.passthrough = true;
+            try { r.comp.ratio.value = 1; r.comp.threshold.value = 0; r.agc.gain.value = 1; } catch (e) {}
+          }
+        } else if (r.passthrough) {
+          r.passthrough = false;
+          try {
+            r.comp.ratio.value = 6;
+            r.comp.threshold.value = -8;
+            r.gainDb = 0;
+            r.agc.gain.value = 1;
+          } catch (e) {}
+        }
+      }
+      reportState();
+      scan();
+    });
+  })();
+
   /* ═══════════ 模块D：设置中心（悬浮按钮 + 设置抽屉，Trusted Types 兼容）═══════════ */
   (function () {
     'use strict';
@@ -7906,7 +8307,7 @@ return IndexedLedger;
       'stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
     function state() {
-      var s = { a: {}, b: {}, c: {}, e: {}, f: {} };
+      var s = { a: {}, b: {}, c: {}, e: {}, f: {}, o: {} };
       try { if (win.__VTB__) s = win.__VTB__; } catch (e) {}
       return s;
     }
@@ -7915,7 +8316,7 @@ return IndexedLedger;
 
     function statusHtml() {
       var s = state();
-      var a = s.a || {}, b = s.b || {}, c = s.c || {}, e = s.e || {}, f = s.f || {};
+      var a = s.a || {}, b = s.b || {}, c = s.c || {}, e = s.e || {}, f = s.f || {}, o = s.o || {};
       var h = row('脚本版本', dot('vtb-ok') + esc(String((win.VTB && win.VTB.version) || VTB_VERSION)) + '<small>更新后这里会变</small>');
 
       // A. 破音修复 + 声音守护 + 屏幕常亮
@@ -8017,6 +8418,19 @@ return IndexedLedger;
         scParts.push((f.hoverOn === false ? '仅点击' : '速度 ' + esc(f.speed || 20) + 'px'));
         if (f.posLabel) scParts.push(esc(f.posLabel));
         h += row('自动滚屏', dot(f.scrollable ? 'vtb-ok' : 'vtb-off') + scParts.join(' · '));
+      }
+
+      // O. 响度均衡
+      if (o.enabled === false) {
+        h += row('响度均衡', dot('vtb-off') + '已关闭');
+      } else {
+        var lxParts = [];
+        if (o.hooked > 0) lxParts.push('已接管 ' + o.hooked + ' 个媒体');
+        else lxParts.push('待命中（等视频出现）');
+        lxParts.push('目标 ' + (o.targetLabel || '标准'));
+        lxParts.push('上限 +' + (o.boost || 12) + 'dB');
+        if (o.capture > 0) lxParts.push('兼容接管 ×' + o.capture);
+        h += row('响度均衡', dot(o.hooked > 0 ? 'vtb-ok' : 'vtb-off') + lxParts.join(' · '));
       }
 
       return h;
@@ -8212,6 +8626,7 @@ return IndexedLedger;
         '<div class="vtb-app-grid" aria-label="功能列表">' +
         appTile('fix', '◉', '破音修复', '音频', 'mint', isYouTubeDomain) +
         appTile('awake', '☼', '屏幕常亮', '播放', 'amber') +
+        appTile('lx', '♫', '响度均衡', '音量标准化', 'amber') +
         appTile('picture', '▣', '画面调整', '画面', 'blue') +
         appTile('youtube', '▶', 'YouTube', '原声 · 去广告', 'purple', !isYouTube) +
         appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
@@ -8236,6 +8651,22 @@ return IndexedLedger;
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-awake" data-vtb-panel="awake" aria-labelledby="vtb-app-awake" hidden>' +
         panelHead('☼', '屏幕常亮', '播放时保持屏幕唤醒', '刷新生效', 'amber') +
         swRow('hlsfix_nosleep_off', '屏幕常亮', '视频播放时保持屏幕常亮') +
+        '</section>' +
+
+        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-lx" data-vtb-panel="lx" aria-labelledby="vtb-app-lx" hidden>' +
+        panelHead('♫', '响度均衡', '小声补足 · 大声压低 · 统一听感', '即时生效', 'amber') +
+        swRow('vtb_lx_off', '响度均衡', '自动增益：小声视频补足、过响压低，系统音量不用再动') +
+        '<div class="vtb-row" style="padding-bottom:2px"><span class="vtb-name">目标响度<small>统一后的听感轻重</small></span></div>' +
+        '<div class="vtb-btnrow">' +
+        '<button class="vtb-act" data-vtb-act="lx-target:quiet">轻声</button>' +
+        '<button class="vtb-act" data-vtb-act="lx-target:std">标准</button>' +
+        '<button class="vtb-act" data-vtb-act="lx-target:loud">偏响</button>' +
+        '</div>' +
+        '<div class="vtb-row" style="padding-bottom:2px"><span class="vtb-name">增强上限<small>最多比原声提高（2 ~ 24 dB）</small></span>' +
+        '<span class="vtb-badge" id="vtb-lx-boost-val">+' + esc(lsGet('vtb_lx_boost', '12')) + ' dB</span></div>' +
+        '<div class="vtb-slider"><input type="range" class="vtb-range" id="vtb-lx-boost" aria-label="增强上限" min="2" max="24" step="1" value="' + esc(lsGet('vtb_lx_boost', '12')) + '"></div>' +
+        '<div class="vtb-tip vtb-status-line" id="vtb-lx-status">正在准备…</div>' +
+        '<div class="vtb-tip vtb-bl-note">接管网页视频/音频的音量：小声的补足、太响的压低，所有视频统一到一个听感。页面自带的音量条仍然可用，相当于在均衡后整体调轻。DRM 视频（如 Netflix）与浏览器之外的系统声音无法处理；跨源媒体（如 YouTube）走兼容接管，个别站点不支持时自动回退原声。</div>' +
         '</section>' +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-picture" data-vtb-panel="picture" aria-labelledby="vtb-app-picture" hidden>' +
@@ -8340,6 +8771,7 @@ return IndexedLedger;
       refreshStatus();
       refreshWdUI();
       refreshScUI();
+      refreshLxUI();
       refreshBlacklistUI();
       refreshPagerUI();
       refreshUblUI();
@@ -8460,6 +8892,39 @@ return IndexedLedger;
       try { document.dispatchEvent(new CustomEvent('__vtb_sc_cfg__')); } catch (e) {}
     }
 
+    function notifyLxCfg() {
+      try { document.dispatchEvent(new CustomEvent('__vtb_lx_cfg__')); } catch (e) {}
+    }
+
+    function refreshLxUI() {
+      if (!drawer) return;
+      var cur = lsGet('vtb_lx_target', 'std');
+      if (cur !== 'quiet' && cur !== 'std' && cur !== 'loud') cur = 'std';
+      var btns = drawer.querySelectorAll('[data-vtb-act^="lx-target:"]');
+      for (var i = 0; i < btns.length; i++) {
+        var t = btns[i].getAttribute('data-vtb-act').slice(10);
+        btns[i].classList.toggle('vtb-sel', t === cur);
+      }
+      var b = parseInt(lsGet('vtb_lx_boost', '12'), 10);
+      if (!Number.isFinite(b)) b = 12;
+      b = Math.min(24, Math.max(2, b));
+      var rng = drawer.querySelector('#vtb-lx-boost');
+      if (rng && document.activeElement !== rng) rng.value = String(b);
+      var badge = drawer.querySelector('#vtb-lx-boost-val');
+      if (badge) badge.textContent = '+' + b + ' dB';
+      var st = drawer.querySelector('#vtb-lx-status');
+      if (st) {
+        var o = state().o || {};
+        if (o.enabled === false) st.textContent = '响度均衡已关闭；打开开关即恢复统一响度';
+        else if (o.hooked > 0) {
+          st.textContent = '本页已接管 ' + o.hooked + ' 个媒体' +
+            (o.capture > 0 ? '（兼容模式 ×' + o.capture + '）' : '') + '，增益实时均衡中';
+        } else {
+          st.textContent = '本页暂无接管的媒体；视频/音频开始播放后自动接管';
+        }
+      }
+    }
+
     function refreshScUI() {
       if (!drawer) return;
       var curPos = lsGet('vtb_sc_pos', 'bottom-right');
@@ -8514,6 +8979,18 @@ return IndexedLedger;
           var badge = drawer.querySelector('#vtb-sc-speed-val');
           if (badge) badge.textContent = v + ' px';
           notifyAutoScrollCfg();
+        });
+      }
+      var lxRange = drawer.querySelector('#vtb-lx-boost');
+      if (lxRange) {
+        lxRange.addEventListener('input', function () {
+          var v = parseInt(lxRange.value, 10);
+          if (!Number.isFinite(v)) v = 12;
+          v = Math.min(24, Math.max(2, v));
+          lsSet('vtb_lx_boost', String(v));
+          var badge = drawer.querySelector('#vtb-lx-boost-val');
+          if (badge) badge.textContent = '+' + v + ' dB';
+          notifyLxCfg();
         });
       }
       drawer.addEventListener('change', async function(e){
@@ -8616,6 +9093,14 @@ return IndexedLedger;
             } else {
               vtbToast(wasOff ? '悬停自动滚动已开启' : '已切换为仅点击直达模式');
             }
+          } else if (key === 'vtb_lx_off') {
+            var lxWasOff = lsGet(key, '0') === '1';
+            if (lxWasOff) { lsDel(key); sw.classList.add('vtb-on'); }
+            else { lsSet(key, '1'); sw.classList.remove('vtb-on'); }
+            notifyLxCfg();
+            refreshLxUI();
+            refreshStatus();
+            vtbToast(lxWasOff ? '响度均衡已开启' : '响度均衡已关闭（恢复原声）');
           } else {
             var off = lsGet(key, '0') === '1';
             if (off) { lsDel(key); sw.classList.add('vtb-on'); }
@@ -8699,6 +9184,16 @@ return IndexedLedger;
           var posNames = { 'bottom-right': '右下角', 'right-center': '右侧居中', 'left-bottom': '左下角' };
           vtbToast('滚屏按钮已移至：' + (posNames[nextPos] || nextPos));
         }
+        else if (a.indexOf('lx-target:') === 0) {
+          var nextT = a.slice(10);
+          if (nextT !== 'quiet' && nextT !== 'std' && nextT !== 'loud') return;
+          lsSet('vtb_lx_target', nextT);
+          notifyLxCfg();
+          refreshLxUI();
+          refreshStatus();
+          var lxNames = { quiet: '轻声', std: '标准', loud: '偏响' };
+          vtbToast('目标响度：' + (lxNames[nextT] || nextT));
+        }
         else if (a === 'reload') { e.preventDefault(); location.reload(); }
         else if (a === 'reset-hosts') {
           lsDel('hlsfix_hosts');
@@ -8710,10 +9205,11 @@ return IndexedLedger;
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
            'hlsfix_hosts', 'hlsfix_debug', 'vtb_ball_y', 'vtb_yt_webfs_off',
            'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off',
-           'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
+           'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off',
+           'vtb_lx_off', 'vtb_lx_target', 'vtb_lx_boost'].forEach(lsDel);
           ballReset();
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off', 'vtb_lx_off'].forEach(function (k) {
             var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
             if (btn) btn.classList.add('vtb-on');
           });
@@ -8722,6 +9218,8 @@ return IndexedLedger;
           document.dispatchEvent(new CustomEvent('__vtb_webfs_cfg__'));
           refreshWebfsUI();
           notifyAutoScrollCfg();
+          notifyLxCfg();
+          refreshLxUI();
           if (VTB_BLACKLIST) document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
           if (VTB_PAGER) document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
           if (VTB_GPAGER) document.dispatchEvent(new CustomEvent('__vtb_gpager_cfg__'));
@@ -8743,7 +9241,7 @@ return IndexedLedger;
       document.addEventListener('__vtb_cloud_change__', function () { refreshDriveUI(); refreshUblUI(); });
       document.addEventListener('__vtb_ubl_toast__', function (ev) { vtbToast(String((ev && ev.detail) || '')); });
       document.addEventListener('__vtb_state__', function () {
-        if (drawerOpen) { refreshStatus(); updateAdjStatus(); refreshScUI(); }
+        if (drawerOpen) { refreshStatus(); updateAdjStatus(); refreshScUI(); refreshLxUI(); }
       });
     }
 
@@ -8756,6 +9254,7 @@ return IndexedLedger;
       if (!drawer) buildDrawer();
       refreshStatus();
       refreshScUI();
+      refreshLxUI();
       refreshBlacklistUI();
       refreshPagerUI();
       refreshUblUI();
