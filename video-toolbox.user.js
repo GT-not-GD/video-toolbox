@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.25.0
+// @version      3.26.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底，响度均衡让所有视频一样大声；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -709,6 +709,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *
  * 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
  *   每个功能的开关和详细设置均在对应面板中，运行状态与调试位于「状态调试」。
+ *   抽屉顶部「显示全部功能」开关：默认隐藏当前网页不适用的图标，需要时点开即可显示全部。
  *   圆球平时有一半藏在浏览器右边，鼠标靠近时慢慢滑出来（不放大），点一下就展开设置；
  *   按住可上下拖动换位置（每个网站分别记住），「状态调试 → 恢复全部默认」会把它放回右侧中间。
  *   设置按域名分别存储。高级用户仍可用 localStorage 直接改键值：
@@ -1191,7 +1192,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.25.0';
+  var VTB_VERSION = '3.26.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -8275,6 +8276,8 @@ return IndexedLedger;
         '#vtb-drawer .vtb-app-hint{margin-top:3px;font-size:10px;line-height:1;color:#829a9d;}',
         '#vtb-drawer .vtb-app.vtb-app-unavailable .vtb-app-icon{color:#aab3b5;background:linear-gradient(145deg,#50595b,#353d3f);border-color:rgba(200,210,210,.15);box-shadow:none;}',
         '#vtb-drawer .vtb-app.vtb-app-unavailable .vtb-app-name,#vtb-drawer .vtb-app.vtb-app-unavailable .vtb-app-hint{color:#9aa5a7;}',
+        // 默认隐藏当前网页不适用的图标；顶部开关打开后全部显示（灰色）。
+        '#vtb-drawer .vtb-app-grid.vtb-grid-hide-unavailable .vtb-app.vtb-app-unavailable{display:none;}',
         '#vtb-drawer .vtb-color-mint{color:#a7f7db;background:linear-gradient(145deg,#217c72,#194a55);border:1px solid rgba(172,251,223,.22);}',
         '#vtb-drawer .vtb-color-amber{color:#ffe1a0;background:linear-gradient(145deg,#937344,#514232);border:1px solid rgba(255,226,167,.2);}',
         '#vtb-drawer .vtb-color-blue{color:#c5e5ff;background:linear-gradient(145deg,#3c759a,#284861);border:1px solid rgba(182,225,255,.2);}',
@@ -8623,6 +8626,8 @@ return IndexedLedger;
         '<div class="vtb-body">' +
         '<div class="vtb-intro"><div class="vtb-intro-title">你的工具，随心使用<span class="vtb-spark">✳</span></div>' +
         '<div class="vtb-intro-desc">点击图标，展开对应功能的开关与设置。</div></div>' +
+        '<div class="vtb-row" style="padding:6px 2px 8px"><span class="vtb-name">显示全部功能<small>默认只显示当前网页可用的图标；开启后不适用的灰色图标也显示出来</small></span>' +
+        '<button class="vtb-sw" id="vtb-showall" type="button" role="switch" aria-checked="false" aria-label="显示全部功能"></button></div>' +
         '<div class="vtb-app-grid" aria-label="功能列表">' +
         appTile('fix', '◉', '破音修复', '音频', 'mint', isYouTubeDomain) +
         appTile('awake', '☼', '屏幕常亮', '播放', 'amber') +
@@ -8772,6 +8777,7 @@ return IndexedLedger;
       refreshWdUI();
       refreshScUI();
       refreshLxUI();
+      applyGridFilter();
       refreshBlacklistUI();
       refreshPagerUI();
       refreshUblUI();
@@ -8896,6 +8902,34 @@ return IndexedLedger;
       try { document.dispatchEvent(new CustomEvent('__vtb_lx_cfg__')); } catch (e) {}
     }
 
+    // 功能图标按可用性过滤：默认隐藏当前网页不适用的图标（灰图标），顶部开关可显示全部。
+    function applyGridFilter() {
+      if (!drawer) return;
+      var showAll = gmGet('vtb_ui_show_all', '0') === '1';
+      var grid = drawer.querySelector('.vtb-app-grid');
+      if (grid) grid.classList.toggle('vtb-grid-hide-unavailable', !showAll);
+      var sw = drawer.querySelector('#vtb-showall');
+      if (sw) {
+        sw.classList.toggle('vtb-on', showAll);
+        sw.setAttribute('aria-checked', showAll ? 'true' : 'false');
+      }
+      if (!showAll) {
+        // 隐藏生效时，若当前展开的面板属于被隐藏的图标，退回空态
+        var tiles = drawer.querySelectorAll('[data-vtb-app]');
+        for (var i = 0; i < tiles.length; i++) {
+          if (tiles[i].classList.contains('vtb-app-selected') && tiles[i].classList.contains('vtb-app-unavailable')) {
+            tiles[i].setAttribute('aria-expanded', 'false');
+            tiles[i].classList.remove('vtb-app-selected');
+            var panels = drawer.querySelectorAll('[data-vtb-panel]');
+            for (var j = 0; j < panels.length; j++) panels[j].hidden = true;
+            var empty = drawer.querySelector('#vtb-app-empty');
+            if (empty) empty.hidden = false;
+            break;
+          }
+        }
+      }
+    }
+
     function refreshLxUI() {
       if (!drawer) return;
       var cur = lsGet('vtb_lx_target', 'std');
@@ -8969,6 +9003,13 @@ return IndexedLedger;
     function bindDrawer() {
       var wdsw = drawer.querySelector('#vtb-wdsw');
       if (wdsw) wdsw.addEventListener('click', onWdToggle);
+      var showAllSw = drawer.querySelector('#vtb-showall');
+      if (showAllSw) showAllSw.addEventListener('click', function () {
+        var on = gmGet('vtb_ui_show_all', '0') !== '1';
+        gmSet('vtb_ui_show_all', on ? '1' : '0');
+        applyGridFilter();
+        vtbToast(on ? '已显示全部功能（含当前网页不适用的）' : '已隐藏当前网页不适用的功能');
+      });
       var scRange = drawer.querySelector('#vtb-sc-speed');
       if (scRange) {
         scRange.addEventListener('input', function () {
@@ -9255,6 +9296,7 @@ return IndexedLedger;
       refreshStatus();
       refreshScUI();
       refreshLxUI();
+      applyGridFilter();
       refreshBlacklistUI();
       refreshPagerUI();
       refreshUblUI();
