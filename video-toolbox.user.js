@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.24.0
+// @version      3.24.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.24.0';
+  var VTB_VERSION = '3.24.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -5366,7 +5366,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       topBtn.id = 'vtb-sc-top';
       topBtn.className = 'vtb-sc-btn vtb-sc-dim';
       topBtn.type = 'button';
-      topBtn.title = '点击回到顶部 · 悬停自动上滚（可按住拖拽）';
+      // 不设 title：悬停自动滚屏时不弹出文字提示（aria-label 仅供读屏，不显示）
       topBtn.setAttribute('aria-label', '回到顶部');
       setSafeHTML(topBtn, ICON_UP);
 
@@ -5374,7 +5374,6 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       botBtn.id = 'vtb-sc-bot';
       botBtn.className = 'vtb-sc-btn vtb-sc-dim';
       botBtn.type = 'button';
-      botBtn.title = '点击回到底部 · 悬停自动下滚（可按住拖拽）';
       botBtn.setAttribute('aria-label', '回到底部');
       setSafeHTML(botBtn, ICON_DOWN);
 
