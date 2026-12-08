@@ -8256,7 +8256,9 @@ return IndexedLedger;
         '#vtb-drawer .vtb-ver{font-size:10px;color:#9bbab9;background:rgba(130,206,197,.09);border:1px solid rgba(130,206,197,.12);padding:2px 7px;}',
         '#vtb-drawer .vtb-x{width:34px;height:34px;border-radius:11px;color:#a8bfc4;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.07);}',
         '#vtb-drawer .vtb-x:hover{color:#fff;background:rgba(117,220,205,.14);}',
-        '#vtb-drawer .vtb-body{padding:18px 16px 24px;gap:12px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#40565d transparent;}',
+        // 内容区滚动条不占位、不显示：否则一出现就把面板内容挤窄。
+        '#vtb-drawer .vtb-body{padding:18px 16px 24px;gap:12px;overscroll-behavior:contain;scrollbar-width:none;-ms-overflow-style:none;}',
+        '#vtb-drawer .vtb-body::-webkit-scrollbar{width:0;height:0;display:none;}',
         '#vtb-drawer .vtb-intro{padding:1px 4px 6px;}',
         '#vtb-drawer .vtb-intro-title{font-size:19px;font-weight:700;letter-spacing:.5px;color:#f0fbf8;}',
         '#vtb-drawer .vtb-spark{display:inline-block;margin-left:8px;font-size:14px;color:#79dec9;}',
