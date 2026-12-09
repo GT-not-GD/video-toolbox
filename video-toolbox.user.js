@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.5
+// @version      3.29.6
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.5';
+  var VTB_VERSION = '3.29.6';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -7964,6 +7964,7 @@ return IndexedLedger;
     var BAR_ID = 'vtb-yth-bar', CSS_ID = 'vtb-yth-css';
     var bar = null, chips = {}, timer = null, lastSig = '';
     var counts = { watched: 0, members: 0 };
+    var promoSections = new Set();
 
     var CSS =
       '.vtb-yth-hidden{display:none!important;}' +
@@ -8039,6 +8040,34 @@ return IndexedLedger;
     function grid() {
       try { return document.querySelector('ytd-rich-grid-renderer'); } catch (_) { return null; }
     }
+    // Hide the standalone membership-benefits upsell shelf (not just member-only video cards).
+    function findMembershipPromoSections() {
+      var matches = new Set();
+      var selector = 'ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,ytd-item-section-renderer,ytd-rich-grid-row';
+      var targets;
+      try { targets = document.querySelectorAll(selector); } catch (_) { return matches; }
+      for (var i = 0; i < targets.length; i++) {
+        var section = targets[i], text = '';
+        try { text = String(section.innerText || section.textContent || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase(); } catch (_) {}
+        if (/解锁更多会员专属福利|unlockmore(?:(?:channel)?members?(?:ship)?)(?:only)?(?:benefits|perks)/i.test(text)) matches.add(section);
+      }
+      // If nested supported containers both match, hide only the innermost one to avoid
+      // accidentally collapsing an entire page section around the promo.
+      matches.forEach(function (section) {
+        var nested = false;
+        matches.forEach(function (other) { if (other !== section && section.contains(other)) nested = true; });
+        if (nested) matches.delete(section);
+      });
+      return matches;
+    }
+    function applyMembershipPromoFilter() {
+      var next = findMembershipPromoSections();
+      promoSections.forEach(function (section) {
+        if (!next.has(section)) { try { section.classList.remove('vtb-yth-hidden'); } catch (_) {} }
+      });
+      next.forEach(function (section) { try { section.classList.add('vtb-yth-hidden'); } catch (_) {} });
+      promoSections = next;
+    }
     function ensureBar() {
       if (bar && bar.isConnected) return bar;
       try {
@@ -8111,12 +8140,13 @@ return IndexedLedger;
       }
       counts.watched = cw;
       counts.members = cm;
+      applyMembershipPromoFilter();
       var sig = [hw, hm, counts.watched, counts.members, items.length].join('|');
       if (force || sig !== lastSig) { lastSig = sig; updateBar(); }
     }
     function teardown() {
       if (bar && bar.parentNode) { try { bar.parentNode.removeChild(bar); } catch (_) {} }
-      bar = null; chips = {}; lastSig = '';
+      bar = null; chips = {}; lastSig = ''; promoSections.clear();
       try {
         var hidden = document.querySelectorAll('.vtb-yth-hidden');
         for (var i = 0; i < hidden.length; i++) hidden[i].classList.remove('vtb-yth-hidden');
@@ -8735,7 +8765,7 @@ return IndexedLedger;
         swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
         swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
-        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片；列表上方那两个按钮可以临时把它们显示出来。</div>' +
+        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起「解锁更多会员专属福利」推广区；列表上方两个按钮可切换影片筛选。</div>' +
         '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
         '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
