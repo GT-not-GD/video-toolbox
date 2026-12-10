@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.31.0
+// @version      3.31.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）与嘀嗒影视的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1155,12 +1155,12 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    }
    const wait=Number.isSafeInteger(timeout)?Math.min(90000,Math.max(4000,timeout)):25000;
    const direct=localSend();
-   if(direct){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=direct;return Promise.resolve(direct);}
+   if(direct){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=direct;notifyReady();return Promise.resolve(direct);}
    if(tokenNow()){
      // 有令牌但缺文件夹信息（旧版本留下的数据）：页面自己补齐后再直连。
      return repairScope().then(ok=>{
        const send=ok?localSend():null;
-       if(send){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;return send;}
+       if(send){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;notifyReady();return send;}
        return legacySession(wait);
      });
    }
@@ -1168,7 +1168,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      // 授权记录还在浏览器里：开一个静默授权页拿新令牌，回调页会补齐令牌与文件夹信息。
      const ready=waitForLocal(Math.max(wait,20000));
      startAuth(true);
-     return ready.then(send=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;return send;});
+     return ready.then(send=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;notifyReady();return send;});
    }
    const st=readDriveState();
    if(st&&st.expires>Date.now()+120000)return legacySession(wait);
@@ -1196,7 +1196,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.31.0';
+  var VTB_VERSION = '3.31.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6313,12 +6313,35 @@ return IndexedLedger;
     VTB_BLACKLIST = { read:read, change:change, bulkAdd:bulkAdd, current:current, enabled:enabled, scan:scan, notify:tell,
       preview:function () { return preview; },
       setPreview:function (value) { preview = !!value; scan(); tell(); },
-      syncNow:function () { queueOnlineSync(0); }
+      syncNow:function () {
+        // 引擎未启动（如刚连接 Google）时先补会话握手；onReady 会立刻排一轮同步。
+        if (!onlineEngine) return Promise.resolve(warmSync(true)).then(function () {
+          if (!onlineEngine) throw Error('云端同步尚未就绪');
+          queueOnlineSync(0);
+          return true;
+        });
+        queueOnlineSync(0);
+        return Promise.resolve(true);
+      }
     };
 
     var onlineEngine=null,onlineTimer=null,onlinePoll=null,onlineRun=0,pendingConflicts=null,chosenResolution=null,conflictRetry=0;
     function onlineStatus(status,reason){
       try { window.dispatchEvent(new CustomEvent('vtb-google-bridge-status',{detail:JSON.stringify({status:status,reason:reason||''})})); } catch (_) {}
+    }
+    var warmAt = 0;
+    function warmSync(force) {
+      // 直连会话不经过后台握手：主动 ensureSession 一次，会话建立时 notifyReady 会调 onReady 启动同步引擎。
+      var p;
+      try {
+        if (!PRIVATE_SYNC || typeof PRIVATE_SYNC.ensureSession !== 'function') return Promise.resolve(null);
+        if (!force && Date.now() - warmAt < 60000) return Promise.resolve(null);
+        warmAt = Date.now();
+        p = PRIVATE_SYNC.ensureSession(25000);
+      } catch (e) { p = Promise.reject(e); }
+      p = Promise.resolve(p);
+      p.catch(function () {}); // 调用方各自决定是否观察结果；这里先避免未处理拒绝
+      return p;
     }
     function queueOnlineSync(delay){
       if(!onlineEngine)return;
@@ -6344,6 +6367,8 @@ return IndexedLedger;
             return;
           }
           onlineStatus('sync-error',String(e&&e.message||'同步失败'));
+          // 授权过期/会话失效时补一次会话（必要时静默续期），成功后 onReady 会重启同步；限频防弹窗。
+          if (/授权|Authorization|expired/i.test(String(e&&e.message||''))) warmSync();
         }
       },delay==null?3000:delay);
     }
@@ -6352,7 +6377,8 @@ return IndexedLedger;
       if(!session||typeof send!=='function')return;
       if(!win.navigator.locks||!win.indexedDB||!crypto.subtle){onlineStatus('sync-error','浏览器缺少安全同步所需功能');return;}
       if(!journal)journal=new VTB_SYNC_LEDGER(win.indexedDB);
-      function check(){if(PRIVATE_SYNC.session!==session||Date.now()>=PRIVATE_SYNC.expires)throw Error('Google 授权已过期，请重新连接');}
+      // 直连会话没有独立过期时间（跟着脚本存储里的令牌走，令牌层会拦过期请求）；只有旧后台会话用 expires 卡点。
+      function check(){if(PRIVATE_SYNC.session!==session||(Number.isFinite(PRIVATE_SYNC.expires)&&Date.now()>=PRIVATE_SYNC.expires))throw Error('Google 授权已过期，请重新连接');}
       function checkedSend(command){check();return send(command).then(function(result){check();return result;});}
       function locked(fn){return win.navigator.locks.request('vtb-blacklist-write-v1',async function(){check();return fn();});}
       function sha(text){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)).then(function(buf){return Array.from(new Uint8Array(buf),function(x){return x.toString(16).padStart(2,'0');}).join('');});}
@@ -6363,6 +6389,16 @@ return IndexedLedger;
 
     function initBlacklist() {
       scan();
+      // 本浏览器已启用同步的站点：启动时自动续上同步（会话建立即触发 onReady）。
+      if (lsGet('vtb_sync_enabled', '0') === '1') warmSync();
+      try {
+        win.addEventListener('vtb-google-bridge-status', function (ev) {
+          try {
+            var d = JSON.parse(ev.detail);
+            if (d.status === 'connected' && lsGet('vtb_sync_enabled', '0') === '1') warmSync();
+          } catch (_) {}
+        });
+      } catch (_) {}
       if (typeof MutationObserver !== 'undefined') {
         var observer = new MutationObserver(schedule);
         try { observer.observe(document.body || document.documentElement, {childList:true, subtree:true, attributes:true, attributeFilter:['href']}); } catch (_) {}
@@ -9315,7 +9351,10 @@ return IndexedLedger;
         else if (a === 'drive-sync-blacklist' && VTB_BLACKLIST) {
           driveSync = '正在同步影片黑名单…';
           refreshDriveUI();
-          VTB_BLACKLIST.syncNow();
+          Promise.resolve(VTB_BLACKLIST.syncNow()).catch(function (e) {
+            driveSync = '影片黑名单同步失败：' + ((e && e.message) || '请重试');
+            refreshDriveUI();
+          });
         }
         else if (a === 'drive-sync-rules' && VTB_UBL) {
           driveSync = '正在同步屏蔽规则…';
