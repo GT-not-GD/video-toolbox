@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.30.0
+// @version      3.30.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院与网飞猫（NCAT）的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1196,7 +1196,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.30.0';
+  var VTB_VERSION = '3.30.1';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6450,6 +6450,47 @@ return IndexedLedger;
       }
       return null;
     }
+    // 网飞猫的懒加载封面在 data-original 里存的是「图片资源域名」下的路径（/vod1/…），
+    // 相对页面地址解析会 404；资源域名还会换，所以从当前页图片现场认：①已加载封面的 src
+    // 与 data-original 路径配对；②占位图在 vf.<主域>、封面资源在 vres.<主域>，按主域换算；
+    // ③都认不出时用已知的资源域名兜底。
+    var imageHost = null;
+    function learnImageHost() {
+      if (imageHost !== null) return imageHost;
+      imageHost = '';
+      try {
+        var imgs = document.querySelectorAll('img[data-original],img[data-src]');
+        for (var i = 0; i < imgs.length; i++) {
+          var path = (imgs[i].getAttribute('data-original') || imgs[i].getAttribute('data-src') || '').trim();
+          var src = (imgs[i].getAttribute('src') || '').trim();
+          if (path.charAt(0) !== '/' || path.charAt(1) === '/' || !src || src.indexOf(path) === -1) continue;
+          try { imageHost = new URL(src, location.href).origin; } catch (_) {}
+          if (imageHost) return imageHost;
+        }
+        var probe = document.querySelector('img[src*="vf."]');
+        if (probe) {
+          try {
+            var u = new URL(probe.getAttribute('src'), location.href);
+            if (/^vf\./i.test(u.hostname)) { u.hostname = u.hostname.replace(/^vf\./i, 'vres.'); imageHost = u.origin; }
+          } catch (_) {}
+        }
+        if (!imageHost && VTB_SITE === 'ncat') imageHost = 'https://vres.jzxjlj.com';
+      } catch (_) {}
+      return imageHost;
+    }
+    function lazyUrl(lazy, base) {
+      lazy = String(lazy || '').trim();
+      if (!lazy || /^data:/i.test(lazy)) return null;
+      try {
+        if (lazy.indexOf('//') === 0) return new URL('https:' + lazy).href;
+        if (lazy.charAt(0) === '/' && lazy.charAt(1) !== '/') {
+          var host = learnImageHost();
+          if (host) return host + lazy;
+        }
+        var u = new URL(lazy, base);
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+      } catch (_) { return null; }
+    }
     function cleanCard(el, base) {
       // 解析得到的页面是外部输入：只导入卡片，去掉可执行内容和危险 URL。
       var copy = document.importNode(el, true);
@@ -6471,13 +6512,15 @@ return IndexedLedger;
         // 常见站点懒加载字段：追加后不依赖源页面脚本重新初始化。
         var lazy = n.getAttribute && (n.getAttribute('data-original') || n.getAttribute('data-src') || n.getAttribute('data-lazy-src'));
         if (lazy) {
-          try {
-            var img = new URL(lazy, base);
-            if (img.protocol === 'http:' || img.protocol === 'https:') {
-              if (n.tagName === 'IMG') n.setAttribute('src', img.href);
-              else if (!n.style.backgroundImage || n.style.backgroundImage === 'none') n.style.backgroundImage = 'url("' + img.href.replace(/["\\\n\r]/g, '') + '")';
+          var src = lazyUrl(lazy, base);
+          if (src) {
+            if (n.tagName === 'IMG') {
+              n.setAttribute('src', src);
+              // 懒加载样式常把未处理的图藏起来（如 .lazyload{opacity:0}），直接点亮。
+              try { n.classList.add('lazyloaded'); } catch (_) {}
             }
-          } catch (_) {}
+            else if (!n.style.backgroundImage || n.style.backgroundImage === 'none') n.style.backgroundImage = 'url("' + src.replace(/["\\\n\r]/g, '') + '")';
+          }
         }
       });
       return copy;
