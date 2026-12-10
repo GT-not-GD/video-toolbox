@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.7
+// @version      3.29.8
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院与网飞猫影片黑名单及列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -716,11 +716,11 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 安装：Tampermonkey → 新建或覆盖原「视频工具箱」脚本 → 粘贴本文件全部内容 → 保存，
  *       请同时禁用独立的 hlsfix / 变压器 / YT 原声 / Ad＄Guard YT 7Shield / Auto Scroll 等旧脚本或扩展。
  *       请保持 Tampermonkey「在 iframe 中也运行」为开启状态。
- * 共青春影院黑名单：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
+ * 共青春影院与网飞猫黑名单：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
- * 共青春影院自动翻页：在 /vodshow/ 影片列表页（电影、连续剧、综艺、动漫、分类/地区/年代筛选）生效，
- *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
+ * 两站自动翻页：共青春影院在 /vodshow/，网飞猫在 /show/ 的影片列表页生效，
+ *   接近列表末尾时追加下一页，并保留原分页供备用；网飞猫开关：vtb_ncat22_pager_off、vtb_ncat22_blacklist_off（值为 1 即暂停）。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
  *   配置键：vtb_g_pager_off（值为 1 即暂停）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.7';
+  var VTB_VERSION = '3.29.8';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -5927,7 +5927,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     else initAutoScroll();
   })();
 
-  /* ═══════════ 模块G：共青春影院个人影片黑名单 ═══════════ */
+  /* ═══════════ 模块G：共青春影院 / 网飞猫个人影片黑名单 ═══════════ */
   // 只适配用户指定域名；不做内容识别，不跨站传输或共享数据。
   // 影片黑名单直接用顶部的 CORE（以前这里复制了一份，升级时容易漏改）。
   var VTB_SYNC_CORE = CORE;
@@ -5982,8 +5982,13 @@ return IndexedLedger;
   (function () {
     var isTop = false;
     try { isTop = win.top === win; } catch (_) {}
-    if (!isTop || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
-    var KEY = 'vtb_gqc_blacklist_v1', OFF = 'vtb_gqc_blacklist_off';
+    var isNcatSite = /^(?:www\.)?ncat22\.com$/i.test(host);
+    if (!isTop || (!isNcatSite && !/^(?:www\.)?gqc2\.top$/i.test(host))) return;
+    // localStorage is origin-isolated, so the shared legacy key keeps the existing Drive-sync engine compatible.
+    var KEY = 'vtb_gqc_blacklist_v1';
+    var OFF = isNcatSite ? 'vtb_ncat22_blacklist_off' : 'vtb_gqc_blacklist_off';
+    var DETAIL_LINKS = isNcatSite ? 'a[href*="/detail/"]' : 'a[href*="/neirong/"]';
+    var isNcatListPage = isNcatSite && /^\/show\/[^/]+\.html$/i.test(location.pathname);
     var cards = new Map(), scheduled = 0, preview = false; // 临时预览仅在当前页面有效
 
     function read() {
@@ -6005,7 +6010,9 @@ return IndexedLedger;
       try {
         var u = new URL(url, location.href);
         if (u.origin !== location.origin) return null;
-        var m = u.pathname.match(detailOnly ? /^\/neirong\/(\d+)\.html$/ : /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/);
+        var m = isNcatSite
+          ? u.pathname.match(detailOnly ? /^\/detail\/(\d+)\.html$/ : /^\/(?:detail\/(\d+)\.html|play\/(\d+)-\d+-\d+\.html)$/)
+          : u.pathname.match(detailOnly ? /^\/neirong\/(\d+)\.html$/ : /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/);
         return m ? (m[1] || m[2]) : null;
       } catch (_) { return null; }
     }
@@ -6124,18 +6131,29 @@ return IndexedLedger;
     function findCard(a) {
       // 仅处理清晰的影片列表项；不把详情正文、播放列表或大容器当成卡片隐藏。
       var c = a.closest('li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box');
+      var linkId = idFromURL(a.href, true);
+      if (c && cardId(c) !== linkId) c = null;
+      // 网飞猫卡片使用非标准 class 时，向上寻找只对应一部影片且包含海报的最小容器。
+      if (!c && isNcatListPage) {
+        var node = a.parentElement, depth = 0;
+        while (node && node !== document.body && depth++ < 7) {
+          var image = node.querySelector('img, picture, [data-original], [data-src], [style*="background"]');
+          var cardText = String(node.innerText || node.textContent || '').replace(/\s+/g, '').trim();
+          if (image && cardText.length > 2 && cardId(node) === linkId) { c = node; break; }
+          node = node.parentElement;
+        }
+      }
       if (!c) return null;
       // 卡片盒嵌套在列表项时隐藏整个列表项，避免留下空白网格。
       var li = c.closest('li');
-      var linkId = idFromURL(a.href, true);
       if (li && cardId(li) === linkId) c = li;
       if (c.closest('header, nav, footer') || c.querySelector('h1')) return null;
       var id = cardId(c);
       if (!id) return null;
       var parent = c.parentElement;
       var looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src], [style*="background"]') ||
-        c.querySelectorAll('a[href*="/neirong/"]').length > 1 ||
-        (parent && parent.querySelectorAll('a[href*="/neirong/"]').length > 1);
+        c.querySelectorAll(DETAIL_LINKS).length > 1 ||
+        (parent && parent.querySelectorAll(DETAIL_LINKS).length > 1);
       return looksLikeCard ? c : null;
     }
     function clearHighlight(rec) {
@@ -6217,7 +6235,7 @@ return IndexedLedger;
       var blocked = new Set((list || []).map(function (x) { return x.id; }));
       var seen = new Set();
       if (on) {
-        var links = document.querySelectorAll('a[href*="/neirong/"]');
+        var links = document.querySelectorAll(DETAIL_LINKS);
         for (var i = 0; i < links.length; i++) {
           var link = links[i], id = idFromURL(link.href, true);
           if (!id) continue;
@@ -6246,7 +6264,7 @@ return IndexedLedger;
       });
     }
     function schedule() { if (!scheduled) scheduled = NATIVE.setTimeout(scan, 100); }
-    VTB_BLACKLIST = { read:read, change:change, bulkAdd:bulkAdd, current:current, enabled:enabled, scan:scan, notify:tell,
+    VTB_BLACKLIST = { offKey:OFF, site:isNcatSite ? 'ncat22' : 'gqc2', read:read, change:change, bulkAdd:bulkAdd, current:current, enabled:enabled, scan:scan, notify:tell,
       preview:function () { return preview; },
       setPreview:function (value) { preview = !!value; scan(); tell(); },
       syncNow:function () { queueOnlineSync(0); }
@@ -6312,17 +6330,17 @@ return IndexedLedger;
     else initBlacklist();
   })();
 
-  /* ═══════════ 模块H：共青春影院影片列表自动翻页 ═══════════ */
+  /* ═══════════ 模块H：共青春影院 / 网飞猫影片列表自动翻页 ═══════════ */
   var VTB_PAGER = null;
   (function () {
     var top = false;
     try { top = win.top === win; } catch (_) {}
-    if (!top || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
-    var OFF = 'vtb_gqc_pager_off';
-    // 苹果CMS 的列表页统一在 /vodshow/ 下：类型页、地区/年代筛选页都算，
-    // 详情页（/neirong/、/play/）和搜索页不在其中，所以不参与翻页。
-    var LIST_PAGE = /^\/vodshow\/[^/]+\.html$/i;
-    var NOT_LIST = '仅在共青春影院的影片列表页生效';
+    var isNcatSite = /^(?:www\.)?ncat22\.com$/i.test(host);
+    if (!top || (!isNcatSite && !/^(?:www\.)?gqc2\.top$/i.test(host))) return;
+    var OFF = isNcatSite ? 'vtb_ncat22_pager_off' : 'vtb_gqc_pager_off';
+    // 共青春影院列表使用 /vodshow/；网飞猫筛选和分页页使用 /show/，两站都只匹配列表。
+    var LIST_PAGE = isNcatSite ? /^\/show\/[^/]+\.html$/i : /^\/vodshow\/[^/]+\.html$/i;
+    var NOT_LIST = isNcatSite ? '仅在网飞猫动漫列表页生效' : '仅在共青春影院的影片列表页生效';
     var eligible = LIST_PAGE.test(location.pathname);
     var list = null, marker = null, notice = null, action = null, next = null;
     var phase = eligible ? '正在识别影片列表…' : NOT_LIST;
@@ -6340,7 +6358,8 @@ return IndexedLedger;
     }
     function detailId(href, base) {
       try {
-        var u = new URL(href, base), m = u.pathname.match(/^\/neirong\/(\d+)\.html$/);
+        var u = new URL(href, base);
+        var m = u.pathname.match(isNcatSite ? /^\/detail\/(\d+)\.html$/ : /^\/neirong\/(\d+)\.html$/);
         return u.origin === location.origin && m ? m[1] : null;
       } catch (_) { return null; }
     }
@@ -6355,11 +6374,23 @@ return IndexedLedger;
       return found;
     }
     function findGroup(doc, base, expected) {
-      var groups = new Map(), anchors = doc.querySelectorAll('a[href*="/neirong/"]');
+      var groups = new Map();
+      var detailSelector = isNcatSite ? 'a[href*="/detail/"]' : 'a[href*="/neirong/"]';
+      var anchors = doc.querySelectorAll(detailSelector);
       for (var i = 0; i < anchors.length; i++) {
         var a = anchors[i], id = detailId(a.getAttribute('href'), base);
         if (!id) continue;
         var c = a.closest('li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box');
+        if (c && cardId(c, base) !== id) c = null;
+        if (!c && isNcatSite) {
+          var node = a.parentElement, depth = 0;
+          while (node && node !== doc.body && depth++ < 7) {
+            var image = node.querySelector('img, picture, [data-original], [data-src], [style*="background"]');
+            var cardText = String(node.innerText || node.textContent || '').replace(/\s+/g, '').trim();
+            if (image && cardText.length > 2 && cardId(node, base) === id) { c = node; break; }
+            node = node.parentElement;
+          }
+        }
         if (!c) continue;
         var li = c.closest('li');
         if (li && cardId(li, base) === id) c = li;
@@ -6532,7 +6563,7 @@ return IndexedLedger;
       win.addEventListener('scroll', function () { if (!nearEnd() && !paused) autoChain = 0; }, {passive:true});
       cfg();
     }
-    VTB_PAGER = {supported:eligible, status:status, load:function () { load(true); }, canLoad:function () { return !!(on() && eligible && list && list.isConnected && next && !busy && !ended); }, configure:cfg};
+    VTB_PAGER = {supported:eligible, site:isNcatSite ? 'ncat22' : 'gqc2', offKey:OFF, status:status, load:function () { load(true); }, canLoad:function () { return !!(on() && eligible && list && list.isConnected && next && !busy && !ended); }, configure:cfg};
     document.addEventListener('__vtb_pager_cfg__', cfg);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
@@ -8680,12 +8711,14 @@ return IndexedLedger;
     function pagerPanelHtml() {
       var api = pagerApi();
       if (!api || !api.supported) {
-        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果或共青春影院的影片列表页（/vodshow/）生效。');
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果、共青春影院（/vodshow/）或网飞猫动漫列表（/show/）生效。');
       }
       var google = !!VTB_GPAGER;
+      var ncat = !!(VTB_PAGER && VTB_PAGER.site === 'ncat22');
+      var pagerOffKey = google ? 'vtb_g_pager_off' : VTB_PAGER.offKey;
       return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
-        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : '共青春影院影片列表', '即时生效', 'blue') +
-        swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
+        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (ncat ? '网飞猫动漫列表' : '共青春影院影片列表'), '即时生效', 'blue') +
+        swRow(pagerOffKey, '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
         '<div class="vtb-tip vtb-bl-note">' + (google
@@ -8785,7 +8818,7 @@ return IndexedLedger;
 
         (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-blacklist" data-vtb-panel="blacklist" aria-labelledby="vtb-app-blacklist" hidden>' +
         panelHead('⊘', '影片黑名单', '只屏蔽自己标记的影片', '即时生效', 'rose') +
-        swRow('vtb_gqc_blacklist_off', '启用黑名单', '关闭后显示所有影片，不删除名单') +
+        swRow(VTB_BLACKLIST.offKey, '启用黑名单', '关闭后显示所有影片，不删除名单') +
         '<div class="vtb-tip vtb-bl-note">在影片列表卡片点击「屏蔽」，或在详情、播放页标记当前影片。按影片编号隐藏整部作品，不阻止直接访问。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="bl-current" id="vtb-bl-current">标记当前影片</button></div>' +
         '<div class="vtb-row"><div class="vtb-name">暂时显示已屏蔽影片<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
@@ -8795,7 +8828,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单，可先导出副本。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button>' +
         '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
-        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院生效。')) +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院或网飞猫生效。')) +
 
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
@@ -9147,7 +9180,7 @@ return IndexedLedger;
               VTB_UBL.scan();
               vtbToast(btnWasOff ? '已显示结果的屏蔽按钮' : '已隐藏结果的屏蔽按钮');
             } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
-          } else if (key === 'vtb_gqc_pager_off' && VTB_PAGER) {
+          } else if (VTB_PAGER && key === VTB_PAGER.offKey) {
             var pagerWasOff = lsGet(key, '0') === '1';
             try {
               if (pagerWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
@@ -9155,7 +9188,7 @@ return IndexedLedger;
               document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
               vtbToast(pagerWasOff ? '自动翻页已开启' : '自动翻页已暂停');
             } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
-          } else if (key === 'vtb_gqc_blacklist_off' && VTB_BLACKLIST) {
+          } else if (VTB_BLACKLIST && key === VTB_BLACKLIST.offKey) {
             var blWasOff = lsGet(key, '0') === '1';
             try {
               if (blWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
@@ -9267,11 +9300,11 @@ return IndexedLedger;
         else if (a === 'reset-all') {
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
            'hlsfix_hosts', 'hlsfix_debug', 'vtb_ball_y', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off',
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_ncat22_blacklist_off', 'vtb_ncat22_pager_off',
            'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
           ballReset();
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_ncat22_blacklist_off', 'vtb_ncat22_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
             var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
             if (btn) btn.classList.add('vtb-on');
           });
