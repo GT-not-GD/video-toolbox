@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.30.1
+// @version      3.31.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院与网飞猫（NCAT）的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）与嘀嗒影视的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -726,10 +726,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 安装：Tampermonkey → 新建或覆盖原「视频工具箱」脚本 → 粘贴本文件全部内容 → 保存，
  *       请同时禁用独立的 hlsfix / 变压器 / YT 原声 / Ad＄Guard YT 7Shield / Auto Scroll 等旧脚本或扩展。
  *       请保持 Tampermonkey「在 iframe 中也运行」为开启状态。
- * 影片黑名单（共青春影院 / 网飞猫）：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
+ * 影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视）：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
- * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/ 的影片列表页）：
+ * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/ 的影片列表页）：
  *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
@@ -1196,7 +1196,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.30.1';
+  var VTB_VERSION = '3.31.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1774,9 +1774,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   var host = '';
   try { host = win.location.hostname || ''; } catch (e) {}
-  // 影片黑名单与自动翻页支持的站点：gqc = 共青春影院（gqc2.top）；ncat = 网飞猫（ncat 加数字的 com/app 域名）。
+  // 影片黑名单与自动翻页支持的站点：gqc = 共青春影院（gqc2.top）；ncat = 网飞猫（ncat 加数字的 com/app 域名）；didahd = 嘀嗒影视（didahd 各域名）。
   var VTB_SITE = /^(?:www\.)?gqc2\.top$/i.test(host) ? 'gqc'
-    : (/^(?:www\.)?ncat\d*\.(?:com|app)$/i.test(host) ? 'ncat' : null);
+    : (/^(?:www\.)?ncat\d*\.(?:com|app)$/i.test(host) ? 'ncat'
+    : (/^(?:www\.)?didahd\.[a-z]{2,}$/i.test(host) ? 'didahd' : null));
   var isYouTubeDomain =
     /(^|\.)youtube\.com$/.test(host) ||
     /(^|\.)youtube-nocookie\.com$/.test(host) ||
@@ -5940,7 +5941,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     else initAutoScroll();
   })();
 
-  /* ═══════════ 模块G：影片黑名单（共青春影院 / 网飞猫） ═══════════ */
+  /* ═══════════ 模块G：影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视） ═══════════ */
   // 只适配用户指定域名；不做内容识别，不跨站传输或共享数据。
   // 影片黑名单直接用顶部的 CORE（以前这里复制了一份，升级时容易漏改）。
   var VTB_SYNC_CORE = CORE;
@@ -5998,13 +5999,16 @@ return IndexedLedger;
     if (!isTop || !VTB_SITE) return;
     var KEY = 'vtb_gqc_blacklist_v1', OFF = 'vtb_gqc_blacklist_off';
     // 云端快照按站点分池：各站影片编号空间不同，合并时不会互相串号（共青春影院沿用旧池 v1）。
-    var SYNC_POOL = VTB_SITE === 'ncat' ? 'ncat-v1' : undefined;
+    var SYNC_POOL = VTB_SITE === 'gqc' ? undefined : VTB_SITE + '-v1';
     // 各站链接样式：详情页链接用于识别列表卡片；播放页链接只用于「标记当前影片」。
-    var DETAIL_RE = VTB_SITE === 'ncat' ? /^\/detail\/(\d+)\.html$/i : /^\/neirong\/(\d+)\.html$/i;
-    var ANY_RE = VTB_SITE === 'ncat'
-      ? /^\/(?:detail\/(\d+)\.html|play\/(\d+)(?:-\d+)*\.html)$/i
-      : /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/i;
-    var TOKEN = VTB_SITE === 'ncat' ? '/detail/' : '/neirong/';
+    // 网飞猫与嘀嗒影视同为 MacCMS 风格链接（/detail/、/play/{id}-{线路}-{集}）。
+    var DETAIL_RE = VTB_SITE === 'gqc' ? /^\/neirong\/(\d+)\.html$/i : /^\/detail\/(\d+)\.html$/i;
+    var ANY_RE = VTB_SITE === 'gqc'
+      ? /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/i
+      : /^\/(?:detail\/(\d+)\.html|play\/(\d+)(?:-\d+)*\.html)$/i;
+    var TOKEN = VTB_SITE === 'gqc' ? '/neirong/' : '/detail/';
+    // 嘀嗒影视模板偶尔输出不带前导斜杠的相对链接，扫描时放宽一档。
+    var SCAN_SEL = VTB_SITE === 'didahd' ? 'a[href*="detail/"]' : 'a[href*="' + TOKEN + '"]';
     var cards = new Map(), scheduled = 0, preview = false; // 临时预览仅在当前页面有效
 
     function read() {
@@ -6035,6 +6039,10 @@ return IndexedLedger;
     function cleanTitle(text) {
       var t = String(text || '').replace(/[\u{1D400}-\u{1D7FF}]+/gu, ' ');
       if (VTB_SITE === 'ncat') t = t.replace(/可可影视\S*|[\w.-]*kekys[\w.-]*/gi, ' ');
+      if (VTB_SITE === 'didahd') {
+        // 播放页标题夹着线路名并以站名收尾（如「FX战士久留美 - 合集 - 嘀嗒影视」）；只剥连着分隔符的尾段。
+        t = t.replace(/(?:\s*[-–—|｜_]\s*(?:嘀嗒影视|合集|超清\S*|高清\S*|流畅\S*|独家\S*|蓝光\S*|极速\S*|线路\d*|网盘\S*))+\s*$/u, '');
+      }
       // 水印删掉后可能只剩标点碎片（如「. 凡人修仙传 .」里的点），一并清掉；夹在字词中间的标点保留。
       t = t.replace(/(?:^|\s)[.．·、,，:：;；~～\-—_]+(?=\s|$)/g, ' ');
       return t.replace(/\s+/g, ' ')
@@ -6055,15 +6063,15 @@ return IndexedLedger;
         if (idFromURL(a.href, true) !== id) continue;
         var img = a.querySelector('img');
         var name = (a.getAttribute('title') || (img && img.getAttribute('alt')) || '').trim();
-        if (VTB_SITE === 'ncat') name = cleanTitle(name);
+        if (VTB_SITE !== 'gqc') name = cleanTitle(name);
         if (name) return name.slice(0, 200);
         var t = (a.textContent || '').trim().replace(/\s+/g, ' ');
-        var noise = VTB_SITE === 'ncat'
-          ? /^(?:\d{4})?(?:更新|第\d|HD|BT|豆瓣|完结|全\d|\d+集|\d+话)/i
-          : /^(?:\d{4})?(?:更新|第\d|HD|完结|全\d|\d+集)/i;
+        var noise = VTB_SITE === 'gqc'
+          ? /^(?:\d{4})?(?:更新|第\d|HD|完结|全\d|\d+集)/i
+          : /^(?:\d{4})?(?:更新|第\d|HD|BT|豆瓣|完结|全\d|\d+集|\d+话|\d+(?:\.\d+)?分)/i;
         if (t && !noise.test(t)) fallback = t;
       }
-      var out = VTB_SITE === 'ncat' ? cleanTitle(fallback) : fallback;
+      var out = VTB_SITE === 'gqc' ? fallback : cleanTitle(fallback);
       return (out || '影片 #' + id).slice(0, 200);
     }
     function current() {
@@ -6072,8 +6080,8 @@ return IndexedLedger;
       var heading = document.querySelector('h1');
       var title = heading && (heading.textContent || '').trim();
       if (!title) title = (document.title || '').split(/[_|｜]/)[0].trim().replace(/第\d+集$/, '');
-      if (VTB_SITE === 'ncat') {
-        // h1 与标题都可能带水印或「-高清免费在线观看-网飞猫」后缀，取清理后更完整的一个。
+      if (VTB_SITE !== 'gqc') {
+        // h1 与标题都可能带水印或站点后缀（网飞猫「-高清免费在线观看-网飞猫」、嘀嗒影视「- 合集 - 嘀嗒影视」），取清理后更完整的一个。
         title = cleanTitle(heading && heading.textContent) || cleanTitle((document.title || '').split(/[_|｜]/)[0]);
       }
       return { id: id, title: (title || '影片 #' + id).slice(0, 200) };
@@ -6184,6 +6192,9 @@ return IndexedLedger;
       if (VTB_SITE === 'ncat') {
         // 网飞猫卡片必有标题栏或懒加载封面；详情页的「切换线路」等同页链接不算卡片。
         looksLikeCard = !!c.querySelector('.v-item-title, [data-original], [data-src]');
+      } else if (VTB_SITE === 'didahd') {
+        // 嘀嗒影视卡片必有懒加载封面锚点或图片；线路/剧集区是纯文本锚点（#playlist、/play/），不算卡片。
+        looksLikeCard = !!c.querySelector('.myui-vodlist__thumb, img, picture, [data-original], [data-src]');
       } else {
         looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src], [style*="background"]') ||
           c.querySelectorAll('a[href*="/neirong/"]').length > 1 ||
@@ -6270,7 +6281,7 @@ return IndexedLedger;
       var blocked = new Set((list || []).map(function (x) { return x.id; }));
       var seen = new Set();
       if (on) {
-        var links = document.querySelectorAll('a[href*="' + TOKEN + '"]');
+        var links = document.querySelectorAll(SCAN_SEL);
         for (var i = 0; i < links.length; i++) {
           var link = links[i], id = idFromURL(link.href, true);
           if (!id) continue;
@@ -6365,7 +6376,7 @@ return IndexedLedger;
     else initBlacklist();
   })();
 
-  /* ═══════════ 模块H：影片列表自动翻页（共青春影院 / 网飞猫） ═══════════ */
+  /* ═══════════ 模块H：影片列表自动翻页（共青春影院 / 网飞猫 / 嘀嗒影视） ═══════════ */
   var VTB_PAGER = null;
   (function () {
     var top = false;
@@ -6373,11 +6384,14 @@ return IndexedLedger;
     if (!top || !VTB_SITE) return;
     var OFF = 'vtb_gqc_pager_off';
     // 列表页：共青春影院在 /vodshow/ 下，网飞猫在 /show/ 下（频道、分类/地区/语言/年份/排序筛选都算），
-    // 详情页（/neirong/、/detail/、/play/）和搜索页不在其中，所以不参与翻页。
-    var LIST_PAGE = VTB_SITE === 'ncat' ? /^\/show\/[^/]+\.html$/i : /^\/vodshow\/[^/]+\.html$/i;
-    var DETAIL_RE = VTB_SITE === 'ncat' ? /^\/detail\/(\d+)\.html$/i : /^\/neirong\/(\d+)\.html$/i;
-    var TOKEN = VTB_SITE === 'ncat' ? '/detail/' : '/neirong/';
-    var NOT_LIST = VTB_SITE === 'ncat' ? '仅在网飞猫的影片列表页（/show/）生效' : '仅在共青春影院的影片列表页生效';
+    // 嘀嗒影视频道页在 /type/ 下（翻页跳 /show/）；详情页（/neirong/、/detail/、/play/）和搜索页不参与翻页。
+    var LIST_PAGE = VTB_SITE === 'didahd' ? /^\/(?:type\/\d+|show\/[^/]+)\.html$/i
+      : VTB_SITE === 'ncat' ? /^\/show\/[^/]+\.html$/i : /^\/vodshow\/[^/]+\.html$/i;
+    var DETAIL_RE = VTB_SITE === 'gqc' ? /^\/neirong\/(\d+)\.html$/i : /^\/detail\/(\d+)\.html$/i;
+    var TOKEN = VTB_SITE === 'gqc' ? '/neirong/' : '/detail/';
+    var LINK_SEL = VTB_SITE === 'didahd' ? 'a[href*="detail/"]' : 'a[href*="' + TOKEN + '"]';
+    var NOT_LIST = VTB_SITE === 'didahd' ? '仅在嘀嗒影视的影片列表页（/type/、/show/）生效'
+      : VTB_SITE === 'ncat' ? '仅在网飞猫的影片列表页（/show/）生效' : '仅在共青春影院的影片列表页生效';
     var eligible = LIST_PAGE.test(location.pathname);
     var list = null, marker = null, notice = null, action = null, next = null;
     var phase = eligible ? '正在识别影片列表…' : NOT_LIST;
@@ -6410,7 +6424,7 @@ return IndexedLedger;
       return found;
     }
     function findGroup(doc, base, expected) {
-      var groups = new Map(), anchors = doc.querySelectorAll('a[href*="' + TOKEN + '"]');
+      var groups = new Map(), anchors = doc.querySelectorAll(LINK_SEL);
       for (var i = 0; i < anchors.length; i++) {
         var a = anchors[i], id = detailId(a.getAttribute('href'), base);
         if (!id) continue;
@@ -6519,7 +6533,7 @@ return IndexedLedger;
               // 懒加载样式常把未处理的图藏起来（如 .lazyload{opacity:0}），直接点亮。
               try { n.classList.add('lazyloaded'); } catch (_) {}
             }
-            else if (!n.style.backgroundImage || n.style.backgroundImage === 'none') n.style.backgroundImage = 'url("' + src.replace(/["\\\n\r]/g, '') + '")';
+            else n.style.backgroundImage = 'url("' + src.replace(/["\\\n\r]/g, '') + '")';
           }
         }
       });
@@ -8778,11 +8792,11 @@ return IndexedLedger;
     function pagerPanelHtml() {
       var api = pagerApi();
       if (!api || !api.supported) {
-        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果页或影片列表页（共青春影院 /vodshow/、网飞猫 /show/）生效。');
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果页或影片列表页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/）生效。');
       }
       var google = !!VTB_GPAGER;
       return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
-        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (VTB_SITE === 'ncat' ? '网飞猫影片列表' : '共青春影院影片列表'), '即时生效', 'blue') +
+        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (VTB_SITE === 'didahd' ? '嘀嗒影视影片列表' : VTB_SITE === 'ncat' ? '网飞猫影片列表' : '共青春影院影片列表'), '即时生效', 'blue') +
         swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
@@ -8893,7 +8907,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单，可先导出副本。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button>' +
         '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
-        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院与网飞猫生效。')) +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院、网飞猫与嘀嗒影视生效。')) +
 
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
