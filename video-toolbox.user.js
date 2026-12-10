@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.6
+// @version      3.29.7
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1186,7 +1186,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.6';
+  var VTB_VERSION = '3.29.7';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -8049,7 +8049,7 @@ return IndexedLedger;
       for (var i = 0; i < targets.length; i++) {
         var section = targets[i], text = '';
         try { text = String(section.innerText || section.textContent || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase(); } catch (_) {}
-        if (/解锁更多会员专属福利|unlockmore(?:(?:channel)?members?(?:ship)?)(?:only)?(?:benefits|perks)/i.test(text)) matches.add(section);
+        if (/解锁更多会员专属福利|订阅会员方案.{0,30}获得更多福利|unlockmore(?:(?:channel)?members?(?:ship)?)(?:only)?(?:benefits|perks)/i.test(text)) matches.add(section);
       }
       // If nested supported containers both match, hide only the innermost one to avoid
       // accidentally collapsing an entire page section around the promo.
@@ -8765,7 +8765,7 @@ return IndexedLedger;
         swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
         swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
-        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起「解锁更多会员专属福利」推广区；列表上方两个按钮可切换影片筛选。</div>' +
+        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起会员福利推广区（如「解锁更多会员专属福利」「订阅会员方案，获得更多福利」）；列表上方两个按钮可切换影片筛选。</div>' +
         '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
         '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
