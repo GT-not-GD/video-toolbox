@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.29.7
+// @version      3.30.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院影片黑名单与动漫列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院与网飞猫（NCAT）的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -349,8 +349,11 @@ function buildWorker(request,token,folder,account,sha256){
   if(typeof folder!=='string'||!/^[\w-]{1,256}$/.test(folder))throw Error('Invalid authorized folder');
   if(typeof account!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(account))throw Error('Invalid Google account identifier');
   if(typeof sha256!=='function')throw Error('Hash implementation missing');
-  const drive=new DriveTransport(request,token), allowed=new Set(), ruleAllowed=new Set();
-  function keys(obj,expected){if(!obj||Array.isArray(obj)||typeof obj!=='object'||Object.keys(obj).sort().join(',')!==expected)throw Error('Invalid worker command');}
+  const drive=new DriveTransport(request,token), allowed=new Map(), ruleAllowed=new Set();
+  function keys(obj,expected,alt){if(!obj||Array.isArray(obj)||typeof obj!=='object'){throw Error('Invalid worker command');}const shape=Object.keys(obj).sort().join(',');if(shape!==expected&&shape!==alt)throw Error('Invalid worker command');}
+  // 影片黑名单快照按站点分池（appProperties 值区分）；旧命令不带池，沿用 v1 池。
+  const POOL_DEFAULT='v1';
+  function poolOf(cmd){if(cmd.pool===undefined)return POOL_DEFAULT;if(typeof cmd.pool!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(cmd.pool))throw Error('Invalid pool');return cmd.pool;}
   async function validatedSnapshot(doc,digest){
     if(!doc||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='operations,schema'||doc.schema!==SCHEMA)throw Error('Invalid backup');
     const ops=core.merge(doc.operations);const clean={schema:SCHEMA,operations:ops};
@@ -365,19 +368,22 @@ function buildWorker(request,token,folder,account,sha256){
     if(!command||typeof command.action!=='string')throw Error('Invalid worker command');
     if(command.action==='identity'){keys(command,'action');return {account,folder};}
     if(command.action==='list'){
-      keys(command,'action');const files=await drive.listSnapshots(folder);allowed.clear();
-      for(const f of files){if(!f.appProperties||f.appProperties.vtbSnapshot!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid backup metadata');allowed.add(f.id);}
-      return files.map(f=>({id:f.id,modifiedTime:f.modifiedTime||'',appProperties:{vtbSnapshot:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+      keys(command,'action','action,pool');const pool=poolOf(command);
+      const files=await drive.listSnapshots(folder,'vtbSnapshot',pool);
+      for(const f of files){if(!f.appProperties||f.appProperties.vtbSnapshot!==pool||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid backup metadata');allowed.set(f.id,pool);}
+      return files.map(f=>({id:f.id,modifiedTime:f.modifiedTime||'',appProperties:{vtbSnapshot:pool,vtbDigest:f.appProperties.vtbDigest}}));
     }
     if(command.action==='read'){
-      keys(command,'action,id');if(!allowed.has(command.id))throw Error('Backup is not in authorized folder');
-      const all=await drive.listSnapshots(folder),file=all.find(x=>x.id===command.id);
-      if(!file||!file.appProperties||file.appProperties.vtbSnapshot!=='v1')throw Error('Backup no longer in folder');
+      keys(command,'action,id','action,id,pool');const pool=poolOf(command);
+      if(allowed.get(command.id)!==pool)throw Error('Backup is not in authorized folder');
+      const all=await drive.listSnapshots(folder,'vtbSnapshot',pool),file=all.find(x=>x.id===command.id);
+      if(!file||!file.appProperties||file.appProperties.vtbSnapshot!==pool)throw Error('Backup no longer in folder');
       return validatedSnapshot(await drive.readSnapshot(command.id),file.appProperties.vtbDigest);
     }
     if(command.action==='create'){
-      keys(command,'action,digest,snapshot');const clean=await validatedSnapshot(command.snapshot,command.digest);
-      return drive.createSnapshot(folder,clean,command.digest);
+      keys(command,'action,digest,snapshot','action,digest,pool,snapshot');const pool=poolOf(command);
+      const clean=await validatedSnapshot(command.snapshot,command.digest);
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱备份',propKey:'vtbSnapshot',propValue:pool});
     }
     if(command.action==='rulesList'){
       keys(command,'action');const files=await drive.listSnapshots(folder,'vtbUbl','v1');ruleAllowed.clear();
@@ -399,7 +405,8 @@ function buildWorker(request,token,folder,account,sha256){
     }
     // 只允许删除本类型、本文件夹内的旧快照（用于清理过期的解除记录）。
     if(command.action==='delete'){
-      keys(command,'action,id');if(!allowed.has(command.id))throw Error('Backup is not in authorized folder');
+      keys(command,'action,id','action,id,pool');const pool=poolOf(command);
+      if(allowed.get(command.id)!==pool)throw Error('Backup is not in authorized folder');
       await drive.deleteSnapshot(command.id);allowed.delete(command.id);return {deleted:true};
     }
     if(command.action==='rulesDelete'){
@@ -587,15 +594,18 @@ async function recoverEdit(store,legacy){
  if(current===p.before&&current!==p.after)legacy.setItem(KEY,p.after);
  await store.transaction(s=>{if(JSON.stringify(s.pendingEdit)!==JSON.stringify(p)||legacy.getItem(KEY)!==p.after)throw Error('Pending edit changed');s.operations=p.operations;delete s.pendingEdit;});
 }
-function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
+function createSync({send,store,legacy,lock,sha256,actor,getResolution,pool}){
  if(typeof send!=='function'||!store||!legacy||typeof lock!=='function'||typeof sha256!=='function'||!/^[a-f0-9]{32}$/.test(actor))throw Error('Invalid sync setup');
+ if(pool!==undefined&&!(typeof pool==='string'&&/^[A-Za-z0-9_-]{1,40}$/.test(pool)))throw Error('Invalid sync pool');
+ // 云端快照按站点分池：只有同池（同网站）的快照会被读取、合并与清理；不带池的旧命令沿用 v1 池。
+ const call=(cmd)=>pool===undefined?send(cmd):send(Object.assign({},cmd,{pool}));
  let inflight=null;
  async function perform(){
   const identity=await send({action:'identity'});if(!identity||typeof identity.account!=='string'||typeof identity.folder!=='string')throw Error('Google identity unavailable');
-  const files=await send({action:'list'});if(!Array.isArray(files))throw Error('Cloud listing invalid');
+  const files=await call({action:'list'});if(!Array.isArray(files))throw Error('Cloud listing invalid');
   const logs=[];for(const f of files){
     if(!f||typeof f.id!=='string'||!f.appProperties||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Cloud metadata invalid');
-    const doc=await send({action:'read',id:f.id});if(!doc||doc.schema!==SCHEMA||!Array.isArray(doc.operations))throw Error('Cloud snapshot invalid');
+    const doc=await call({action:'read',id:f.id});if(!doc||doc.schema!==SCHEMA||!Array.isArray(doc.operations))throw Error('Cloud snapshot invalid');
     const ops=core.merge(doc.operations),canon={schema:SCHEMA,operations:ops};if(await sha256(JSON.stringify(canon))!==f.appProperties.vtbDigest)throw Error('Cloud snapshot checksum mismatch');logs.push(ops);
   }
   const remote=core.merge(...logs);
@@ -651,12 +661,12 @@ function createSync({send,store,legacy,lock,sha256,actor,getResolution}){
   const snapshot={schema:SCHEMA,operations:core.stamp(core.prune(operations,now-GRACE),backfillAt||now)};
   const digest=await sha256(JSON.stringify(snapshot));
   let created=null;
-  if(!files.some(f=>f.appProperties.vtbDigest===digest))created=await send({action:'create',snapshot,digest});
+  if(!files.some(f=>f.appProperties.vtbDigest===digest))created=await call({action:'create',snapshot,digest});
   // 旧快照可能还留着过期的解除记录，成功写入后只保留最新一份，避免它们被重新合并。
   for(const f of files){
     if(created&&f.id===created.id)continue;
     if(f.appProperties.vtbDigest===digest)continue;
-    try{await send({action:'delete',id:f.id});}catch(_){}
+    try{await call({action:'delete',id:f.id});}catch(_){}
   }
   // 解除记录已经上传：本地不再保留，同时把时钟下限抬高，避免新操作拿回旧编号。
   await lock(async()=>{
@@ -716,10 +726,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 安装：Tampermonkey → 新建或覆盖原「视频工具箱」脚本 → 粘贴本文件全部内容 → 保存，
  *       请同时禁用独立的 hlsfix / 变压器 / YT 原声 / Ad＄Guard YT 7Shield / Auto Scroll 等旧脚本或扩展。
  *       请保持 Tampermonkey「在 iframe 中也运行」为开启状态。
- * 共青春影院黑名单：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
+ * 影片黑名单（共青春影院 / 网飞猫）：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
- * 共青春影院自动翻页：在 /vodshow/ 影片列表页（电影、连续剧、综艺、动漫、分类/地区/年代筛选）生效，
+ * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/ 的影片列表页）：
  *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
@@ -1186,7 +1196,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.29.7';
+  var VTB_VERSION = '3.30.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1764,6 +1774,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   var host = '';
   try { host = win.location.hostname || ''; } catch (e) {}
+  // 影片黑名单与自动翻页支持的站点：gqc = 共青春影院（gqc2.top）；ncat = 网飞猫（ncat 加数字的 com/app 域名）。
+  var VTB_SITE = /^(?:www\.)?gqc2\.top$/i.test(host) ? 'gqc'
+    : (/^(?:www\.)?ncat\d*\.(?:com|app)$/i.test(host) ? 'ncat' : null);
   var isYouTubeDomain =
     /(^|\.)youtube\.com$/.test(host) ||
     /(^|\.)youtube-nocookie\.com$/.test(host) ||
@@ -5927,7 +5940,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     else initAutoScroll();
   })();
 
-  /* ═══════════ 模块G：共青春影院个人影片黑名单 ═══════════ */
+  /* ═══════════ 模块G：影片黑名单（共青春影院 / 网飞猫） ═══════════ */
   // 只适配用户指定域名；不做内容识别，不跨站传输或共享数据。
   // 影片黑名单直接用顶部的 CORE（以前这里复制了一份，升级时容易漏改）。
   var VTB_SYNC_CORE = CORE;
@@ -5982,8 +5995,16 @@ return IndexedLedger;
   (function () {
     var isTop = false;
     try { isTop = win.top === win; } catch (_) {}
-    if (!isTop || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
+    if (!isTop || !VTB_SITE) return;
     var KEY = 'vtb_gqc_blacklist_v1', OFF = 'vtb_gqc_blacklist_off';
+    // 云端快照按站点分池：各站影片编号空间不同，合并时不会互相串号（共青春影院沿用旧池 v1）。
+    var SYNC_POOL = VTB_SITE === 'ncat' ? 'ncat-v1' : undefined;
+    // 各站链接样式：详情页链接用于识别列表卡片；播放页链接只用于「标记当前影片」。
+    var DETAIL_RE = VTB_SITE === 'ncat' ? /^\/detail\/(\d+)\.html$/i : /^\/neirong\/(\d+)\.html$/i;
+    var ANY_RE = VTB_SITE === 'ncat'
+      ? /^\/(?:detail\/(\d+)\.html|play\/(\d+)(?:-\d+)*\.html)$/i
+      : /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/i;
+    var TOKEN = VTB_SITE === 'ncat' ? '/detail/' : '/neirong/';
     var cards = new Map(), scheduled = 0, preview = false; // 临时预览仅在当前页面有效
 
     function read() {
@@ -6005,23 +6026,45 @@ return IndexedLedger;
       try {
         var u = new URL(url, location.href);
         if (u.origin !== location.origin) return null;
-        var m = u.pathname.match(detailOnly ? /^\/neirong\/(\d+)\.html$/ : /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/);
+        var m = u.pathname.match(detailOnly ? DETAIL_RE : ANY_RE);
         return m ? (m[1] || m[2]) : null;
       } catch (_) { return null; }
     }
     function enabled() { return lsGet(OFF, '0') !== '1'; }
+    // 网飞猫的标题常混入防伪水印（数学字母数字符号）和来源标签；统一清掉再存进名单。
+    function cleanTitle(text) {
+      var t = String(text || '').replace(/[\u{1D400}-\u{1D7FF}]+/gu, ' ');
+      if (VTB_SITE === 'ncat') t = t.replace(/可可影视\S*|[\w.-]*kekys[\w.-]*/gi, ' ');
+      // 水印删掉后可能只剩标点碎片（如「. 凡人修仙传 .」里的点），一并清掉；夹在字词中间的标点保留。
+      t = t.replace(/(?:^|\s)[.．·、,，:：;；~～\-—_]+(?=\s|$)/g, ' ');
+      return t.replace(/\s+/g, ' ')
+        .replace(/[-_|\s]*(?:高清)?免费在线观看.*$/, '')
+        .replace(/\s*第\d+[集话季部]$/, '')
+        .trim();
+    }
     function findTitle(card, id) {
       var links = card.querySelectorAll('a[href]'), fallback = '';
+      if (VTB_SITE === 'ncat') {
+        // 网飞猫卡片有专门的标题栏，优先取它。
+        var box = card.querySelector('.v-item-title');
+        var name = box && cleanTitle(box.textContent);
+        if (name) return name.slice(0, 200);
+      }
       for (var i = 0; i < links.length; i++) {
         var a = links[i];
         if (idFromURL(a.href, true) !== id) continue;
         var img = a.querySelector('img');
         var name = (a.getAttribute('title') || (img && img.getAttribute('alt')) || '').trim();
+        if (VTB_SITE === 'ncat') name = cleanTitle(name);
         if (name) return name.slice(0, 200);
         var t = (a.textContent || '').trim().replace(/\s+/g, ' ');
-        if (t && !/^(?:\d{4})?(?:更新|第\d|HD|完结|全\d|\d+集)/i.test(t)) fallback = t;
+        var noise = VTB_SITE === 'ncat'
+          ? /^(?:\d{4})?(?:更新|第\d|HD|BT|豆瓣|完结|全\d|\d+集|\d+话)/i
+          : /^(?:\d{4})?(?:更新|第\d|HD|完结|全\d|\d+集)/i;
+        if (t && !noise.test(t)) fallback = t;
       }
-      return (fallback || '影片 #' + id).slice(0, 200);
+      var out = VTB_SITE === 'ncat' ? cleanTitle(fallback) : fallback;
+      return (out || '影片 #' + id).slice(0, 200);
     }
     function current() {
       var id = idFromURL(location.href, false);
@@ -6029,6 +6072,10 @@ return IndexedLedger;
       var heading = document.querySelector('h1');
       var title = heading && (heading.textContent || '').trim();
       if (!title) title = (document.title || '').split(/[_|｜]/)[0].trim().replace(/第\d+集$/, '');
+      if (VTB_SITE === 'ncat') {
+        // h1 与标题都可能带水印或「-高清免费在线观看-网飞猫」后缀，取清理后更完整的一个。
+        title = cleanTitle(heading && heading.textContent) || cleanTitle((document.title || '').split(/[_|｜]/)[0]);
+      }
       return { id: id, title: (title || '影片 #' + id).slice(0, 200) };
     }
     function tell() { try { document.dispatchEvent(new CustomEvent('__vtb_bl_change__')); } catch (_) {} }
@@ -6133,9 +6180,15 @@ return IndexedLedger;
       var id = cardId(c);
       if (!id) return null;
       var parent = c.parentElement;
-      var looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src], [style*="background"]') ||
-        c.querySelectorAll('a[href*="/neirong/"]').length > 1 ||
-        (parent && parent.querySelectorAll('a[href*="/neirong/"]').length > 1);
+      var looksLikeCard;
+      if (VTB_SITE === 'ncat') {
+        // 网飞猫卡片必有标题栏或懒加载封面；详情页的「切换线路」等同页链接不算卡片。
+        looksLikeCard = !!c.querySelector('.v-item-title, [data-original], [data-src]');
+      } else {
+        looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src], [style*="background"]') ||
+          c.querySelectorAll('a[href*="/neirong/"]').length > 1 ||
+          (parent && parent.querySelectorAll('a[href*="/neirong/"]').length > 1);
+      }
       return looksLikeCard ? c : null;
     }
     function clearHighlight(rec) {
@@ -6217,7 +6270,7 @@ return IndexedLedger;
       var blocked = new Set((list || []).map(function (x) { return x.id; }));
       var seen = new Set();
       if (on) {
-        var links = document.querySelectorAll('a[href*="/neirong/"]');
+        var links = document.querySelectorAll('a[href*="' + TOKEN + '"]');
         for (var i = 0; i < links.length; i++) {
           var link = links[i], id = idFromURL(link.href, true);
           if (!id) continue;
@@ -6292,7 +6345,7 @@ return IndexedLedger;
       function checkedSend(command){check();return send(command).then(function(result){check();return result;});}
       function locked(fn){return win.navigator.locks.request('vtb-blacklist-write-v1',async function(){check();return fn();});}
       function sha(text){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)).then(function(buf){return Array.from(new Uint8Array(buf),function(x){return x.toString(16).padStart(2,'0');}).join('');});}
-      onlineRun++;onlineEngine=LIVE.createSync({send:checkedSend,store:journal,legacy:localStorage,lock:locked,sha256:sha,actor:editActor(),getResolution:function(){return chosenResolution;}});
+      onlineRun++;onlineEngine=LIVE.createSync({send:checkedSend,store:journal,legacy:localStorage,lock:locked,sha256:sha,actor:editActor(),pool:SYNC_POOL,getResolution:function(){return chosenResolution;}});
       if(onlinePoll)clearInterval(onlinePoll);onlinePoll=setInterval(function(){queueOnlineSync(0);},60000);
       queueOnlineSync(0);
     };
@@ -6312,17 +6365,19 @@ return IndexedLedger;
     else initBlacklist();
   })();
 
-  /* ═══════════ 模块H：共青春影院影片列表自动翻页 ═══════════ */
+  /* ═══════════ 模块H：影片列表自动翻页（共青春影院 / 网飞猫） ═══════════ */
   var VTB_PAGER = null;
   (function () {
     var top = false;
     try { top = win.top === win; } catch (_) {}
-    if (!top || !/^(?:www\.)?gqc2\.top$/i.test(host)) return;
+    if (!top || !VTB_SITE) return;
     var OFF = 'vtb_gqc_pager_off';
-    // 苹果CMS 的列表页统一在 /vodshow/ 下：类型页、地区/年代筛选页都算，
-    // 详情页（/neirong/、/play/）和搜索页不在其中，所以不参与翻页。
-    var LIST_PAGE = /^\/vodshow\/[^/]+\.html$/i;
-    var NOT_LIST = '仅在共青春影院的影片列表页生效';
+    // 列表页：共青春影院在 /vodshow/ 下，网飞猫在 /show/ 下（频道、分类/地区/语言/年份/排序筛选都算），
+    // 详情页（/neirong/、/detail/、/play/）和搜索页不在其中，所以不参与翻页。
+    var LIST_PAGE = VTB_SITE === 'ncat' ? /^\/show\/[^/]+\.html$/i : /^\/vodshow\/[^/]+\.html$/i;
+    var DETAIL_RE = VTB_SITE === 'ncat' ? /^\/detail\/(\d+)\.html$/i : /^\/neirong\/(\d+)\.html$/i;
+    var TOKEN = VTB_SITE === 'ncat' ? '/detail/' : '/neirong/';
+    var NOT_LIST = VTB_SITE === 'ncat' ? '仅在网飞猫的影片列表页（/show/）生效' : '仅在共青春影院的影片列表页生效';
     var eligible = LIST_PAGE.test(location.pathname);
     var list = null, marker = null, notice = null, action = null, next = null;
     var phase = eligible ? '正在识别影片列表…' : NOT_LIST;
@@ -6340,7 +6395,7 @@ return IndexedLedger;
     }
     function detailId(href, base) {
       try {
-        var u = new URL(href, base), m = u.pathname.match(/^\/neirong\/(\d+)\.html$/);
+        var u = new URL(href, base), m = u.pathname.match(DETAIL_RE);
         return u.origin === location.origin && m ? m[1] : null;
       } catch (_) { return null; }
     }
@@ -6355,7 +6410,7 @@ return IndexedLedger;
       return found;
     }
     function findGroup(doc, base, expected) {
-      var groups = new Map(), anchors = doc.querySelectorAll('a[href*="/neirong/"]');
+      var groups = new Map(), anchors = doc.querySelectorAll('a[href*="' + TOKEN + '"]');
       for (var i = 0; i < anchors.length; i++) {
         var a = anchors[i], id = detailId(a.getAttribute('href'), base);
         if (!id) continue;
@@ -8680,11 +8735,11 @@ return IndexedLedger;
     function pagerPanelHtml() {
       var api = pagerApi();
       if (!api || !api.supported) {
-        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果或共青春影院的影片列表页（/vodshow/）生效。');
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果页或影片列表页（共青春影院 /vodshow/、网飞猫 /show/）生效。');
       }
       var google = !!VTB_GPAGER;
       return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
-        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : '共青春影院影片列表', '即时生效', 'blue') +
+        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (VTB_SITE === 'ncat' ? '网飞猫影片列表' : '共青春影院影片列表'), '即时生效', 'blue') +
         swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
@@ -8795,7 +8850,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单，可先导出副本。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button>' +
         '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
-        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院生效。')) +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院与网飞猫生效。')) +
 
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
@@ -8821,7 +8876,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
         (VTB_BLACKLIST || VTB_UBL ? '本页有可同步的数据时，也可以在这里手动同步。' : '本页没有可同步的数据时，这里只负责连接与续期，数据仍完整保存在本机。') +
         '</div>' +
-        '<div class="vtb-tip vtb-bl-note">合并规则：屏蔽与解除都带时间戳，按时间决定去留。解除记录上传成功后本地不再保留，云端保留 7 天；本机超过 7 天没同步、且云端更新时，直接以云端为准，旧规则不会被带回来。</div>' +
+        '<div class="vtb-tip vtb-bl-note">合并规则：屏蔽与解除都带时间戳，按时间决定去留。解除记录上传成功后本地不再保留，云端保留 7 天；本机超过 7 天没同步、且云端更新时，直接以云端为准，旧规则不会被带回来。影片黑名单按网站分开备份（各站影片编号不同，不会互相串号）。</div>' +
         '</section>') +
 
         pagerPanel +
