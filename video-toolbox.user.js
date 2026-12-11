@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.31.1
+// @version      3.32.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）与嘀嗒影视的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -19,28 +19,32 @@
 // @grant        window.close
 // @connect      www.googleapis.com
 // @sandbox      JavaScript
-// @require      https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js#sha256=cfc70cc9e9fc63d071919e087670abc760c8fd1bc889b88588026e4d22193bbe
+// @resource     vtb_hls https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js#sha256=cfc70cc9e9fc63d071919e087670abc760c8fd1bc889b88588026e4d22193bbe
 // @license      MIT
 // @grant        GM_removeValueChangeListener
+// @grant        GM_getResourceText
 // ==/UserScript==
 (function(){
 'use strict';
-const CORE=(function(){
-/* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
-
-const LIMIT=100000, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
+const OPLOG=(function(){
+/* 共享操作日志内核。CORE（影片黑名单）与 UBL（搜索屏蔽规则）的校验、合并、
+   时间戳调和、压缩与清理逻辑完全一致，只差数据字段、限额与报错文案——
+   差异通过 cfg 注入，同一套算法只维护一份。 */
+const MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
+function makeOpLog(cfg){
+const LIMIT=cfg.limit, err=cfg.err;
 function validate(op){
-  if(!op || typeof op!=='object' || Array.isArray(op)) throw Error('Invalid operation shape');
+  if(!op || typeof op!=='object' || Array.isArray(op)) throw Error(err.shape);
   const keys=Object.keys(op).sort().join(',');
-  if(keys!=='actor,clock,id,kind,title' && keys!=='actor,at,clock,id,kind,title') throw Error('Invalid operation shape');
-  if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id');
-  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
-  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
-  if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
-  if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title');
-  const out={actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title};
+  if(keys!==cfg.shape && keys!==cfg.shapeAt) throw Error(err.shape);
+  if(cfg.head) cfg.head(op);
+  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error(err.actor);
+  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error(err.clock);
+  if(!['add','remove'].includes(op.kind))throw Error(err.kind);
+  if(cfg.tail) cfg.tail(op);
+  const out=cfg.out(op);
   if(op.at!==undefined){
-    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error('Invalid timestamp');
+    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error(err.at);
     out.at=Math.round(op.at);
   }
   return out;
@@ -53,7 +57,7 @@ function sameOp(a,b){
 }
 function reconcile(prev,op){
   if(!prev||JSON.stringify(prev)===JSON.stringify(op))return op;
-  if(!sameOp(prev,op))throw Error('Operation identity collision');
+  if(!sameOp(prev,op))throw Error(err.collision);
   // 只是时间戳不同：有时间的优先，都有时间取更早的，各端算出的结果一致。
   if(!Number.isFinite(prev.at))return op;
   if(!Number.isFinite(op.at))return prev;
@@ -62,13 +66,13 @@ function reconcile(prev,op){
 function merge(...logs){
   const map=new Map();let count=0;
   for(const log of logs){
-    if(!Array.isArray(log))throw Error('Invalid operation log');
-    if(log.length>LIMIT)throw Error('Operation limit exceeded');
+    if(!Array.isArray(log))throw Error(err.log);
+    if(log.length>LIMIT)throw Error(err.limit);
     for(const raw of log){
-      if(++count>LIMIT*10)throw Error('Input limit exceeded');
+      if(++count>LIMIT*10)throw Error(err.input);
       const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key),next=reconcile(prev,op);
       map.set(key,next);
-      if(map.size>LIMIT)throw Error('Operation limit exceeded');
+      if(map.size>LIMIT)throw Error(err.limit);
     }
   }
   return [...map.values()].sort((a,b)=>a.clock-b.clock || (a.actor<b.actor?-1:a.actor>b.actor?1:0));
@@ -80,23 +84,23 @@ function stamp(log,base){
     return Number.isFinite(op.at)?op:Object.assign({},op,{at:b});
   });
 }
-function append(log,actor,id,kind,title,at,floor){
-  const safe=merge(log);let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
+/* append 公共内核：推进时钟、组装并校验新操作；字段拼装交给各实例的 build。 */
+function appendCore(safe,floor,at,build){
+  let max=Number.isSafeInteger(floor)&&floor>0?floor:0;
   for(const op of safe)max=Math.max(max,op.clock);
-  if(max>=MAX_CLOCK)throw Error('Clock exhausted');
-  const stamp=Number.isFinite(at)?Math.round(at):Date.now();
-  let op=validate({actor,clock:max+1,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200),at:stamp});
-  return merge(safe,[op]);
+  if(max>=MAX_CLOCK)throw Error(err.exhausted);
+  const ts=Number.isFinite(at)?Math.round(at):Date.now();
+  return merge(safe,[validate(build(max+1,ts))]);
 }
 function materialize(log){
   const latest=new Map();
-  for(const op of merge(log))latest.set(op.id,op);
-  return [...latest.values()].filter(x=>x.kind==='add').map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id));
+  for(const op of merge(log))latest.set(op[cfg.key],op);
+  return cfg.project([...latest.values()].filter(x=>x.kind==='add'));
 }
-/* 同一影片只保留最新一条操作：反复增删不会把日志撑大。 */
+/* 同一条目只保留最新一条操作：反复增删不会把日志撑大。 */
 function compact(log){
   const latest=new Map();
-  for(const op of merge(log))latest.set(op.id,op);
+  for(const op of merge(log))latest.set(op[cfg.key],op);
   return merge([...latest.values()]);
 }
 /* 清理“解除记录”（remove）：cutoff 之前（或 allRemoves 时全部）的解除记录直接丢弃。
@@ -109,94 +113,55 @@ function prune(log,cutoff,allRemoves){
   });
 }
 function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
-return {validate,merge,append,materialize,compact,prune,newest,stamp};
-
+return {validate,merge,stamp,materialize,compact,prune,newest,appendCore};
+}
+return makeOpLog;
+})();
+const CORE=(function(){
+/* Internal prototype only. No Google APIs, no user data, not integrated in userscript. */
+const api=OPLOG({
+  limit:100000,
+  shape:'actor,clock,id,kind,title',
+  shapeAt:'actor,at,clock,id,kind,title',
+  key:'id',
+  err:{shape:'Invalid operation shape',actor:'Invalid device id',clock:'Invalid clock',kind:'Invalid operation kind',at:'Invalid timestamp',log:'Invalid operation log',limit:'Operation limit exceeded',input:'Input limit exceeded',collision:'Operation identity collision',exhausted:'Clock exhausted'},
+  head:function(op){ if(typeof op.id!=='string'||!/^\d{1,32}$/.test(op.id))throw Error('Invalid video id'); },
+  tail:function(op){ if(typeof op.title!=='string'||op.title.length>200|| (op.kind==='remove'&&op.title!==''))throw Error('Invalid title'); },
+  out:function(op){ return {actor:op.actor,clock:op.clock,id:op.id,kind:op.kind,title:op.title}; },
+  project:function(adds){ return adds.map(x=>({id:x.id,title:x.title})).sort((a,b)=>a.id.localeCompare(b.id)); }
+});
+api.append=function(log,actor,id,kind,title,at,floor){
+  const safe=api.merge(log);
+  return api.appendCore(safe,floor,at,function(clock,ts){
+    return {actor,clock,id:String(id),kind,title:kind==='remove'?'':String(title||'影片 #'+id).slice(0,200),at:ts};
+  });
+};
+return api;
 })();
 const UBL=(function(){
 /* Internal prototype for search-result block rules (uBlacklist compatible text).
    Only additive/removal operations over rule lines; no network, no page data. */
-
-const LIMIT=20000, MAX_LINE=300, MAX_CLOCK=Number.MAX_SAFE_INTEGER-1, MAX_STAMP=4102444800000;
-const SHAPE='actor,clock,kind,line', SHAPE_AT='actor,at,clock,kind,line';
-function validate(op){
-  if(!op||typeof op!=='object'||Array.isArray(op))throw Error('Invalid rule operation');
-  const keys=Object.keys(op).sort().join(',');
-  if(keys!==SHAPE&&keys!==SHAPE_AT)throw Error('Invalid rule operation');
-  if(typeof op.actor!=='string'||!/^[a-f0-9]{32}$/.test(op.actor))throw Error('Invalid device id');
-  if(!Number.isSafeInteger(op.clock)||op.clock<1||op.clock>MAX_CLOCK)throw Error('Invalid clock');
-  if(!['add','remove'].includes(op.kind))throw Error('Invalid operation kind');
-  if(typeof op.line!=='string'||!op.line||op.line.length>MAX_LINE)throw Error('Invalid rule line');
-  const out={actor:op.actor,clock:op.clock,kind:op.kind,line:op.line};
-  if(op.at!==undefined){
-    if(!Number.isFinite(op.at)||op.at<0||op.at>MAX_STAMP)throw Error('Invalid timestamp');
-    out.at=Math.round(op.at);
-  }
-  return out;
-}
-/* 同一条规则操作除时间戳外是否一致（升级补录时间后，新旧副本会同时出现）。 */
-function sameOp(a,b){
-  const x=Object.assign({},a),y=Object.assign({},b);
-  delete x.at;delete y.at;
-  return JSON.stringify(x)===JSON.stringify(y);
-}
-function reconcile(prev,op){
-  if(!prev||JSON.stringify(prev)===JSON.stringify(op))return op;
-  if(!sameOp(prev,op))throw Error('Rule operation collision');
-  if(!Number.isFinite(prev.at))return op;
-  if(!Number.isFinite(op.at))return prev;
-  return prev.at<=op.at?prev:op;
-}
-function merge(...logs){
-  const map=new Map();let count=0;
-  for(const log of logs){
-    if(!Array.isArray(log))throw Error('Invalid rule log');
-    if(log.length>LIMIT)throw Error('Rule operation limit exceeded');
-    for(const raw of log){
-      if(++count>LIMIT*10)throw Error('Input limit exceeded');
-      const op=validate(raw),key=op.actor+':'+op.clock,prev=map.get(key),next=reconcile(prev,op);
-      map.set(key,next);
-      if(map.size>LIMIT)throw Error('Rule operation limit exceeded');
-    }
-  }
-  return [...map.values()].sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0));
-}
-/* 给没有时间戳的旧规则记录补一个时间（同一次升级内保持稳定）。 */
-function stamp(log,base){
-  const b=Number.isFinite(base)?Math.round(base):Date.now();
-  return merge(log).map(function(op){
-    return Number.isFinite(op.at)?op:Object.assign({},op,{at:b});
+const MAX_LINE=300;
+const api=OPLOG({
+  limit:20000,
+  shape:'actor,clock,kind,line',
+  shapeAt:'actor,at,clock,kind,line',
+  key:'line',
+  err:{shape:'Invalid rule operation',actor:'Invalid device id',clock:'Invalid clock',kind:'Invalid operation kind',at:'Invalid timestamp',log:'Invalid rule log',limit:'Rule operation limit exceeded',input:'Input limit exceeded',collision:'Rule operation collision',exhausted:'Clock exhausted'},
+  tail:function(op){ if(typeof op.line!=='string'||!op.line||op.line.length>MAX_LINE)throw Error('Invalid rule line'); },
+  out:function(op){ return {actor:op.actor,clock:op.clock,kind:op.kind,line:op.line}; },
+  project:function(adds){ return adds.map(x=>x.line); }
+});
+api.append=function(log,actor,kind,line,at){
+  const safe=api.merge(log);
+  return api.appendCore(safe,0,at,function(clock,ts){
+    return {actor,clock,kind,line:String(line),at:ts};
   });
-}
-function append(log,actor,kind,line,at){
-  const safe=merge(log);let max=0;
-  for(const op of safe)max=Math.max(max,op.clock);
-  if(max>=MAX_CLOCK)throw Error('Clock exhausted');
-  const stamp=Number.isFinite(at)?Math.round(at):Date.now();
-  return merge(safe,[validate({actor,clock:max+1,kind,line:String(line),at:stamp})]);
-}
-function materialize(log){
-  const latest=new Map();
-  for(const op of merge(log))latest.set(op.line,op);
-  return [...latest.values()].filter(x=>x.kind==='add').map(x=>x.line);
-}
-/* 同一行规则只保留最新一条操作；反复屏蔽/解除不会累积。 */
-function compact(log){
-  const latest=new Map();
-  for(const op of merge(log))latest.set(op.line,op);
-  return merge([...latest.values()]);
-}
-/* 丢弃 cutoff 之前（或全部）的解除记录；没时间戳的旧记录保留。 */
-function prune(log,cutoff,allRemoves){
-  return compact(log).filter(function(op){
-    if(op.kind!=='remove')return true;
-    if(allRemoves===true)return false;
-    return !(Number.isFinite(op.at)&&Number.isFinite(cutoff)&&op.at<=cutoff);
-  });
-}
-function newest(log){const safe=merge(log);return safe.length?safe[safe.length-1].clock:0;}
-return {validate,merge,append,materialize,compact,prune,newest,stamp,LIMIT,MAX_LINE};
-
+};
+api.LIMIT=20000; api.MAX_LINE=MAX_LINE;
+return api;
 })();
+
 const DRIVE=(function(){
 /* Internal Drive transport prototype. No network unless a request adapter is supplied. */
 
@@ -689,30 +654,38 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
 /*
  * ───────── 使用说明 ─────────
- * 看视频与长网页全家桶，一个脚本搞定六件事：
- *   A 破音修复 —— 自动把站内过旧的 hls.js（<1.6.0）换成新版，根治
+ * 看视频与长网页全家桶，按代码中的模块编号：
+ *   A 破音修复 + 声音守护 + 屏幕常亮 —— 自动把站内过旧的 hls.js（<1.6.0）换成新版，根治
  *     「机器人声 / 声音发哑」（Chromium bug 428740130）；若替换失败，
- *     「声音守护」会实时监听音频，一跑调就自动重建解码，无需刷新。
- *   B 屏幕常亮 —— 视频播放时自动保持屏幕常亮，暂停/结束自动释放。
- *   C 画面调整 —— 在设置抽屉里调：缩放 / 拉伸 / 位移 / 旋转 / 翻转（含内嵌框视频）。
- *   D YT 原声 —— YouTube 上强制播放创作者原始音轨，关闭 AI 自动配音。
+ *     「声音守护」会实时监听音频，一跑调就自动重建解码，无需刷新；
+ *     视频播放时自动保持屏幕常亮，暂停/结束自动释放。
+ *     hls.js 存为 @resource 按需求值（白名单视频站启动时、或站点交出旧版 Hls 时），
+ *     不再用 @require 在每个页面全量求值 624KB。
+ *   B 画面调整 —— 在设置抽屉里调：缩放 / 拉伸 / 位移 / 旋转 / 翻转（含内嵌框视频）。
+ *   C YT 原声 —— YouTube 上强制播放创作者原始音轨，关闭 AI 自动配音。
  *   E YT 去广告 —— 同步 2026-12 AdGuard BaseFilter 与 uBlock Origin quick-fixes 最新上游规则：
  *     支持 oAEBogYBLg (oaeb) + eAFgAQ 参数轮转、SABR 0x0 假缓冲秒级恢复（无需强跳 RD 电台）、
  *     XHR/Fetch/PBJ/resolve_url 响应裁剪、SSAP 服务端拼接广告跳过、沙盒 iframe 防绕过与原生 toString 伪装。
  *   F 自动滚屏（Auto Scroll 增强版）—— 全站智能悬浮「↑ 回顶部 / ↓ 回底部」双按钮：
  *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
  *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
- * 生效范围：A·B·C·F 全站生效（YouTube 原生流自动跳过 hls 替换）；D·E·M 仅在 YouTube 生效。
+ *   G 影片黑名单 / H 影片列表自动翻页 —— 共青春影院、网飞猫与嘀嗒影视（见下）。
+ *   I~K Google 工具 —— 搜索页公共层、uBlacklist 式搜索屏蔽、结果无限翻页（见下）。
+ *   L 云端连接 —— Google Drive 一次授权、整个浏览器复用（见下）。
+ *   M 影院模式网页全屏 / N 首页过滤 —— 仅 YouTube（见下）。
+ *   D 设置中心 —— 悬浮球 + 设置抽屉；另有 Arena AI 组件：自动点「继续工作」与 txt.jpg 输入框（仅 arena.ai）。
+ * 生效范围：A·B·F 全站生效（YouTube 原生流自动跳过 hls 替换）；C·E·M·N 仅在 YouTube 生效；
+ *   G·H 仅在三个影片站，I~K 仅在 Google 搜索页，Arena 组件仅在 arena.ai 生效。
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
- * YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满第一屏，继续往下滚就能看到简介和评论区；
+ * 模块 M · YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满第一屏，继续往下滚就能看到简介和评论区；
  *   新版 full-bleed 布局会把 title/简介叠在画面上，这里统一改回「播放器在上、简介评论在下」的排版；
  *   顶栏隐藏、鼠标移到顶部才出现，Esc 临时退出（再点一次影院模式即恢复）。
  *   配置键：vtb_yt_webfs_off（值为 1 关闭）。
- * YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
+ * 模块 N · YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
  *   列表上方只留「显示看过的 / 显示会员专享」两个按钮（不再显示统计文字），点一下可临时显示。
  *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
  *
- * 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
+ * 模块 D · 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
  *   每个功能的开关和详细设置均在对应面板中，运行状态与调试位于「状态调试」。
  *   抽屉顶部「显示全部功能」开关：默认隐藏当前网页不适用的图标，需要时点开即可显示全部。
  *   圆球平时有一半藏在浏览器右边，鼠标靠近时慢慢滑出来（不放大），点一下就展开设置；
@@ -1196,7 +1169,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.31.1';
+  var VTB_VERSION = '3.32.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1237,7 +1210,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     function matchesLabel(el) {
       var labels = [];
       try {
-        labels.push(el.innerText, el.textContent, el.value, el.getAttribute('aria-label'), el.title);
+        // 不用 innerText：它强制同步布局，流式输出时每个控件都算一遍会把主线程拖垮。
+        labels.push(el.textContent, el.value, el.getAttribute('aria-label'), el.title);
       } catch (_) {}
       for (var i = 0; i < labels.length; i++) {
         var normalized = String(labels[i] || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase();
@@ -1262,17 +1236,22 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       observedRoots.add(root);
       try { observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'style', 'class'] }); } catch (_) {}
     }
+    var CONTROL_SEL = 'button, [role="button"], input[type="button"], input[type="submit"], [tabindex="0"]';
+    function checkControl(control) {
+      if (!matchesLabel(control)) return;
+      if (!visible(control)) { clicked.delete(control); return; }
+      if (!clicked.has(control)) triggerClick(control);
+      try { if (control.shadowRoot) scanShadowTree(control.shadowRoot); } catch (_) {}
+    }
     function scanRoot(root) {
-      var controls;
-      try { controls = root.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"], [tabindex="0"]'); }
-      catch (_) { return; }
-      for (var i = 0; i < controls.length; i++) {
-        var control = controls[i];
-        if (!matchesLabel(control)) continue;
-        if (!visible(control)) { clicked.delete(control); continue; }
-        if (!clicked.has(control)) triggerClick(control);
-        try { if (control.shadowRoot) scanShadowTree(control.shadowRoot); } catch (_) {}
-      }
+      var controls = [];
+      try {
+        // 增量扫描的根节点可能本身就是控件（aria-label / 文案就地变更），querySelectorAll 不含根。
+        if (root.nodeType === 1 && root.matches && root.matches(CONTROL_SEL)) controls.push(root);
+        var found = root.querySelectorAll(CONTROL_SEL);
+        for (var f = 0; f < found.length; f++) controls.push(found[f]);
+      } catch (_) { return; }
+      for (var i = 0; i < controls.length; i++) checkControl(controls[i]);
       // 捕捉非语义按钮实现：只将精确文案的文本节点交给最近的按钮/可点击祖先。
       try {
         var walker = document.createTreeWalker(root, win.NodeFilter ? win.NodeFilter.SHOW_TEXT : 4);
@@ -1307,10 +1286,61 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
         try { if (all[i].shadowRoot) scanShadowTree(all[i].shadowRoot); } catch (_) {}
       }
     }
-    try { observer = new MutationObserver(scan); } catch (_) { return; }
+    // 扫描合流：AI 流式输出会连发 mutation，逐条全量扫会把主线程打满。
+    // 变更只扫增量子树并按 150ms 节流合并；全量扫描降级为定时兜底。
+    var scanTimer = 0, lastScanAt = 0, fullScanQueued = false;
+    var scopedRoots = new Set();
+    function scheduleScan(root, full) {
+      if (full || !root) fullScanQueued = true;
+      else if (root.nodeType === 9) fullScanQueued = true;
+      else if (root.nodeType === 1) scopedRoots.add(root);
+      else return;
+      if (scanTimer) return;
+      var wait = Math.max(0, 150 - (Date.now() - lastScanAt));
+      scanTimer = win.setTimeout(runScan, wait);
+    }
+    function runScan() {
+      scanTimer = 0;
+      lastScanAt = Date.now();
+      var full = fullScanQueued;
+      var roots = Array.prototype.slice.call(scopedRoots);
+      fullScanQueued = false;
+      scopedRoots.clear();
+      if (full) { scan(); return; }
+      for (var i = 0; i < roots.length; i++) {
+        var root = roots[i];
+        try {
+          if (!root.isConnected) continue;
+          scanRoot(root);
+          var all = root.querySelectorAll('*');
+          for (var j = 0; j < all.length; j++) {
+            try { if (all[j].shadowRoot) scanShadowTree(all[j].shadowRoot); } catch (_) {}
+          }
+        } catch (_) {}
+      }
+    }
+    try {
+      observer = new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var rec = records[i];
+          if (rec.type === 'childList') {
+            var added = rec.addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var n = added[j];
+              if (n.nodeType === 1) scheduleScan(n);
+              else if (n.nodeType === 3 && n.parentElement) scheduleScan(n.parentElement);
+            }
+          } else if (rec.type === 'characterData') {
+            if (rec.target && rec.target.parentElement) scheduleScan(rec.target.parentElement);
+          } else if (rec.type === 'attributes' && rec.target) {
+            scheduleScan(rec.target);
+          }
+        }
+      });
+    } catch (_) { return; }
     scan();
     // 低频兜底：部分 SPA 在元素插入后才挂开放 ShadowRoot，普通 DOM 观察器收不到该动作。
-    try { win.setInterval(function () { if (!document.hidden) scan(); }, 1200); } catch (_) {}
+    try { win.setInterval(function () { if (!document.hidden) scheduleScan(null, true); }, 1200); } catch (_) {}
   })();
 
   // Arena AI：提供一个独立的复制输入框，将文本装入名为 txt.jpg 的纯文本文件并交给原生附件控件。
@@ -2178,7 +2208,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     'use strict';
 
     var MIN_VERSION = '1.6.0';
-    var NEW_HLS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+    // 与 @resource 的 vtb_hls 钉同一版本，避免「重写的站点」与「沙盒里接管的库」版本漂移。
+    var NEW_HLS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js';
     var DEFAULT_HOSTS = [
       'gqc2.top',
       'play.gqc.ink',
@@ -2225,20 +2256,39 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     }
 
     /* ── 第 1 层：接管 Hls 全局，升级旧版（YouTube 使用自有 DASH/SABR，无需挂载以免污染 createElement）── */
+    /* hls.js 不再用 @require 在每个页面无条件求值（约 624KB）：改存为 @resource，
+       只在两类时机读取并求值——①白名单视频站启动时；②站点交出旧版 Hls 时。
+       读的是脚本管理器本地存储，不产生网络请求；拿不到资源时各层都能安全降级。 */
     var NEW_HLS = null;
-    if (!HLSFIX_OFF && !isYouTubeDomain) {
-      try {
-        NEW_HLS = (typeof Hls !== 'undefined' && Hls && Hls.version && verAtLeast(Hls.version, MIN_VERSION)) ? Hls : null;
-      } catch (e) {}
-    }
     var A = {
-      newVer: NEW_HLS ? NEW_HLS.version : null,
+      newVer: null,
       takenOver: false,
       intercepted: 0,
       lastBlocked: null,
       skippedYt: isYouTubeDomain
     };
     vtbSet('a', A);
+    function ensureNewHls() {
+      if (NEW_HLS) return NEW_HLS;
+      if (HLSFIX_OFF || isYouTubeDomain) return null;
+      try {
+        var text = (typeof GM_getResourceText === 'function') ? GM_getResourceText('vtb_hls') : null;
+        if (text && text.length > 500000) {
+          (0, eval)(text); // UMD 无 module/exports 时把构造器挂到沙盒 globalThis.Hls
+          var cls = (typeof Hls !== 'undefined' && Hls && Hls.version && verAtLeast(Hls.version, MIN_VERSION)) ? Hls : null;
+          if (cls) {
+            NEW_HLS = cls;
+            log('按需加载新版 hls.js v' + cls.version);
+            A.newVer = cls.version;
+            A.resourceMissing = false;
+            vtbSet('a', A);
+          }
+        }
+      } catch (e) { log('按需加载 hls.js 失败', e); }
+      if (!NEW_HLS && !A.resourceMissing) { A.resourceMissing = true; vtbSet('a', A); }
+      return NEW_HLS;
+    }
+    if (!HLSFIX_OFF && !isYouTubeDomain && hostEnabled()) ensureNewHls();
 
     var instances = [];
     function makeWrapper(Cls) {
@@ -2253,26 +2303,45 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       return Wrapped;
     }
 
-    if (NEW_HLS) {
+    var canHook = !HLSFIX_OFF && !isYouTubeDomain;
+    if (canHook) {
       try {
-        var current = makeWrapper(NEW_HLS);
+        var current = NEW_HLS ? makeWrapper(NEW_HLS) : null;
+        var siteOwns = false;
         Object.defineProperty(win, 'Hls', {
           configurable: true,
-          get: function () { return current; },
+          get: function () {
+            // 站点读取时才按需加载（本地存储求值，同步完成），拿到后补上接管包装。
+            if (!current && !siteOwns) { ensureNewHls(); if (NEW_HLS) current = makeWrapper(NEW_HLS); }
+            return current;
+          },
           set: function (v) {
             if (v && v.version && verAtLeast(v.version, MIN_VERSION)) {
               current = makeWrapper(v);
+              siteOwns = true;
               log('站点自带新版 hls.js v' + v.version + '，直接接管使用');
               A.siteVer = v.version; vtbSet('a', A);
             } else if (v && v.version) {
-              log('已拦截站点旧版 hls.js v' + v.version + '，改用新版 v' + NEW_HLS.version);
-              A.intercepted++; A.lastBlocked = v.version; vtbSet('a', A);
+              var repl = ensureNewHls();
+              if (repl) {
+                if (!current) current = makeWrapper(repl);
+                siteOwns = true;
+                log('已拦截站点旧版 hls.js v' + v.version + '，改用新版 v' + repl.version);
+                A.intercepted++; A.lastBlocked = v.version; vtbSet('a', A);
+              } else {
+                // 新版资源不可用：保留站点自带旧版，至少不把 window.Hls 变成 null 引发崩溃。
+                current = v;
+                siteOwns = true;
+                log('站点旧版 hls.js v' + v.version + '（新版资源不可用，原样保留）');
+                A.siteVer = v.version; vtbSet('a', A);
+              }
             } else {
               current = v;
+              siteOwns = true;
             }
           }
         });
-        log('hls 升级层就绪，预载新版 hls.js v' + NEW_HLS.version);
+        log('hls 升级层就绪' + (NEW_HLS ? '，预载新版 hls.js v' + NEW_HLS.version : '（新版按需加载）'));
         A.takenOver = true; vtbSet('a', A);
       } catch (e) {
         log('接管 window.Hls 失败，降级为仅声音守护', e);
@@ -2289,13 +2358,13 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     }
     function shouldRewrite(u) {
       if (!u || !HLS_FILE_RE.test(u)) return false;
-      if (u.indexOf('hls.js@1/') >= 0) return false;
+      if (/hls\.js@\d/i.test(u)) return false; // 已指向本脚本托管的 @resource 版本
       var ver = versionFromUrl(u);
       if (ver) return !verAtLeast(ver, MIN_VERSION);
       return true;
     }
 
-    if (NEW_HLS) {
+    if (canHook) {
       var origCreate = document.createElement.bind(document);
       document.createElement = function (tag) {
         var el = origCreate.apply(null, arguments);
@@ -2361,15 +2430,50 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       patchMediaSource();
       log('声音守护已启动');
       vtbSet('a', { watchdog: true });
-      NATIVE.setInterval(function () {
+      // 扫描自适应：页面有视频时 1s 一轮，空闲退避到 5s；新视频由 playing 事件即时登记。
+      var wdTimer = 0;
+      function watchdogScan() {
+        wdTimer = 0;
+        var count = 0;
         try {
           var vids = document.getElementsByTagName('video');
-          for (var i = 0; i < vids.length; i++) ensureVideo(vids[i]);
+          for (var i = 0; i < vids.length; i++) { ensureVideo(vids[i]); count++; }
         } catch (e) {}
-      }, 1000);
+        wdTimer = NATIVE.setTimeout(watchdogScan, count ? 1000 : 5000);
+      }
+      try {
+        document.addEventListener('playing', function (e) {
+          if (e.target && e.target.tagName === 'VIDEO') ensureVideo(e.target);
+        }, true);
+      } catch (e) {}
+      watchdogScan();
     }
     var hooked = (typeof WeakMap === 'function') ? new WeakMap() : null;
     var taps = (typeof WeakMap === 'function') ? new WeakMap() : null;
+    // 单一共享采样器：以前每个视频各挂一个 250ms 定时器，视频销毁后定时器与
+    // AudioContext 仍被闭包持有，长会话会累积泄漏。现在统一登记、断开即回收。
+    var tapTicker = 0;
+    var activeTaps = (typeof Set === 'function') ? new Set() : null;
+    function startTapTicker() {
+      if (!activeTaps || tapTicker) return;
+      tapTicker = NATIVE.setInterval(function () {
+        activeTaps.forEach(function (entry) {
+          var alive = false;
+          try { alive = entry.v.isConnected; } catch (e) { alive = false; }
+          if (!alive) {
+            try { if (entry.st && entry.st.ctx && entry.st.ctx.state !== 'closed') entry.st.ctx.close(); } catch (e2) {}
+            activeTaps.delete(entry);
+            try { if (taps) taps.delete(entry.v); } catch (e3) {}
+            return;
+          }
+          try { sample(entry.v, entry.st); } catch (e4) {}
+        });
+        if (!activeTaps.size && tapTicker) {
+          NATIVE.clearInterval(tapTicker);
+          tapTicker = 0;
+        }
+      }, 250);
+    }
     function ensureVideo(v) {
       if (!hooked || !taps) return;
       var info = hooked.get(v);
@@ -2413,7 +2517,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
         var kick = function () { try { if (ctx.state === 'suspended') ctx.resume(); } catch (e) {} };
         v.addEventListener('playing', kick);
         kick();
-        NATIVE.setInterval(function () { sample(v, st2); }, 250);
+        if (activeTaps) { activeTaps.add({ v: v, st: st2 }); startTapTicker(); }
         log('已开始监听该视频的声音');
       } catch (e) {
         taps.set(v, 'failed');
@@ -2739,7 +2843,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
       patchMediaSource();
       startWatchdog();
     }
-    if (!NEW_HLS && !HLSFIX_OFF && !isYouTubeDomain) {
+    if (!NEW_HLS && !HLSFIX_OFF && !isYouTubeDomain && hostEnabled()) {
       var polls = 0;
       var pollTimer = NATIVE.setInterval(function () {
         polls++;
@@ -2880,8 +2984,25 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     function initB() {
       try { if (win.__vtbb_init__) return; win.__vtbb_init__ = 1; } catch (e) {}
       try { win.addEventListener('yt-navigate-finish', () => { T = def(); updateStatus(); }); } catch (e) {}
-      NATIVE.setInterval(tick, 800);
+      // 轮询自适应：找到视频时 800ms 一轮；连续空结果退避到 4s，playing 事件立即拉回快节奏。
+      var missTicks = 0, pollTimer = 0;
+      function schedulePoll(delay) {
+        if (pollTimer) NATIVE.clearTimeout(pollTimer);
+        pollTimer = NATIVE.setTimeout(runPoll, delay);
+      }
+      function runPoll() {
+        pollTimer = 0;
+        bindVideo();
+        if (currentVideo) { missTicks = 0; schedulePoll(800); }
+        else { missTicks++; schedulePoll(missTicks >= 3 ? 4000 : 800); }
+      }
+      try {
+        document.addEventListener('playing', function (e) {
+          if (e.target && e.target.tagName === 'VIDEO') { missTicks = 0; schedulePoll(0); }
+        }, true);
+      } catch (e) {}
       tick();
+      schedulePoll(800);
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initB);
     else initB();
@@ -8113,6 +8234,10 @@ return IndexedLedger;
     var bar = null, chips = {}, timer = null, lastSig = '';
     var counts = { watched: 0, members: 0 };
     var promoSections = new Set();
+    // 分类结果缓存：hasMembers 要 innerText + 全子树 shadow 遍历，每 1.2s 对全页卡片重算是首页最贵的热点。
+    // 由 MutationObserver 定向失效（只认卡片/推广区里的增删），空闲时定时扫描近乎零成本。
+    var cardCache = new Map();
+    var promoCache = null;
 
     var CSS =
       '.vtb-yth-hidden{display:none!important;}' +
@@ -8209,7 +8334,8 @@ return IndexedLedger;
       return matches;
     }
     function applyMembershipPromoFilter() {
-      var next = findMembershipPromoSections();
+      if (!promoCache) promoCache = findMembershipPromoSections();
+      var next = promoCache;
       promoSections.forEach(function (section) {
         if (!next.has(section)) { try { section.classList.remove('vtb-yth-hidden'); } catch (_) {} }
       });
@@ -8279,7 +8405,9 @@ return IndexedLedger;
       var cw = 0, cm = 0;
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
-        var watched = hasWatched(it), member = hasMembers(it);
+        var cached = cardCache.get(it);
+        if (!cached) { cached = { watched: hasWatched(it), member: hasMembers(it) }; cardCache.set(it, cached); }
+        var watched = cached.watched, member = cached.member;
         // 计数与当前开关无关：设置面板里要能报告本页各有多少个。
         if (watched) cw++;
         if (member) cm++;
@@ -8295,6 +8423,7 @@ return IndexedLedger;
     function teardown() {
       if (bar && bar.parentNode) { try { bar.parentNode.removeChild(bar); } catch (_) {} }
       bar = null; chips = {}; lastSig = ''; promoSections.clear();
+      cardCache.clear(); promoCache = null;
       try {
         var hidden = document.querySelectorAll('.vtb-yth-hidden');
         for (var i = 0; i < hidden.length; i++) hidden[i].classList.remove('vtb-yth-hidden');
@@ -8310,6 +8439,29 @@ return IndexedLedger;
       win.addEventListener('yt-page-data-updated', schedule);
       win.addEventListener('scroll', schedule, { passive: true });
       win.addEventListener('resize', schedule, { passive: true });
+    } catch (_) {}
+    // 定向失效：只有增删的节点落在卡片或推广区里才清缓存并重扫，其余 mutation（侧栏、悬停层）一律忽略。
+    try {
+      var TOUCH_SEL = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model,' +
+        'yt-lockup-view-model-v2,ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,' +
+        'ytd-item-section-renderer,ytd-rich-grid-row';
+      new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var rec = records[i];
+          if (rec.type !== 'childList') continue;
+          var touched = false;
+          for (var L = 0; L < 2 && !touched; L++) {
+            var nodes = L === 0 ? rec.addedNodes : rec.removedNodes;
+            for (var j = 0; j < nodes.length && !touched; j++) {
+              var n = nodes[j];
+              if (!n) continue;
+              var el = n.nodeType === 1 ? n : (n.nodeType === 3 ? n.parentElement : null);
+              if (el && el.closest && el.closest(TOUCH_SEL)) touched = true;
+            }
+          }
+          if (touched) { cardCache.clear(); promoCache = null; schedule(); }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
     } catch (_) {}
     try { NATIVE.setInterval(function () { if (!document.hidden) apply(false); }, 1200); } catch (_) {}
     schedule();
@@ -8570,14 +8722,20 @@ return IndexedLedger;
       } else {
         var hlsInfo;
         if (a.takenOver) {
-          hlsInfo = 'hls 新版 v' + esc(a.newVer || '?') + ' 已接管';
-          if (a.intercepted > 0) hlsInfo += '，拦截旧版 ×' + a.intercepted;
+          if (a.newVer) {
+            hlsInfo = 'hls 新版 v' + esc(a.newVer) + ' 已接管';
+            if (a.intercepted > 0) hlsInfo += '，拦截旧版 ×' + a.intercepted;
+          } else if (a.resourceMissing) {
+            hlsInfo = '新版资源不可用，守护兜底中';
+          } else {
+            hlsInfo = 'hls 升级层就绪（新版按需加载）';
+          }
         } else if (a.newVer) {
           hlsInfo = '新版 v' + esc(a.newVer) + ' 已预载';
         } else {
           hlsInfo = '新版加载失败，守护兜底中';
         }
-        h += row('破音修复', dot(a.takenOver || a.newVer ? 'vtb-ok' : 'vtb-warn') + esc(hlsInfo));
+        h += row('破音修复', dot((a.takenOver && !a.resourceMissing) || a.newVer ? 'vtb-ok' : 'vtb-warn') + esc(hlsInfo));
       }
 
       if (a.fixOn === false) {
