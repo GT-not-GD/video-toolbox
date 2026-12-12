@@ -95,10 +95,10 @@ check(src.indexOf("getElementById('backToTop')") >= 0, '回顶钮有延迟摘除
 check(src.indexOf('function onReady() { setTimeout(initUi, 0); }') >= 0,
   '二维码摘除排在页脚 footerfunc 之后（DOMContentLoaded 后再 setTimeout）');
 check(src.indexOf('window.__vtbDyrsFloatMO = new MutationObserver') >= 0, '公告喇叭有 MutationObserver 兜底晚到注入');
-check(/\/\/ @version\s+3\.34\.0/.test(src), '版本号为 3.34.0');
+check(/\/\/ @version\s+3\.34\.1/.test(src), '版本号为 3.34.1');
 
 if (failures) {
   console.error('\ndyrs 页面整理测试失败：' + failures + ' 项');
   process.exit(1);
 }
-console.log('\ndyrs 页面整理测试通过：悬浮控件识别 / 抽屉与二维码样式 / 页脚时序 / 版本 3.34.0');
+console.log('\ndyrs 页面整理测试通过：悬浮控件识别 / 抽屉与二维码样式 / 页脚时序 / 版本 3.34.1');
