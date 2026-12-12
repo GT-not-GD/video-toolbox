@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.33.0
+// @version      3.34.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -670,12 +670,13 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
  *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
  *   G 影片黑名单 / H 影片列表自动翻页 —— 共青春影院、网飞猫、嘀嗒影视与电影人生（见下）。
+ *   O 电影人生页面整理 —— 左侧导览贴边抽屉（悬停滑出）、右侧二维码与公告喇叭移除（仅电影人生）。
  *   I~K Google 工具 —— 搜索页公共层、uBlacklist 式搜索屏蔽、结果无限翻页（见下）。
  *   L 云端连接 —— Google Drive 一次授权、整个浏览器复用（见下）。
  *   M 影院模式网页全屏 / N 首页过滤 —— 仅 YouTube（见下）。
  *   D 设置中心 —— 悬浮球 + 设置抽屉；另有 Arena AI 组件：自动点「继续工作」与 txt.jpg 输入框（仅 arena.ai）。
  * 生效范围：A·B·F 全站生效（YouTube 原生流自动跳过 hls 替换）；C·E·M·N 仅在 YouTube 生效；
- *   G·H 仅在三个影片站，I~K 仅在 Google 搜索页，Arena 组件仅在 arena.ai 生效。
+ *   G·H 仅在四个影片站、O 仅在电影人生，I~K 仅在 Google 搜索页，Arena 组件仅在 arena.ai 生效。
  *   声音守护默认只在 DEFAULT_HOSTS 名单内的站点运行。
  * 模块 M · YouTube 影院模式 = 网页全屏：打开影院模式后播放器铺满第一屏，继续往下滚就能看到简介和评论区；
  *   新版 full-bleed 布局会把 title/简介叠在画面上，这里统一改回「播放器在上、简介评论在下」的排版；
@@ -704,6 +705,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
  * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/、电影人生 /dianying.html 等频道页）：
  *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
+ * 电影人生页面整理（模块 O）：左侧频道导览默认收起为贴边抽屉，鼠标移到窗口左缘滑出、移开自动收回，
+ *   下方内容不再预留 16rem 空位；右下角「扫码访问手机端」二维码与右侧点击弹公告的蓝色喇叭悬浮钮一并移除。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
  *   配置键：vtb_g_pager_off（值为 1 即暂停）。
@@ -6897,6 +6900,100 @@ return IndexedLedger;
     document.addEventListener('__vtb_pager_cfg__', cfg);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
+  })();
+
+  /* ═══════════ 模块O：电影人生页面整理（导览抽屉 / 二维码与公告喇叭移除）═══════════ */
+  (function () {
+    'use strict';
+    if (VTB_SITE !== 'dyrs') return;
+
+    // 右侧悬浮小控件识别：fixed/absolute、小尺寸、贴右缘且在视口内；
+    // 排除二维码、回顶钮、工具箱自身（vtb- 前缀）与页头/弹层里的元素（例如通知铃铛）。
+    function vtbDyrsBadFloat(el, vw, vh, gcs) {
+      try {
+        if (!el || el.nodeType !== 1) return false;
+        var id = el.id || '';
+        if (id === 'qrCodeWidget' || id === 'backToTop' || id.indexOf('vtb-') === 0) return false;
+        if (el.closest && el.closest('header, nav, #announcementModal, #userModal, #mobile-menu, [id^="vtb-"], [class*="vtb-"]')) return false;
+        var cs = gcs(el);
+        if (!cs || (cs.position !== 'fixed' && cs.position !== 'absolute')) return false;
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        var r = el.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return false;
+        if (r.width > 110 || r.height > 110) return false;
+        if (r.right <= vw - 160 || r.left >= vw) return false;  // 必须贴近右缘 160px 内
+        if (r.top < 0 || r.bottom > vh) return false;
+        return true;
+      } catch (_) { return false; }
+    }
+
+    var CSS = '' +
+      '@media (min-width:768px){' +
+      'html body{padding-left:0!important;}' +   // 压过站内 body{padding-left:16rem!important}：特异性更高，与注入顺序无关
+      'aside{transform:translateX(-100%);transition:transform .25s ease;will-change:transform;}' +
+      'aside:hover{transform:translateX(0);}' +
+      '}' +
+      '.vtb-dyrs-zone{position:fixed;left:0;top:0;width:16px;height:100vh;z-index:60;}' +  // 贴左缘热区：抽屉展开时盖住它左侧 16px，由它接力 hover 保持展开
+      '.vtb-dyrs-zone:hover~aside{transform:translateX(0);}' +
+      '@media (max-width:767px){.vtb-dyrs-zone{display:none;}}' +  // 窄屏 aside 本来就是 hidden
+      '#qrCodeWidget{display:none!important;}';
+
+    // 首帧前注入样式（document-start 时可能还没有 <head>，轮询到有为止），侧栏一上来就是收起态
+    var style = document.createElement('style');
+    style.id = 'vtb-dyrs-style';
+    style.textContent = CSS;
+    (function tryInject(n) {
+      var host = document.head || document.documentElement;
+      if (host) { host.appendChild(style); return; }
+      if ((n || 0) < 1000) setTimeout(function () { tryInject((n || 0) + 1); }, 4);
+    })();
+
+    function sweepFloats(root) {
+      if (!root || root.nodeType !== 1) return;
+      var gcs = function (e) { return getComputedStyle(e); };
+      if (vtbDyrsBadFloat(root, window.innerWidth, window.innerHeight, gcs)) {
+        if (root.parentNode) root.parentNode.removeChild(root);
+        return;
+      }
+      var all = root.querySelectorAll ? root.querySelectorAll('*') : null;
+      if (!all) return;
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (vtbDyrsBadFloat(el, window.innerWidth, window.innerHeight, gcs) && el.parentNode) {
+          el.parentNode.removeChild(el);
+        }
+      }
+    }
+
+    function initUi() {
+      // ① 左侧导览的贴边热区：与 CSS 联动（aside:hover / zone:hover ~ aside），移开自动收回
+      var aside = document.querySelector('aside');
+      if (aside && aside.parentNode && !document.querySelector('.vtb-dyrs-zone')) {
+        var zone = document.createElement('div');
+        zone.className = 'vtb-dyrs-zone';
+        zone.setAttribute('aria-hidden', 'true');
+        aside.parentNode.insertBefore(zone, aside);
+      }
+      // ② 二维码：本函数排在页脚 footerfunc（QRCodeWidget 构造）之后执行，节点摘掉也不会让页脚脚本报错
+      var qr = document.getElementById('qrCodeWidget');
+      if (qr && qr.parentNode) qr.parentNode.removeChild(qr);
+      // ③ 公告喇叭：先清扫已有的，再用观察器接住晚到的注入
+      sweepFloats(document.documentElement);
+      if (!window.__vtbDyrsFloatMO && typeof MutationObserver === 'function') {
+        window.__vtbDyrsFloatMO = new MutationObserver(function (muts) {
+          for (var i = 0; i < muts.length; i++) {
+            var nodes = muts[i].addedNodes;
+            for (var j = 0; j < nodes.length; j++) sweepFloats(nodes[j]);
+          }
+        });
+        window.__vtbDyrsFloatMO.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    }
+
+    // 排在页脚函数之后：DOMContentLoaded 的全部监听器先跑完，再进这个 setTimeout
+    function onReady() { setTimeout(initUi, 0); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', onReady);
+    else onReady();
   })();
 
   /* ═══════════ 模块I：Google 搜索页公共工具（无限翻页与搜索屏蔽共用）═══════════ */
