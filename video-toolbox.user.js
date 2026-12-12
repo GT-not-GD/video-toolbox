@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.34.0
+// @version      3.34.1
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -670,7 +670,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
  *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
  *   G 影片黑名单 / H 影片列表自动翻页 —— 共青春影院、网飞猫、嘀嗒影视与电影人生（见下）。
- *   O 电影人生页面整理 —— 左侧导览贴边抽屉（悬停滑出）、右侧二维码与公告喇叭移除（仅电影人生）。
+ *   O 电影人生页面整理 —— 左侧导览贴边抽屉（悬停滑出）、右侧二维码、回顶钮与公告喇叭移除（仅电影人生）。
  *   I~K Google 工具 —— 搜索页公共层、uBlacklist 式搜索屏蔽、结果无限翻页（见下）。
  *   L 云端连接 —— Google Drive 一次授权、整个浏览器复用（见下）。
  *   M 影院模式网页全屏 / N 首页过滤 —— 仅 YouTube（见下）。
@@ -706,7 +706,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/、电影人生 /dianying.html 等频道页）：
  *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
  * 电影人生页面整理（模块 O）：左侧频道导览默认收起为贴边抽屉，鼠标移到窗口左缘滑出、移开自动收回，
- *   下方内容不再预留 16rem 空位；右下角「扫码访问手机端」二维码与右侧点击弹公告的蓝色喇叭悬浮钮一并移除。
+ *   下方内容不再预留 16rem 空位；右下角「扫码访问手机端」二维码、回顶按钮与右侧点击弹公告的蓝色喇叭悬浮钮一并移除。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
  *   配置键：vtb_g_pager_off（值为 1 即暂停）。
@@ -6913,7 +6913,7 @@ return IndexedLedger;
       try {
         if (!el || el.nodeType !== 1) return false;
         var id = el.id || '';
-        if (id === 'qrCodeWidget' || id === 'backToTop' || id.indexOf('vtb-') === 0) return false;
+        if (id === 'qrCodeWidget' || id.indexOf('vtb-') === 0) return false;
         if (el.closest && el.closest('header, nav, #announcementModal, #userModal, #mobile-menu, [id^="vtb-"], [class*="vtb-"]')) return false;
         var cs = gcs(el);
         if (!cs || (cs.position !== 'fixed' && cs.position !== 'absolute')) return false;
@@ -6936,7 +6936,8 @@ return IndexedLedger;
       '.vtb-dyrs-zone{position:fixed;left:0;top:0;width:16px;height:100vh;z-index:60;}' +  // 贴左缘热区：抽屉展开时盖住它左侧 16px，由它接力 hover 保持展开
       '.vtb-dyrs-zone:hover~aside{transform:translateX(0);}' +
       '@media (max-width:767px){.vtb-dyrs-zone{display:none;}}' +  // 窄屏 aside 本来就是 hidden
-      '#qrCodeWidget{display:none!important;}';
+      '#qrCodeWidget{display:none!important;}' +
+      '#backToTop{display:none!important;}';
 
     // 首帧前注入样式（document-start 时可能还没有 <head>，轮询到有为止），侧栏一上来就是收起态
     var style = document.createElement('style');
@@ -6974,9 +6975,12 @@ return IndexedLedger;
         zone.setAttribute('aria-hidden', 'true');
         aside.parentNode.insertBefore(zone, aside);
       }
-      // ② 二维码：本函数排在页脚 footerfunc（QRCodeWidget 构造）之后执行，节点摘掉也不会让页脚脚本报错
+      // ② 二维码与回顶钮：本函数排在页脚 footerfunc（QRCodeWidget / 回顶钮初始化）之后执行，
+      //    节点摘掉也不会让页脚脚本报错，之后 resize/scroll 触发的操作落在游离节点上无副作用
       var qr = document.getElementById('qrCodeWidget');
       if (qr && qr.parentNode) qr.parentNode.removeChild(qr);
+      var top = document.getElementById('backToTop');
+      if (top && top.parentNode) top.parentNode.removeChild(top);
       // ③ 公告喇叭：先清扫已有的，再用观察器接住晚到的注入
       sweepFloats(document.documentElement);
       if (!window.__vtbDyrsFloatMO && typeof MutationObserver === 'function') {
