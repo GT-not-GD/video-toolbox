@@ -71,7 +71,7 @@ const bad = eval('(' + extractFunction('vtbDyrsBadFloat') + ')');
 console.log('模块O 单元测试：悬浮控件识别');
 check(bad(fakeEl({}), VW, VH, gcs) === true, '普通右缘悬浮圆钮 → 移除');
 check(bad(fakeEl({ id: 'qrCodeWidget' }), VW, VH, gcs) === false, '二维码 #qrCodeWidget 排除');
-check(bad(fakeEl({ id: 'backToTop' }), VW, VH, gcs) === false, '回顶钮 #backToTop 排除');
+check(bad(fakeEl({ id: 'backToTop' }), VW, VH, gcs) === true, '回顶钮 #backToTop 纳入移除（结构匹配）');
 check(bad(fakeEl({ id: 'vtb-fab' }), VW, VH, gcs) === false, '工具箱悬浮球 #vtb-fab 排除');
 check(bad(fakeEl({ inExcluded: true }), VW, VH, gcs) === false, '页头/弹层内元素（如通知铃铛）排除');
 check(bad(fakeEl({ cs: { position: 'static', display: 'block', visibility: 'visible' } }), VW, VH, gcs) === false,
@@ -90,6 +90,8 @@ check(src.indexOf("if (VTB_SITE !== 'dyrs') return;") >= 0, '模块仅在电影�
 check(src.indexOf('html body{padding-left:0!important;}') >= 0, '压过站内 body 16rem 占位的样式存在');
 check(src.indexOf('.vtb-dyrs-zone:hover~aside{transform:translateX(0);}') >= 0, '热区接力 hover 的抽屉展开样式存在');
 check(src.indexOf('#qrCodeWidget{display:none!important;}') >= 0, '二维码立即隐藏样式存在');
+check(src.indexOf('#backToTop{display:none!important;}') >= 0, '回顶钮立即隐藏样式存在');
+check(src.indexOf("getElementById('backToTop')") >= 0, '回顶钮有延迟摘除（与二维码同一时序）');
 check(src.indexOf('function onReady() { setTimeout(initUi, 0); }') >= 0,
   '二维码摘除排在页脚 footerfunc 之后（DOMContentLoaded 后再 setTimeout）');
 check(src.indexOf('window.__vtbDyrsFloatMO = new MutationObserver') >= 0, '公告喇叭有 MutationObserver 兜底晚到注入');
