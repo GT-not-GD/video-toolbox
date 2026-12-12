@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.32.0
+// @version      3.33.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）与嘀嗒影视的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单和影片列表自动翻页；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -669,7 +669,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   F 自动滚屏（Auto Scroll 增强版）—— 全站智能悬浮「↑ 回顶部 / ↓ 回底部」双按钮：
  *     点击平滑直达顶/底（连点秒达）、悬停自动匀速滚屏（2~100 无级调速）、支持现代 SPA 内层滚动容器、
  *     支持无限加载瀑布流持续下滑、全屏看视频自动隐藏、支持预设位置切换与按住自由拖拽。
- *   G 影片黑名单 / H 影片列表自动翻页 —— 共青春影院、网飞猫与嘀嗒影视（见下）。
+ *   G 影片黑名单 / H 影片列表自动翻页 —— 共青春影院、网飞猫、嘀嗒影视与电影人生（见下）。
  *   I~K Google 工具 —— 搜索页公共层、uBlacklist 式搜索屏蔽、结果无限翻页（见下）。
  *   L 云端连接 —— Google Drive 一次授权、整个浏览器复用（见下）。
  *   M 影院模式网页全屏 / N 首页过滤 —— 仅 YouTube（见下）。
@@ -699,10 +699,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  * 安装：Tampermonkey → 新建或覆盖原「视频工具箱」脚本 → 粘贴本文件全部内容 → 保存，
  *       请同时禁用独立的 hlsfix / 变压器 / YT 原声 / Ad＄Guard YT 7Shield / Auto Scroll 等旧脚本或扩展。
  *       请保持 Tampermonkey「在 iframe 中也运行」为开启状态。
- * 影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视）：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
+ * 影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生）：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
- * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/ 的影片列表页）：
+ * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/、电影人生 /dianying.html 等频道页）：
  *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
  * Google 无限翻页：在 google 域名的 /search 页面，网页、图片、新闻、视频标签页接近结果底部时追加下一页，
  *   保留页面底部原分页；连续加载 5 页后暂停，可点击「继续加载」。
@@ -1169,7 +1169,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   if (location.origin === 'https://gt-not-gd.github.io' && location.pathname === '/video-toolbox/callback.html') return;
 
-  var VTB_VERSION = '3.32.0';
+  var VTB_VERSION = '3.33.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -1804,10 +1804,13 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
 
   var host = '';
   try { host = win.location.hostname || ''; } catch (e) {}
-  // 影片黑名单与自动翻页支持的站点：gqc = 共青春影院（gqc2.top）；ncat = 网飞猫（ncat 加数字的 com/app 域名）；didahd = 嘀嗒影视（didahd 各域名）。
+  // 影片黑名单与自动翻页支持的站点：gqc = 共青春影院（gqc2.top）；ncat = 网飞猫（ncat 加数字的 com/app 域名）；didahd = 嘀嗒影视（didahd 各域名）；
+  // dyrs = 电影人生（入口域名会轮换：godyrs.cc → kingtv.vip → dyrs.me/dyrs.mov，模板域名按 ?host= 参数回指入口；家族内互链视为同站）。
+  var VTB_DYRS_HOST = /^(?:www\.)?(?:godyrs\.cc|kingtv\.vip|dyrs\.me|dyrs\.mov)$/i;
   var VTB_SITE = /^(?:www\.)?gqc2\.top$/i.test(host) ? 'gqc'
     : (/^(?:www\.)?ncat\d*\.(?:com|app)$/i.test(host) ? 'ncat'
-    : (/^(?:www\.)?didahd\.[a-z]{2,}$/i.test(host) ? 'didahd' : null));
+    : (/^(?:www\.)?didahd\.[a-z]{2,}$/i.test(host) ? 'didahd'
+    : (VTB_DYRS_HOST.test(host) ? 'dyrs' : null)));
   var isYouTubeDomain =
     /(^|\.)youtube\.com$/.test(host) ||
     /(^|\.)youtube-nocookie\.com$/.test(host) ||
@@ -6062,7 +6065,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
     else initAutoScroll();
   })();
 
-  /* ═══════════ 模块G：影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视） ═══════════ */
+  /* ═══════════ 模块G：影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生） ═══════════ */
   // 只适配用户指定域名；不做内容识别，不跨站传输或共享数据。
   // 影片黑名单直接用顶部的 CORE（以前这里复制了一份，升级时容易漏改）。
   var VTB_SYNC_CORE = CORE;
@@ -6123,13 +6126,21 @@ return IndexedLedger;
     var SYNC_POOL = VTB_SITE === 'gqc' ? undefined : VTB_SITE + '-v1';
     // 各站链接样式：详情页链接用于识别列表卡片；播放页链接只用于「标记当前影片」。
     // 网飞猫与嘀嗒影视同为 MacCMS 风格链接（/detail/、/play/{id}-{线路}-{集}）。
-    var DETAIL_RE = VTB_SITE === 'gqc' ? /^\/neirong\/(\d+)\.html$/i : /^\/detail\/(\d+)\.html$/i;
+    // 电影人生是 Mongo ObjectId 风格：/tv|movie/{24位hex}-{数字}.html，播放页同形换斜杠（?p= 集数）；
+    // 名单编号取链接里的数字尾巴（站内唯一），保持全脚本「编号必须是数字」的同步/存储约束。
+    var DETAIL_RE = VTB_SITE === 'gqc' ? /^\/neirong\/(\d+)\.html$/i
+      : VTB_SITE === 'dyrs' ? /^\/(?:tv|movie)\/[0-9a-f]{24}-(\d+)\.html$/i
+      : /^\/detail\/(\d+)\.html$/i;
     var ANY_RE = VTB_SITE === 'gqc'
       ? /^\/(?:neirong\/(\d+)\.html|bofang\/(\d+)-\d+-\d+\.html)$/i
+      : VTB_SITE === 'dyrs'
+      ? /^\/(?:tv|movie)\/[0-9a-f]{24}(?:-(\d+)|\/(\d+))\.html$/i
       : /^\/(?:detail\/(\d+)\.html|play\/(\d+)(?:-\d+)*\.html)$/i;
-    var TOKEN = VTB_SITE === 'gqc' ? '/neirong/' : '/detail/';
-    // 嘀嗒影视模板偶尔输出不带前导斜杠的相对链接，扫描时放宽一档。
-    var SCAN_SEL = VTB_SITE === 'didahd' ? 'a[href*="detail/"]' : 'a[href*="' + TOKEN + '"]';
+    var TOKEN = VTB_SITE === 'gqc' ? '/neirong/' : VTB_SITE === 'dyrs' ? '/tv/' : '/detail/';
+    // 嘀嗒影视模板偶尔输出不带前导斜杠的相对链接，扫描时放宽一档；电影人生同时有 /tv/ 与 /movie/ 两种详情路径。
+    var SCAN_SEL = VTB_SITE === 'didahd' ? 'a[href*="detail/"]'
+      : VTB_SITE === 'dyrs' ? 'a[href*="/tv/"], a[href*="/movie/"]'
+      : 'a[href*="' + TOKEN + '"]';
     var cards = new Map(), scheduled = 0, preview = false; // 临时预览仅在当前页面有效
 
     function read() {
@@ -6150,7 +6161,8 @@ return IndexedLedger;
     function idFromURL(url, detailOnly) {
       try {
         var u = new URL(url, location.href);
-        if (u.origin !== location.origin) return null;
+        // 电影人生入口域名轮换，站内详情链接可能落在家族其他域名上；家族内互链视为同站。
+        if (u.origin !== location.origin && !(VTB_SITE === 'dyrs' && VTB_DYRS_HOST.test(u.hostname))) return null;
         var m = u.pathname.match(detailOnly ? DETAIL_RE : ANY_RE);
         return m ? (m[1] || m[2]) : null;
       } catch (_) { return null; }
@@ -6163,6 +6175,12 @@ return IndexedLedger;
       if (VTB_SITE === 'didahd') {
         // 播放页标题夹着线路名并以站名收尾（如「FX战士久留美 - 合集 - 嘀嗒影视」）；只剥连着分隔符的尾段。
         t = t.replace(/(?:\s*[-–—|｜_]\s*(?:嘀嗒影视|合集|超清\S*|高清\S*|流畅\S*|独家\S*|蓝光\S*|极速\S*|线路\d*|网盘\S*))+\s*$/u, '');
+      }
+      if (VTB_SITE === 'dyrs') {
+        // 文档标题带模板尾巴与站名（「…动漫全集-未删减高清在线免费观看-电影人生」），标题属性带尾随连字符（「…非法英雄-」）。
+        t = t.replace(/\s*[-–—|｜_]\s*电影人生\s*$/, '');
+        t = t.replace(/\s*[-–—]?\s*(?:电影|动漫|电视剧|综艺|短剧)?全集[-–—]未删减高清在线免费观看.*$/, '');
+        t = t.replace(/\s*[-–—|｜_]+$/, '');
       }
       // 水印删掉后可能只剩标点碎片（如「. 凡人修仙传 .」里的点），一并清掉；夹在字词中间的标点保留。
       t = t.replace(/(?:^|\s)[.．·、,，:：;；~～\-—_]+(?=\s|$)/g, ' ');
@@ -6297,9 +6315,26 @@ return IndexedLedger;
       }
       return count ? id : null;
     }
+    // 电影人生卡片容器没有已知类名：从锚点向上爬，父节点一旦出现多个不同影片链接（网格行），
+    // 当前节点就是一张卡片；爬不出网格边界就不动（详情正文、页脚链接因此不会被误伤）。
+    function climbCard(a) {
+      var n = a;
+      for (var depth = 0; depth < 8 && n.parentElement; depth++) {
+        var p = n.parentElement, ids = Object.create(null), count = 0;
+        var links = p.querySelectorAll(SCAN_SEL);
+        for (var i = 0; i < links.length && count < 2; i++) {
+          var id = idFromURL(links[i].href, true);
+          if (id && !ids[id]) { ids[id] = 1; count++; }
+        }
+        if (count > 1) return n;
+        n = p;
+      }
+      return null;
+    }
     function findCard(a) {
       // 仅处理清晰的影片列表项；不把详情正文、播放列表或大容器当成卡片隐藏。
       var c = a.closest('li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box');
+      if (!c && VTB_SITE === 'dyrs') c = climbCard(a);
       if (!c) return null;
       // 卡片盒嵌套在列表项时隐藏整个列表项，避免留下空白网格。
       var li = c.closest('li');
@@ -6316,6 +6351,9 @@ return IndexedLedger;
       } else if (VTB_SITE === 'didahd') {
         // 嘀嗒影视卡片必有懒加载封面锚点或图片；线路/剧集区是纯文本锚点（#playlist、/play/），不算卡片。
         looksLikeCard = !!c.querySelector('.myui-vodlist__thumb, img, picture, [data-original], [data-src]');
+      } else if (VTB_SITE === 'dyrs') {
+        // 电影人生卡片必有封面图；面包屑、下载与选集链接没有图片，不算卡片。
+        looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src]');
       } else {
         looksLikeCard = !!c.querySelector('img, picture, [data-original], [data-src], [style*="background"]') ||
           c.querySelectorAll('a[href*="/neirong/"]').length > 1 ||
@@ -6533,7 +6571,7 @@ return IndexedLedger;
     else initBlacklist();
   })();
 
-  /* ═══════════ 模块H：影片列表自动翻页（共青春影院 / 网飞猫 / 嘀嗒影视） ═══════════ */
+  /* ═══════════ 模块H：影片列表自动翻页（共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生） ═══════════ */
   var VTB_PAGER = null;
   (function () {
     var top = false;
@@ -6541,14 +6579,23 @@ return IndexedLedger;
     if (!top || !VTB_SITE) return;
     var OFF = 'vtb_gqc_pager_off';
     // 列表页：共青春影院在 /vodshow/ 下，网飞猫在 /show/ 下（频道、分类/地区/语言/年份/排序筛选都算），
-    // 嘀嗒影视频道页在 /type/ 下（翻页跳 /show/）；详情页（/neirong/、/detail/、/play/）和搜索页不参与翻页。
+    // 嘀嗒影视频道页在 /type/ 下（翻页跳 /show/）；电影人生在 /dianying.html 等五个频道页（0 起算的 ?page= 数字分页）；
+    // 详情页（/neirong/、/detail/、/play/、/tv/、/movie/）和搜索页不参与翻页。
     var LIST_PAGE = VTB_SITE === 'didahd' ? /^\/(?:type\/\d+|show\/[^/]+)\.html$/i
-      : VTB_SITE === 'ncat' ? /^\/show\/[^/]+\.html$/i : /^\/vodshow\/[^/]+\.html$/i;
-    var DETAIL_RE = VTB_SITE === 'gqc' ? /^\/neirong\/(\d+)\.html$/i : /^\/detail\/(\d+)\.html$/i;
-    var TOKEN = VTB_SITE === 'gqc' ? '/neirong/' : '/detail/';
-    var LINK_SEL = VTB_SITE === 'didahd' ? 'a[href*="detail/"]' : 'a[href*="' + TOKEN + '"]';
+      : VTB_SITE === 'ncat' ? /^\/show\/[^/]+\.html$/i
+      : VTB_SITE === 'dyrs' ? /^\/(?:dianying|dianshiju|zongyi|dongman|duanju)\.html$/i
+      : /^\/vodshow\/[^/]+\.html$/i;
+    var DETAIL_RE = VTB_SITE === 'gqc' ? /^\/neirong\/(\d+)\.html$/i
+      : VTB_SITE === 'dyrs' ? /^\/(?:tv|movie)\/[0-9a-f]{24}-(\d+)\.html$/i
+      : /^\/detail\/(\d+)\.html$/i;
+    var TOKEN = VTB_SITE === 'gqc' ? '/neirong/' : VTB_SITE === 'dyrs' ? '/tv/' : '/detail/';
+    var LINK_SEL = VTB_SITE === 'didahd' ? 'a[href*="detail/"]'
+      : VTB_SITE === 'dyrs' ? 'a[href*="/tv/"], a[href*="/movie/"]'
+      : 'a[href*="' + TOKEN + '"]';
     var NOT_LIST = VTB_SITE === 'didahd' ? '仅在嘀嗒影视的影片列表页（/type/、/show/）生效'
-      : VTB_SITE === 'ncat' ? '仅在网飞猫的影片列表页（/show/）生效' : '仅在共青春影院的影片列表页生效';
+      : VTB_SITE === 'ncat' ? '仅在网飞猫的影片列表页（/show/）生效'
+      : VTB_SITE === 'dyrs' ? '仅在电影人生的频道列表页（电影/电视剧/综艺/动漫/短剧）生效'
+      : '仅在共青春影院的影片列表页生效';
     var eligible = LIST_PAGE.test(location.pathname);
     var list = null, marker = null, notice = null, action = null, next = null;
     var phase = eligible ? '正在识别影片列表…' : NOT_LIST;
@@ -6566,8 +6613,11 @@ return IndexedLedger;
     }
     function detailId(href, base) {
       try {
-        var u = new URL(href, base), m = u.pathname.match(DETAIL_RE);
-        return u.origin === location.origin && m ? m[1] : null;
+        var u = new URL(href, base);
+        // 电影人生入口域名轮换，站内详情链接可能落在家族其他域名上；家族内互链视为同站。
+        if (u.origin !== location.origin && !(VTB_SITE === 'dyrs' && VTB_DYRS_HOST.test(u.hostname))) return null;
+        var m = u.pathname.match(DETAIL_RE);
+        return m ? m[1] : null;
       } catch (_) { return null; }
     }
     function cardId(el, base) {
@@ -6580,12 +6630,29 @@ return IndexedLedger;
       }
       return found;
     }
+    // 电影人生卡片容器没有已知类名：从锚点向上爬，父节点一旦出现多个不同影片链接（网格行），
+    // 当前节点就是一张卡片；爬不出网格边界就不动（详情正文、页脚链接因此不会被误伤）。
+    function climbCard(a, base) {
+      var n = a;
+      for (var depth = 0; depth < 8 && n.parentElement; depth++) {
+        var p = n.parentElement, ids = Object.create(null), count = 0;
+        var links = p.querySelectorAll(LINK_SEL);
+        for (var i = 0; i < links.length && count < 2; i++) {
+          var id = detailId(links[i].getAttribute('href'), base);
+          if (id && !ids[id]) { ids[id] = 1; count++; }
+        }
+        if (count > 1) return n;
+        n = p;
+      }
+      return null;
+    }
     function findGroup(doc, base, expected) {
       var groups = new Map(), anchors = doc.querySelectorAll(LINK_SEL);
       for (var i = 0; i < anchors.length; i++) {
         var a = anchors[i], id = detailId(a.getAttribute('href'), base);
         if (!id) continue;
         var c = a.closest('li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box');
+        if (!c && VTB_SITE === 'dyrs') c = climbCard(a, base);
         if (!c) continue;
         var li = c.closest('li');
         if (li && cardId(li, base) === id) c = li;
@@ -6608,6 +6675,31 @@ return IndexedLedger;
       return best;
     }
     function nextUrl(doc, base) {
+      if (VTB_SITE === 'dyrs') {
+        // 数字分页没有「下一页」文字：文案是 1 起算（[1] 对应 ?page=0），参数是 0 起算，
+        // 所以直接按参数找页码+1 的锚点（列表页上带该 page 参数的锚点就是分页链接）。
+        // 锚点常指向轮换中的入口域名，统一改写到当前源，保证后续 fetch 同源。
+        var cur = 0;
+        try {
+          var pv = new URL(base, location.href).searchParams.get('page');
+          var n0 = parseInt(pv, 10);
+          if (Number.isFinite(n0) && n0 >= 0) cur = n0;
+        } catch (_) {}
+        var want = String(cur + 1);
+        var all = doc.querySelectorAll('a[href]');
+        for (var j = 0; j < all.length; j++) {
+          try {
+            var u = new URL(all[j].getAttribute('href'), base);
+            if (!LIST_PAGE.test(u.pathname) || u.searchParams.get('page') !== want) continue;
+            u.hash = '';
+            if (u.hostname !== location.hostname && !VTB_DYRS_HOST.test(u.hostname)) continue;
+            u.protocol = location.protocol;
+            u.host = location.host;
+            return u.href;
+          } catch (_) {}
+        }
+        return null;
+      }
       var links = doc.querySelectorAll('a[href]');
       for (var i = 0; i < links.length; i++) {
         var text = (links[i].textContent || '').replace(/\s+/g, '').trim();
@@ -8986,11 +9078,11 @@ return IndexedLedger;
     function pagerPanelHtml() {
       var api = pagerApi();
       if (!api || !api.supported) {
-        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果页或影片列表页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/）生效。');
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果页或影片列表页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/、电影人生频道页）生效。');
       }
       var google = !!VTB_GPAGER;
       return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
-        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (VTB_SITE === 'didahd' ? '嘀嗒影视影片列表' : VTB_SITE === 'ncat' ? '网飞猫影片列表' : '共青春影院影片列表'), '即时生效', 'blue') +
+        panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (VTB_SITE === 'dyrs' ? '电影人生影片列表' : VTB_SITE === 'didahd' ? '嘀嗒影视影片列表' : VTB_SITE === 'ncat' ? '网飞猫影片列表' : '共青春影院影片列表'), '即时生效', 'blue') +
         swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
@@ -9101,7 +9193,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单，可先导出副本。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button>' +
         '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
-        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院、网飞猫与嘀嗒影视生效。')) +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院、网飞猫、嘀嗒影视与电影人生生效。')) +
 
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
