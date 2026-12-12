@@ -95,7 +95,7 @@ check(src.indexOf("getElementById('backToTop')") >= 0, '回顶钮有延迟摘除
 check(src.indexOf('function onReady() { setTimeout(initUi, 0); }') >= 0,
   '二维码摘除排在页脚 footerfunc 之后（DOMContentLoaded 后再 setTimeout）');
 check(src.indexOf('window.__vtbDyrsFloatMO = new MutationObserver') >= 0, '公告喇叭有 MutationObserver 兜底晚到注入');
-check(/\/\/ @version\s+3\.34\.2/.test(src), '版本号为 3.34.2');
+check(/\/\/ @version\s+3\.34\.3/.test(src), '版本号为 3.34.3');
 check(src.indexOf('GM_info.script.version') >= 0, '版本徽标从 GM_info（即 @version）读取，自动联动');
 check(!src.includes("var VTB_VERSION = '"), 'VTB_VERSION 不再是硬编码字面量');
 const fbMatch = src.match(/VTB_VERSION = \(typeof GM_info[\s\S]{0,200}?:\s*'(\d+\.\d+\.\d+)'/);
@@ -106,4 +106,4 @@ if (failures) {
   console.error('\ndyrs 页面整理测试失败：' + failures + ' 项');
   process.exit(1);
 }
-console.log('\ndyrs 页面整理测试通过：悬浮控件识别 / 抽屉与二维码样式 / 页脚时序 / 版本联动 3.34.2');
+console.log('\ndyrs 页面整理测试通过：悬浮控件识别 / 抽屉与二维码样式 / 页脚时序 / 版本联动 3.34.3');

@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.34.2
+// @version      3.34.3
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1176,7 +1176,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.34.2';
+    : '3.34.3';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -8513,13 +8513,15 @@ return IndexedLedger;
     // Hide the standalone membership-benefits upsell shelf (not just member-only video cards).
     function findMembershipPromoSections() {
       var matches = new Set();
-      var selector = 'ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,ytd-item-section-renderer,ytd-rich-grid-row';
+      var selector = 'ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,ytd-item-section-renderer,ytd-rich-grid-row,ytd-brand-video-shelf-renderer';
       var targets;
       try { targets = document.querySelectorAll(selector); } catch (_) { return matches; }
       for (var i = 0; i < targets.length; i++) {
         var section = targets[i], text = '';
         try { text = String(section.innerText || section.textContent || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase(); } catch (_) {}
-        if (/解锁更多会员专属福利|订阅会员方案.{0,30}获得更多福利|unlockmore(?:(?:channel)?members?(?:ship)?)(?:only)?(?:benefits|perks)/i.test(text)) matches.add(section);
+        // 推广架标题措辞随活动换（「订阅会员方案，获得更多福利」→「订阅会员方案，享享更多福利」等），
+        // 只锚定稳定前缀「订阅会员方案」，不再依赖中段文案。
+        if (/解锁更多会员专属福利|订阅会员方案|unlockmore(?:(?:channel)?members?(?:ship)?)(?:only)?(?:benefits|perks)/i.test(text)) matches.add(section);
       }
       // If nested supported containers both match, hide only the innermost one to avoid
       // accidentally collapsing an entire page section around the promo.
@@ -8641,7 +8643,7 @@ return IndexedLedger;
     try {
       var TOUCH_SEL = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model,' +
         'yt-lockup-view-model-v2,ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,' +
-        'ytd-item-section-renderer,ytd-rich-grid-row';
+        'ytd-item-section-renderer,ytd-rich-grid-row,ytd-brand-video-shelf-renderer';
       new MutationObserver(function (records) {
         for (var i = 0; i < records.length; i++) {
           var rec = records[i];
@@ -9268,7 +9270,7 @@ return IndexedLedger;
         swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
         swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
-        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起会员福利推广区（如「解锁更多会员专属福利」「订阅会员方案，获得更多福利」）；列表上方两个按钮可切换影片筛选。</div>' +
+        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起会员福利推广区（标题含「解锁更多会员专属福利」「订阅会员方案」等，措辞随活动变化也能识别）；列表上方两个按钮可切换影片筛选。</div>' +
         '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
         '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
