@@ -27,6 +27,12 @@ test('片名去除站点、画质与集数后缀，且不同站标题可归一�
   assert.strictEqual(prog.makeKey('三体 第12集'), prog.makeKey('三体'));
   assert.strictEqual(prog.makeKey('오징어 게임'), '오징어게임');
 });
+test('电影人生 p 参数从零开始，正确转换为可见集数', () => {
+  assert.strictEqual(prog.episodeFromIndex('0'), 1);
+  assert.strictEqual(prog.episodeFromIndex('2'), 3);
+  assert.strictEqual(prog.episodeFromIndex(null), 1);
+  assert.strictEqual(prog.episodeFromIndex('not-a-number'), 1);
+});
 test('同一标题的更新按更新时间覆盖', () => {
   const merged = prog.mergeSnapshot(
     { schema: 'vtb-progress-snapshot-v1', entries: [entry()], cleared: [] },
@@ -69,14 +75,16 @@ test('清除不会移除不同于匹配标题的记录', () => {
   const removed = prog.removeKey(next, '另一部片', 2000);
   assert.strictEqual(removed.entries.length, 1);
 });
-test('页面提供手动记录按钮，并在确认离开后保存，而非播放中静默记录', () => {
+test('手动记录按钮在工具箱面板内，确认离开后保存，不在网页覆盖显示', () => {
   const moduleStart = src.indexOf('/* ═══════════ 模块P');
   const moduleEnd = src.indexOf('/* ═══════════ 模块H', moduleStart);
   const module = src.slice(moduleStart, moduleEnd);
-  assert(module.includes("id = 'vtb-progress-record'"));
+  assert(module.includes('function recordCurrent()'));
   assert(module.includes("addEventListener('beforeunload'"));
   assert(module.includes("addEventListener('pagehide'"));
   assert(!module.includes("addEventListener('timeupdate'"));
+  assert(src.includes('data-vtb-act="prog-record-current"'));
+  assert(!src.includes("id = 'vtb-progress-record'"));
 });
 
 console.log(`通过 ${checks} 项跨站进度测试`);
