@@ -255,7 +255,7 @@ const DYRS = 'dyrs';
 // ── cleanTitle（模块G）：模板尾巴与站名后缀 ──────────────
 {
   const fnSrc = extractFunction('cleanTitle');
-  const clean = new Function('VTB_SITE', `${fnSrc}; return cleanTitle;`)(DYRS);
+  const clean = new Function('VTB_SITE', 'MAX_TITLE', `${fnSrc}; return cleanTitle;`)(DYRS, 200);
   check('clean document title',
     clean('正义使者 -我的英雄学院之非法英雄- 动漫全集-未删减高清在线免费观看-电影人生'),
     '正义使者 -我的英雄学院之非法英雄');
