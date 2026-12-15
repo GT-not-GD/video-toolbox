@@ -2,10 +2,10 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.34.3
+// @version      3.35.0
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -161,6 +161,117 @@ api.append=function(log,actor,kind,line,at){
 api.LIMIT=20000; api.MAX_LINE=MAX_LINE;
 return api;
 })();
+const PROG=(function(){
+/* 观看进度内核（跨站续看）。与 CORE/UBL 的 add/remove 集合语义不同：进度是
+   「同一部片只保留最新一条」的覆盖值，合并按 updatedAt 取新（LWW），
+   删除用 cleared 墓碑防止旧快照把已清除的进度带回来。纯逻辑、无网络、无 DOM，
+   供模块 P 与 Drive 快照校验共用，并由 test/progress.test.js 抽取断言。 */
+const MAX_ENTRIES=2000, MAX_CLEARED=5000, MAX_TITLE=200, MAX_KEY=100;
+const MAX_STAMP=4102444800000;
+const SITES=['gqc','ncat','didahd','dyrs'];
+function cleanTitle(raw){
+  let t=String(raw==null?'':raw).replace(/[\u{1D400}-\u{1D7FF}]+/gu,' ');
+  t=t.replace(/可可影视\S*|[\w.-]*kekys[\w.-]*/gi,' ');
+  t=t.replace(/\s*第\d+[集话季部]$/,'').trim();
+  t=t.replace(/(?:\s*[-–—|｜_]\s*(?:嘀嗒影视|网飞猫|共青春影院|电影人生|合集|超清\S*|高清\S*|流畅\S*|独家\S*|蓝光\S*|极速\S*|线路\d*|网盘\S*))+\s*(?:(?:超清|高清|流畅|独家|蓝光|极速)\S*)?\s*$/u,'');
+  t=t.replace(/\s*[-–—|｜_]\s*电影人生\s*$/,'');
+  t=t.replace(/\s*[-–—]?\s*(?:电影|动漫|电视剧|综艺|短剧)?全集[-–—]未删减高清在线免费观看.*$/,'');
+  t=t.replace(/[-_|｜\s]*(?:高清)?免费在线观看.*$/,'');
+  t=t.replace(/[-_|｜\s]*(?:未删减)?高清在线.*$/,'');
+  t=t.replace(/(?:^|\s)[.．·、,，:：;；~～\-—_]+(?=\s|$)/g,' ');
+  t=t.replace(/\s+/g,' ').replace(/[-_|｜\s]+$/,'').trim();
+  return t.slice(0,MAX_TITLE);
+}
+function makeKey(title){
+  let t=cleanTitle(title);
+  t=t.replace(/[\uFF01-\uFF5E]/g,function(c){return String.fromCharCode(c.charCodeAt(0)-0xFEE0);});
+  t=t.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  return t.slice(0,MAX_KEY);
+}
+function validateEntry(e){
+  if(!e||typeof e!=='object'||Array.isArray(e))throw Error('Invalid progress entry');
+  const keys=Object.keys(e).sort().join(',');
+  if(keys!=='dur,ep,key,pos,site,siteId,title,updatedAt')throw Error('Invalid progress entry');
+  if(typeof e.key!=='string'||!/^[\p{L}\p{N}]{1,100}$/u.test(e.key))throw Error('Invalid progress key');
+  if(typeof e.title!=='string'||!e.title||e.title.length>MAX_TITLE)throw Error('Invalid progress title');
+  if(!Number.isSafeInteger(e.ep)||e.ep<1||e.ep>100000)throw Error('Invalid episode');
+  if(!Number.isFinite(e.pos)||e.pos<0||e.pos>864000)throw Error('Invalid position');
+  if(!Number.isFinite(e.dur)||e.dur<0||e.dur>864000)throw Error('Invalid duration');
+  if(!SITES.includes(e.site))throw Error('Invalid site');
+  if(typeof e.siteId!=='string'||!/^\d{1,32}$/.test(e.siteId))throw Error('Invalid site id');
+  if(!Number.isFinite(e.updatedAt)||e.updatedAt<0||e.updatedAt>MAX_STAMP)throw Error('Invalid timestamp');
+  return {key:e.key,title:e.title,ep:e.ep,pos:Math.round(e.pos),dur:Math.round(e.dur),site:e.site,siteId:e.siteId,updatedAt:Math.round(e.updatedAt)};
+}
+function validateCleared(c){
+  if(!c||typeof c!=='object'||Array.isArray(c))throw Error('Invalid cleared entry');
+  if(Object.keys(c).sort().join(',')!=='key,updatedAt')throw Error('Invalid cleared entry');
+  if(typeof c.key!=='string'||!/^[\p{L}\p{N}]{1,100}$/u.test(c.key))throw Error('Invalid cleared key');
+  if(!Number.isFinite(c.updatedAt)||c.updatedAt<0||c.updatedAt>MAX_STAMP)throw Error('Invalid timestamp');
+  return {key:c.key,updatedAt:Math.round(c.updatedAt)};
+}
+function validateSnapshot(doc){
+  if(!doc||typeof doc!=='object'||Array.isArray(doc))throw Error('Invalid progress snapshot');
+  if(Object.keys(doc).sort().join(',')!=='cleared,entries,schema')throw Error('Invalid progress snapshot');
+  if(doc.schema!=='vtb-progress-snapshot-v1')throw Error('Invalid progress snapshot');
+  if(!Array.isArray(doc.entries)||doc.entries.length>MAX_ENTRIES)throw Error('Invalid progress entries');
+  if(!Array.isArray(doc.cleared)||doc.cleared.length>MAX_CLEARED)throw Error('Invalid cleared entries');
+  const entries=doc.entries.map(validateEntry);
+  const cleared=doc.cleared.map(validateCleared);
+  return mergeSnapshot({schema:'vtb-progress-snapshot-v1',entries,cleared});
+}
+function better(a,b){
+  if(!a)return b;
+  if(!b)return a;
+  if(a.updatedAt!==b.updatedAt)return a.updatedAt>b.updatedAt?a:b;
+  if(a.ep!==b.ep)return a.ep>b.ep?a:b;
+  if(a.pos!==b.pos)return a.pos>b.pos?a:b;
+  return JSON.stringify(a)>=JSON.stringify(b)?a:b;
+}
+function mergeSnapshot(){
+  const byKey=new Map(), byCleared=new Map();
+  for(let i=0;i<arguments.length;i++){
+    const doc=arguments[i];
+    if(!doc)continue;
+    const entries=Array.isArray(doc.entries)?doc.entries:[];
+    const cleared=Array.isArray(doc.cleared)?doc.cleared:[];
+    if(entries.length>MAX_ENTRIES||cleared.length>MAX_CLEARED)throw Error('Progress snapshot too large');
+    for(const raw of entries){
+      const e=validateEntry(raw);
+      byKey.set(e.key,better(byKey.get(e.key),e));
+    }
+    for(const raw of cleared){
+      const c=validateCleared(raw);
+      const prev=byCleared.get(c.key);
+      if(!prev||c.updatedAt>prev.updatedAt)byCleared.set(c.key,c);
+    }
+  }
+  const entries=[];
+  for(const e of byKey.values()){
+    const tomb=byCleared.get(e.key);
+    if(tomb&&tomb.updatedAt>=e.updatedAt)continue;
+    entries.push(e);
+  }
+  entries.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+  const cleared=[...byCleared.values()].sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+  return {schema:'vtb-progress-snapshot-v1',entries,cleared};
+}
+function upsert(doc,entry){
+  return mergeSnapshot(doc,{schema:'vtb-progress-snapshot-v1',entries:[entry],cleared:[]});
+}
+function removeKey(doc,key,updatedAt){
+  const k=makeKey(key)||String(key||'');
+  if(!/^[\p{L}\p{N}]{1,100}$/u.test(k))throw Error('Invalid progress key');
+  const at=Number.isFinite(updatedAt)?Math.round(updatedAt):Date.now();
+  return mergeSnapshot(doc,{schema:'vtb-progress-snapshot-v1',entries:[],cleared:[{key:k,updatedAt:at}]});
+}
+function find(doc,key){
+  const k=makeKey(key);
+  if(!k||!doc||!Array.isArray(doc.entries))return null;
+  return doc.entries.find(e=>e.key===k)||null;
+}
+function empty(){return {schema:'vtb-progress-snapshot-v1',entries:[],cleared:[]};}
+return {cleanTitle,makeKey,validateEntry,validateSnapshot,mergeSnapshot,upsert,removeKey,find,empty,MAX_ENTRIES,MAX_CLEARED};
+})();
 
 const DRIVE=(function(){
 /* Internal Drive transport prototype. No network unless a request adapter is supplied. */
@@ -308,13 +419,15 @@ const WORKER=(function(){
 const {DriveTransport}=DRIVE;
 const core=CORE;
 const ruleCore=UBL;
+const progCore=PROG;
 const SCHEMA='vtb-sync-snapshot-v1';
 const RULE_SCHEMA='vtb-ubl-snapshot-v1';
+const PROG_SCHEMA='vtb-progress-snapshot-v1';
 function buildWorker(request,token,folder,account,sha256){
   if(typeof folder!=='string'||!/^[\w-]{1,256}$/.test(folder))throw Error('Invalid authorized folder');
   if(typeof account!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(account))throw Error('Invalid Google account identifier');
   if(typeof sha256!=='function')throw Error('Hash implementation missing');
-  const drive=new DriveTransport(request,token), allowed=new Map(), ruleAllowed=new Set();
+  const drive=new DriveTransport(request,token), allowed=new Map(), ruleAllowed=new Set(), progAllowed=new Set();
   function keys(obj,expected,alt){if(!obj||Array.isArray(obj)||typeof obj!=='object'){throw Error('Invalid worker command');}const shape=Object.keys(obj).sort().join(',');if(shape!==expected&&shape!==alt)throw Error('Invalid worker command');}
   // 影片黑名单快照按站点分池（appProperties 值区分）；旧命令不带池，沿用 v1 池。
   const POOL_DEFAULT='v1';
@@ -328,6 +441,10 @@ function buildWorker(request,token,folder,account,sha256){
     if(!doc||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='operations,schema'||doc.schema!==RULE_SCHEMA)throw Error('Invalid rules backup');
     const ops=ruleCore.merge(doc.operations);const clean={schema:RULE_SCHEMA,operations:ops};
     if(await sha256(JSON.stringify(clean))!==digest)throw Error('Rules checksum mismatch');return clean;
+  }
+  async function validatedProgressSnapshot(doc,digest){
+    const clean=progCore.validateSnapshot(doc);
+    if(await sha256(JSON.stringify(clean))!==digest)throw Error('Progress checksum mismatch');return clean;
   }
   return async function(command){
     if(!command||typeof command.action!=='string')throw Error('Invalid worker command');
@@ -377,6 +494,29 @@ function buildWorker(request,token,folder,account,sha256){
     if(command.action==='rulesDelete'){
       keys(command,'action,id');if(!ruleAllowed.has(command.id))throw Error('Rules backup is not in authorized folder');
       await drive.deleteSnapshot(command.id);ruleAllowed.delete(command.id);return {deleted:true};
+    }
+    // 观看进度：全局一份（不按站分池），因为它就是为跨站续看设计的；片名归一化键保证各站不串号。
+    if(command.action==='progressList'){
+      keys(command,'action');const files=await drive.listSnapshots(folder,'vtbProgress','v1');progAllowed.clear();
+      for(const f of files){
+        if(!f.appProperties||f.appProperties.vtbProgress!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid progress metadata');
+        progAllowed.add(f.id);
+      }
+      return files.map(f=>({id:f.id,modifiedTime:f.modifiedTime||'',appProperties:{vtbProgress:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+    }
+    if(command.action==='progressRead'){
+      keys(command,'action,id');if(!progAllowed.has(command.id))throw Error('Progress backup is not in authorized folder');
+      const all=await drive.listSnapshots(folder,'vtbProgress','v1'),file=all.find(x=>x.id===command.id);
+      if(!file||!file.appProperties||file.appProperties.vtbProgress!=='v1')throw Error('Progress backup no longer in folder');
+      return validatedProgressSnapshot(await drive.readSnapshot(command.id),file.appProperties.vtbDigest);
+    }
+    if(command.action==='progressCreate'){
+      keys(command,'action,digest,snapshot');const clean=await validatedProgressSnapshot(command.snapshot,command.digest);
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-观看进度',propKey:'vtbProgress',propValue:'v1'});
+    }
+    if(command.action==='progressDelete'){
+      keys(command,'action,id');if(!progAllowed.has(command.id))throw Error('Progress backup is not in authorized folder');
+      await drive.deleteSnapshot(command.id);progAllowed.delete(command.id);return {deleted:true};
     }
     throw Error('Unsupported worker command');
   };
@@ -1176,7 +1316,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.34.3';
+    : '3.35.0';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6578,6 +6718,367 @@ return IndexedLedger;
     else initBlacklist();
   })();
 
+  /* ═══════════ 模块P：跨站观看进度（共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生） ═══════════ */
+  // 各站影片编号互不相通（共青春 /neirong/{id}、网飞猫/嘀嗒 /detail/{id}、电影人生 /tv/{hex}-{id}），
+  // 所以跨站续看不能按编号同步，必须按「片名归一化键」同步：同一部片在不同站标题略有差异，
+  // 先清掉站名/清晰度/集数后缀再比对。编号只用于同站内拼播放链接（续看跳转）。
+  var VTB_PROGRESS = null;
+  (function () {
+    var isTop = false;
+    try { isTop = win.top === win; } catch (_) {}
+    if (!isTop || !VTB_SITE) return;
+    var OFF = 'vtb_progress_off';
+    var GM_KEY = 'vtb_progress_v1';
+    var SITE_NAME = { gqc: '共青春影院', ncat: '网飞猫', didahd: '嘀嗒影视', dyrs: '电影人生' };
+    function enabled() { return lsGet(OFF, '0') !== '1'; }
+    function tell() { try { document.dispatchEvent(new CustomEvent('__vtb_prog_change__')); } catch (_) {} }
+    function fmt(sec) {
+      sec = Math.max(0, Math.round(Number(sec) || 0));
+      var m = Math.floor(sec / 60), s = sec % 60;
+      return m + '分' + (s < 10 ? '0' : '') + s + '秒';
+    }
+    function parsePage() {
+      var path = '', search = '';
+      try { path = win.location.pathname || ''; search = win.location.search || ''; } catch (_) { return null; }
+      var m;
+      if (VTB_SITE === 'gqc') {
+        m = path.match(/^\/neirong\/(\d+)\.html$/i);
+        if (m) return { kind: 'detail', id: m[1], ep: 1, sid: '', hex: '', prefix: '' };
+        m = path.match(/^\/bofang\/(\d+)-(\d+)-(\d+)\.html$/i);
+        if (m) return { kind: 'play', id: m[1], sid: m[2], ep: parseInt(m[3], 10) || 1, hex: '', prefix: '' };
+        return null;
+      }
+      if (VTB_SITE === 'dyrs') {
+        m = path.match(/^\/(tv|movie)\/([0-9a-f]{24})-(\d+)\.html$/i);
+        if (m) return { kind: 'detail', id: m[3], ep: 1, sid: '', hex: m[2].toLowerCase(), prefix: m[1].toLowerCase() };
+        m = path.match(/^\/(tv|movie)\/([0-9a-f]{24})\/(\d+)\.html$/i);
+        if (m) {
+          var p = 1;
+          try { p = parseInt(new URLSearchParams(search).get('p') || '1', 10) || 1; } catch (_) {}
+          return { kind: 'play', id: m[3], ep: Math.max(1, p), sid: '', hex: m[2].toLowerCase(), prefix: m[1].toLowerCase() };
+        }
+        return null;
+      }
+      m = path.match(/^\/detail\/(\d+)\.html$/i);
+      if (m) return { kind: 'detail', id: m[1], ep: 1, sid: '', hex: '', prefix: '' };
+      m = path.match(/^\/play\/(\d+)(?:-(\d+)-(\d+))?\.html$/i);
+      if (m) return { kind: 'play', id: m[1], sid: m[2] || '', ep: parseInt(m[3] || '1', 10) || 1, hex: '', prefix: '' };
+      return null;
+    }
+    function parsePlayHref(href) {
+      var u;
+      try { u = new URL(href, win.location.href); } catch (_) { return null; }
+      if (u.origin !== win.location.origin && !(VTB_SITE === 'dyrs' && VTB_DYRS_HOST.test(u.hostname))) return null;
+      var m;
+      if (VTB_SITE === 'gqc') {
+        m = u.pathname.match(/^\/bofang\/(\d+)-(\d+)-(\d+)\.html$/i);
+        return m ? { id: m[1], sid: m[2], ep: parseInt(m[3], 10) || 1 } : null;
+      }
+      if (VTB_SITE === 'dyrs') {
+        m = u.pathname.match(/^\/(?:tv|movie)\/[0-9a-f]{24}\/(\d+)\.html$/i);
+        if (!m) return null;
+        var p = 1;
+        try { p = parseInt(u.searchParams.get('p') || '1', 10) || 1; } catch (_) {}
+        return { id: m[1], sid: '', ep: Math.max(1, p) };
+      }
+      m = u.pathname.match(/^\/play\/(\d+)(?:-(\d+)-(\d+))?\.html$/i);
+      return m ? { id: m[1], sid: m[2] || '', ep: parseInt(m[3] || '1', 10) || 1 } : null;
+    }
+    function currentTitle() {
+      var h1 = document.querySelector('h1');
+      var raw = h1 && (h1.textContent || '').trim();
+      if (!raw) raw = (document.title || '').split(/[_|｜]/)[0].trim();
+      return PROG.cleanTitle(raw);
+    }
+    function current() {
+      var p = parsePage();
+      if (!p) return null;
+      var title = currentTitle();
+      var key = PROG.makeKey(title);
+      if (!key) return null;
+      return { key: key, title: title, ep: p.ep, site: VTB_SITE, siteId: p.id, kind: p.kind, sid: p.sid || '', hex: p.hex || '', prefix: p.prefix || '' };
+    }
+    function readDoc() {
+      try {
+        var raw = gmGet(GM_KEY, null);
+        if (raw === null || raw === undefined) return PROG.empty();
+        var doc = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return PROG.validateSnapshot(doc);
+      } catch (_) { return PROG.empty(); }
+    }
+    function writeDoc(doc) {
+      try { gmSet(GM_KEY, JSON.stringify(doc)); } catch (_) {}
+      tell();
+    }
+    function list() {
+      return readDoc().entries.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+    }
+    function get(key) { return PROG.find(readDoc(), key); }
+    function record(input) {
+      if (!enabled()) return false;
+      var cur = current();
+      if (!cur || cur.kind !== 'play') return false;
+      var pos = Number(input && input.pos) || 0;
+      if (pos < 5) return false;
+      var e = {
+        key: cur.key, title: cur.title, ep: Number(input.ep) || cur.ep,
+        pos: Math.round(pos), dur: Math.round(Number(input.dur) || 0),
+        site: VTB_SITE, siteId: cur.siteId, updatedAt: Date.now()
+      };
+      try { writeDoc(PROG.upsert(readDoc(), e)); } catch (_) { return false; }
+      scheduleSync();
+      return true;
+    }
+    function clearKey(key) {
+      try { writeDoc(PROG.removeKey(readDoc(), key, Date.now())); } catch (_) { return false; }
+      scheduleSync();
+      return true;
+    }
+    function clearAll() {
+      var doc = readDoc();
+      var now = Date.now();
+      var cleared = doc.entries.map(function (e) { return { key: e.key, updatedAt: now }; });
+      writeDoc(PROG.mergeSnapshot(doc, { schema: 'vtb-progress-snapshot-v1', entries: [], cleared: cleared }));
+      scheduleSync();
+      return true;
+    }
+    function exportData() { return JSON.stringify(readDoc(), null, 2); }
+    function importData(text) {
+      var doc = PROG.validateSnapshot(JSON.parse(text));
+      var merged = PROG.mergeSnapshot(readDoc(), doc);
+      writeDoc(merged);
+      scheduleSync();
+      return merged.entries.length;
+    }
+    /* ── 续看：找本集链接 / 拼本集链接 ── */
+    function findEpUrl(ep) {
+      var sel = VTB_SITE === 'gqc' ? 'a[href*="/bofang/"]'
+        : VTB_SITE === 'dyrs' ? 'a[href*="/tv/"], a[href*="/movie/"]'
+        : 'a[href*="/play/"]';
+      var links = document.querySelectorAll(sel);
+      for (var i = 0; i < links.length; i++) {
+        var p = parsePlayHref(links[i].href);
+        if (p && p.ep === ep) return links[i].href;
+      }
+      return null;
+    }
+    function findSid() {
+      var sel = VTB_SITE === 'gqc' ? 'a[href*="/bofang/"]' : 'a[href*="/play/"]';
+      var links = document.querySelectorAll(sel);
+      for (var i = 0; i < links.length; i++) {
+        var p = parsePlayHref(links[i].href);
+        if (p && p.sid) return p.sid;
+      }
+      return '';
+    }
+    function buildEpUrl(ep) {
+      var cur = current();
+      if (!cur) return null;
+      if (VTB_SITE === 'gqc') return '/bofang/' + cur.siteId + '-' + (cur.sid || findSid() || '1') + '-' + ep + '.html';
+      if (VTB_SITE === 'dyrs') {
+        var hex = cur.hex;
+        if (!hex) {
+          var links = document.querySelectorAll('a[href*="/tv/"], a[href*="/movie/"]');
+          for (var i = 0; i < links.length; i++) {
+            var m = String(links[i].getAttribute('href') || '').match(/\/(?:tv|movie)\/([0-9a-f]{24})/i);
+            if (m) { hex = m[1].toLowerCase(); break; }
+          }
+        }
+        if (!hex) return null;
+        return '/' + (cur.prefix || 'tv') + '/' + hex + '/' + cur.siteId + '.html?p=' + ep;
+      }
+      return '/play/' + cur.siteId + '-' + (cur.sid || findSid() || '1') + '-' + ep + '.html';
+    }
+    function epUrl(ep) { return findEpUrl(ep) || buildEpUrl(ep); }
+    /* ── 续看横幅 ── */
+    var dismissed = false;
+    function removeBanner() {
+      var b = document.getElementById('vtb-progress-banner');
+      if (b && b.parentNode) b.parentNode.removeChild(b);
+    }
+    function showBanner() {
+      if (!enabled() || dismissed) return;
+      var cur = current();
+      if (!cur) return;
+      var entry = get(cur.key);
+      if (!entry) return;
+      var sameSite = entry.site === VTB_SITE && entry.siteId === cur.siteId;
+      var nearEnd = entry.dur > 0 && entry.pos > entry.dur - 30;
+      var targetEp = nearEnd ? entry.ep + 1 : entry.ep;
+      var targetPos = nearEnd ? 0 : entry.pos;
+      if (sameSite && targetEp === cur.ep && targetPos < 15) return;
+      if (sameSite && targetEp === cur.ep) {
+        var activeVideo = document.querySelector('video');
+        if (activeVideo && Number(activeVideo.currentTime) > 15) return;
+      }
+      removeBanner();
+      var bar = document.createElement('div');
+      bar.id = 'vtb-progress-banner';
+      bar.setAttribute('role', 'status');
+      bar.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483645;max-width:min(92vw,560px);display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(16,24,28,.94);color:#eef6f4;font:13px/1.5 sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35);border:1px solid rgba(45,212,191,.35);';
+      var msg = document.createElement('span');
+      msg.style.cssText = 'flex:1;min-width:0;';
+      msg.textContent = '上次看到《' + entry.title + '》第' + entry.ep + '集 ' + fmt(entry.pos) + '（' + (SITE_NAME[entry.site] || entry.site) + '）' + (nearEnd ? '，已看完，继续第' + targetEp + '集？' : '');
+      var go = document.createElement('button');
+      go.type = 'button';
+      go.textContent = nearEnd ? '继续第' + targetEp + '集' : '继续观看';
+      go.style.cssText = 'flex:none;padding:6px 12px;border-radius:8px;border:0;background:#2dd4bf;color:#06231f;font:600 13px sans-serif;cursor:pointer;';
+      go.addEventListener('click', function () {
+        if (cur.kind === 'play' && sameSite && targetEp === cur.ep) {
+          var v = document.querySelector('video');
+          if (v && targetPos > 0) {
+            try { v.currentTime = targetPos; } catch (_) {}
+            try { v.play(); } catch (_) {}
+          }
+          dismissed = true; removeBanner();
+          return;
+        }
+        var url = epUrl(targetEp);
+        if (url) win.location.href = url;
+        else dismissed = true, removeBanner();
+      });
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = '✕';
+      x.setAttribute('aria-label', '关闭续看提示');
+      x.style.cssText = 'flex:none;width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:transparent;color:#cfe8e3;cursor:pointer;';
+      x.addEventListener('click', function () { dismissed = true; removeBanner(); });
+      bar.appendChild(msg); bar.appendChild(go); bar.appendChild(x);
+      (document.body || document.documentElement).appendChild(bar);
+    }
+    function highlightEp() {
+      var cur = current();
+      if (!cur || cur.kind !== 'detail') return;
+      var entry = get(cur.key);
+      if (!entry) return;
+      var url = findEpUrl(entry.ep);
+      if (!url) return;
+      var links = document.querySelectorAll('a[href]');
+      for (var i = 0; i < links.length; i++) {
+        if (links[i].href === url) {
+          try {
+            links[i].style.setProperty('outline', '2px solid #2dd4bf', 'important');
+            links[i].style.setProperty('outline-offset', '2px', 'important');
+          } catch (_) {}
+          break;
+        }
+      }
+    }
+    /* ── 播放记录 ── */
+    var boundVideo = null, lastSave = 0;
+    function bindVideo() {
+      if (!enabled()) return;
+      var cur = current();
+      if (!cur || cur.kind !== 'play') return;
+      var v = document.querySelector('video');
+      if (!v || v === boundVideo) return;
+      boundVideo = v;
+      function save(force) {
+        try {
+          if (!v.duration || !isFinite(v.duration)) return;
+          var pos = v.currentTime || 0;
+          if (!force && pos < 5) return;
+          if (!force && Date.now() - lastSave < 10000) return;
+          lastSave = Date.now();
+          record({ ep: cur.ep, pos: pos, dur: v.duration });
+        } catch (_) {}
+      }
+      v.addEventListener('timeupdate', function () { save(false); });
+      v.addEventListener('pause', function () { save(true); });
+      v.addEventListener('ended', function () { save(true); });
+      v.addEventListener('loadedmetadata', function () { showBanner(); });
+      win.addEventListener('beforeunload', function () { save(true); });
+    }
+    /* ── 云端同步（复用已连接的 Drive 授权；未连接时只存本机） ── */
+    var syncTimer = null, syncInflight = null, progressPoll = null;
+    function sha256hex(text) {
+      return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (buf) {
+        return Array.from(new Uint8Array(buf), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+      });
+    }
+    function scheduleSync() {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(function () { syncTimer = null; syncNow().catch(function () {}); }, 5000);
+    }
+    function syncNow() {
+      if (syncInflight) return syncInflight;
+      syncInflight = (async function () {
+        if (!PRIVATE_SYNC || typeof PRIVATE_SYNC.ensureSession !== 'function') throw Error('云端同步尚未就绪');
+        var send = await PRIVATE_SYNC.ensureSession(25000);
+        var files = await send({ action: 'progressList' });
+        if (!Array.isArray(files)) throw Error('云端进度列表无效');
+        var logs = [];
+        for (var i = 0; i < files.length; i++) {
+          var f = files[i];
+          if (!f || typeof f.id !== 'string' || !f.appProperties || !/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest || '')) throw Error('云端进度元数据无效');
+          logs.push(PROG.validateSnapshot(await send({ action: 'progressRead', id: f.id })));
+        }
+        var remote = PROG.mergeSnapshot.apply(null, [PROG.empty()].concat(logs));
+        var local = readDoc();
+        var merged = PROG.mergeSnapshot(local, remote);
+        if (JSON.stringify(merged) !== JSON.stringify(local)) writeDoc(merged);
+        var digest = await sha256hex(JSON.stringify(merged));
+        var created = null;
+        if (!files.some(function (x) { return x.appProperties.vtbDigest === digest; })) {
+          created = await send({ action: 'progressCreate', snapshot: merged, digest: digest });
+        }
+        for (var j = 0; j < files.length; j++) {
+          var old = files[j];
+          if (created && old.id === created.id) continue;
+          if (old.appProperties.vtbDigest === digest) continue;
+          try { await send({ action: 'progressDelete', id: old.id }); } catch (_) {}
+        }
+        try { gmSet('vtb_progress_sync_enabled', '1'); } catch (_) {}
+        tell();
+        return { count: merged.entries.length };
+      })();
+      var p = syncInflight;
+      p.then(function () { if (syncInflight === p) syncInflight = null; }, function () { if (syncInflight === p) syncInflight = null; });
+      return p;
+    }
+    // 与黑名单共用 PRIVATE_SYNC.onReady：包一层，不覆盖黑名单的引擎启动。
+    var prevOnReady = PRIVATE_SYNC.onReady;
+    PRIVATE_SYNC.onReady = function () {
+      if (typeof prevOnReady === 'function') { try { prevOnReady(); } catch (_) {} }
+      if (progressPoll) clearInterval(progressPoll);
+      progressPoll = setInterval(scheduleSync, 60000);
+      scheduleSync();
+    };
+    VTB_PROGRESS = {
+      read: readDoc, list: list, get: get, current: current, enabled: enabled,
+      record: record, clear: clearKey, clearAll: clearAll, syncNow: syncNow,
+      exportData: exportData, importData: importData, notify: tell, fmt: fmt
+    };
+    function initProgress() {
+      document.addEventListener('__vtb_prog_cfg__', function () {
+        if (!enabled()) removeBanner();
+        else { bindVideo(); showBanner(); }
+      });
+      bindVideo();
+      showBanner();
+      highlightEp();
+      try {
+        if (typeof MutationObserver !== 'undefined') {
+          var ob = new MutationObserver(function () { bindVideo(); highlightEp(); });
+          ob.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        }
+      } catch (_) {}
+      try {
+        if (typeof GM_addValueChangeListener === 'function') {
+          GM_addValueChangeListener(GM_KEY, function () { showBanner(); highlightEp(); tell(); });
+        }
+      } catch (_) {}
+      try {
+        if (gmGet('vtb_progress_sync_enabled', '0') === '1' && PRIVATE_SYNC.ensureSession) {
+          PRIVATE_SYNC.ensureSession(25000).catch(function () {});
+        }
+      } catch (_) {}
+      document.addEventListener('__vtb_prog_cfg__', function () { dismissed = false; showBanner(); highlightEp(); });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initProgress);
+    else initProgress();
+  })();
+
   /* ═══════════ 模块H：影片列表自动翻页（共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生） ═══════════ */
   var VTB_PAGER = null;
   (function () {
@@ -7907,7 +8408,12 @@ return IndexedLedger;
         scan();
         tell();
       });
-      PRIVATE_SYNC.onReady = function () { gmSet('vtb_drive_linked_v1', true); scheduleCloudSync(300); };
+      var previousSyncReady = PRIVATE_SYNC.onReady;
+      PRIVATE_SYNC.onReady = function () {
+        if (typeof previousSyncReady === 'function') { try { previousSyncReady(); } catch (_) {} }
+        gmSet('vtb_drive_linked_v1', true);
+        scheduleCloudSync(300);
+      };
       win.addEventListener('vtb-google-bridge-status', function (ev) {
         try {
           var d = JSON.parse(ev.detail);
@@ -9219,6 +9725,7 @@ return IndexedLedger;
         appTile('youtube', '▶', 'YouTube', '原声 · 去广告', 'purple', !isYouTube) +
         appTile('scroll', '↕', '自动滚屏', '浏览', 'cyan') +
         appTile('blacklist', '⊘', '影片黑名单', '个人屏蔽', 'rose', !VTB_BLACKLIST) +
+        appTile('progress', '◐', '观看进度', '跨站续看', 'mint', !VTB_PROGRESS) +
         appTile('ubl', '⛔', '搜索屏蔽', 'Google 结果', 'rose', !VTB_UBL) +
         appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
         appTile('drive', '☁', '云端备份', (VTB_CLOUD && VTB_CLOUD.connected()) ? '已连接' : 'Google', 'blue', false) +
@@ -9302,6 +9809,18 @@ return IndexedLedger;
         '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
         '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院、网飞猫、嘀嗒影视与电影人生生效。')) +
 
+        (VTB_PROGRESS ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-progress" data-vtb-panel="progress" aria-labelledby="vtb-app-progress" hidden>' +
+        panelHead('◐', '观看进度', '跨站续看：换个网站接着看', '即时生效', 'mint') +
+        swRow('vtb_progress_off', '启用观看进度', '播放时自动记录集数与秒数，打开详情/播放页提示续看') +
+        '<div class="vtb-tip vtb-bl-note">在哪个站看到第几集都记下，换到另一个站打开同一部片会提示续看。按片名匹配（各站编号不同），同名不同片可能误匹配，可在下方清除。</div>' +
+        '<div class="vtb-group-label">在看 <span id="vtb-prog-count">0</span> 部</div>' +
+        '<div id="vtb-prog-list"></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="prog-sync">同步到云端</button>' +
+        '<button class="vtb-act" type="button" data-vtb-act="prog-export">导出副本</button>' +
+        '<input type="file" id="vtb-prog-import" accept="application/json,.json" hidden>' +
+        '<button class="vtb-act" type="button" data-vtb-act="prog-import">导入副本</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="prog-clear-all">清除全部进度</button></div></section>' : unsupportedPanel('progress', '观看进度', '仅在共青春影院、网飞猫、嘀嗒影视与电影人生生效。')) +
+
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
         swRow('vtb_ubl_off', '启用搜索屏蔽', '隐藏命中规则的 Google 搜索结果') +
@@ -9315,11 +9834,12 @@ return IndexedLedger;
         ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
         panelHead('☁', 'Google Drive', '连接一次，整个浏览器复用', '同步测试版', 'blue') +
         '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(VTB_CLOUD ? VTB_CLOUD.text() : driveStatus) + '</div>' +
-        (VTB_BLACKLIST || VTB_UBL ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync">还没有同步动作</div>' : '') +
+        (VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync">还没有同步动作</div>' : '') +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="drive-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="drive-renew">检查续期</button></div>' +
-        ((VTB_BLACKLIST || VTB_UBL) ? '<div class="vtb-btnrow">' +
+        ((VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS) ? '<div class="vtb-btnrow">' +
           (VTB_BLACKLIST ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-blacklist">同步影片黑名单</button>' : '') +
           (VTB_UBL ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-rules">同步屏蔽规则</button>' : '') +
+          (VTB_PROGRESS ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-progress">同步观看进度</button>' : '') +
           '</div>' : '') +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
 
@@ -9354,6 +9874,7 @@ return IndexedLedger;
       refreshScUI();
       applyGridFilter();
       refreshBlacklistUI();
+      refreshProgressUI();
       refreshPagerUI();
       refreshUblUI();
       refreshDriveUI();
@@ -9380,6 +9901,34 @@ return IndexedLedger;
       var already = !!(current && items && items.some(function (x) { return x.id === current.id; }));
       currentBtn.disabled = !current || !items || already;
       currentBtn.textContent = !current ? '请在影片详情或播放页标记' : (already ? '当前影片已在黑名单' : '标记当前影片');
+    }
+
+    function refreshProgressUI() {
+      if (!drawer || !VTB_PROGRESS) return;
+      var count = drawer.querySelector('#vtb-prog-count');
+      var box = drawer.querySelector('#vtb-prog-list');
+      if (!count || !box) return;
+      var items = VTB_PROGRESS.list();
+      count.textContent = String(items.length);
+      if (!items.length) {
+        setSafeHTML(box, '<div class="vtb-tip vtb-bl-note">还没有进度。播放任意一集后会自动记下。</div>');
+        return;
+      }
+      var cur = VTB_PROGRESS.current();
+      var html = '';
+      for (var i = 0; i < items.length; i++) {
+        var e = items[i];
+        var isCur = !!(cur && cur.key === e.key);
+        var when = '';
+        try { when = new Date(e.updatedAt).toLocaleString(); } catch (_) {}
+        html += '<div class="vtb-row" style="align-items:flex-start;gap:8px">' +
+          '<span class="vtb-name" style="flex:1;min-width:0">' + esc(e.title) +
+          '<small>第' + e.ep + '集 · ' + esc(VTB_PROGRESS.fmt(e.pos)) + (e.dur ? ' / ' + esc(VTB_PROGRESS.fmt(e.dur)) : '') +
+          ' · ' + esc({ gqc: '共青春影院', ncat: '网飞猫', didahd: '嘀嗒影视', dyrs: '电影人生' }[e.site] || e.site) +
+          (when ? ' · ' + esc(when) : '') + (isCur ? ' · 当前页' : '') + '</small></span>' +
+          '<button class="vtb-act" type="button" data-vtb-act="prog-clear:' + esc(e.key) + '">清除</button></div>';
+      }
+      setSafeHTML(box, html);
     }
 
     function refreshDriveUI() {
@@ -9573,6 +10122,15 @@ return IndexedLedger;
       }
       drawer.addEventListener('change', async function(e){
         var target=e.target;
+        if(target&&target.id==='vtb-prog-import'&&VTB_PROGRESS&&target.files&&target.files[0]){
+          var pfile=target.files[0];target.value='';
+          if(pfile.size>16*1024*1024){vtbToast('副本过大，未导入');return;}
+          try {
+            var n=VTB_PROGRESS.importData(await pfile.text());
+            vtbToast('已导入进度，共 '+n+' 部');
+          } catch (_) { vtbToast('副本格式无效，未导入'); }
+          return;
+        }
         if(!target||target.id!=='vtb-bl-import'||!VTB_BLACKLIST||!target.files||!target.files[0])return;
         var file=target.files[0];target.value='';
         if(file.size>64*1024*1024){vtbToast('副本过大，未导入');return;}
@@ -9660,6 +10218,14 @@ return IndexedLedger;
               document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
               vtbToast(pagerWasOff ? '自动翻页已开启' : '自动翻页已暂停');
             } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
+          } else if (key === 'vtb_progress_off' && VTB_PROGRESS) {
+            var progWasOff = lsGet(key, '0') === '1';
+            try {
+              if (progWasOff) localStorage.removeItem(key); else localStorage.setItem(key, '1');
+              sw.classList.toggle('vtb-on', progWasOff);
+              document.dispatchEvent(new CustomEvent('__vtb_prog_cfg__'));
+              vtbToast(progWasOff ? '观看进度已启用' : '观看进度已暂停，进度仍保留');
+            } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
           } else if (key === 'vtb_gqc_blacklist_off' && VTB_BLACKLIST) {
             var blWasOff = lsGet(key, '0') === '1';
             try {
@@ -9724,6 +10290,40 @@ return IndexedLedger;
             refreshDriveUI();
           });
         }
+        else if (a === 'drive-sync-progress' && VTB_PROGRESS) {
+          driveSync = '正在同步观看进度…';
+          refreshDriveUI();
+          VTB_PROGRESS.syncNow().then(function (r) {
+            driveSync = '观看进度：已同步，共 ' + (r && r.count || 0) + ' 部';
+            refreshDriveUI(); refreshProgressUI();
+          }).catch(function (e) {
+            driveSync = '观看进度同步失败：' + ((e && e.message) || '请重试');
+            refreshDriveUI();
+          });
+        }
+        else if (a === 'prog-sync' && VTB_PROGRESS) {
+          vtbToast('正在同步观看进度…');
+          VTB_PROGRESS.syncNow().then(function (r) {
+            vtbToast('已同步，共 ' + (r && r.count || 0) + ' 部');
+            refreshProgressUI();
+          }).catch(function (e) { vtbToast('同步失败：' + ((e && e.message) || '请重试')); });
+        }
+        else if (a === 'prog-export' && VTB_PROGRESS) {
+          try {
+            var blob=new Blob([VTB_PROGRESS.exportData()],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+            link.href=url;link.download='video-toolbox-progress-backup.json';link.style.display='none';document.body.appendChild(link);link.click();link.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);
+            vtbToast('已导出进度副本');
+          } catch (_) { vtbToast('导出失败，请检查浏览器下载权限'); }
+        }
+        else if (a === 'prog-import' && VTB_PROGRESS) { var pInput=drawer.querySelector('#vtb-prog-import'); if(pInput)pInput.click(); }
+        else if (a === 'prog-clear-all' && VTB_PROGRESS) {
+          if (VTB_PROGRESS.clearAll()) vtbToast('已清除全部进度');
+          refreshProgressUI();
+        }
+        else if (a.indexOf('prog-clear:') === 0 && VTB_PROGRESS) {
+          if (VTB_PROGRESS.clear(a.slice(11))) vtbToast('已清除该部进度');
+          refreshProgressUI();
+        }
         else if (a === 'pager-load' && pagerApi()) { pagerApi().load(); }
         else if (a === 'bl-preview' && VTB_BLACKLIST) {
           if (!VTB_BLACKLIST.enabled()) { vtbToast('请先启用黑名单'); return; }
@@ -9775,11 +10375,11 @@ return IndexedLedger;
         else if (a === 'reset-all') {
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
            'hlsfix_hosts', 'hlsfix_debug', 'vtb_ball_y', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off',
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_progress_off', 'vtb_gqc_pager_off',
            'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
           ballReset();
           ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
+           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_progress_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
             var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
             if (btn) btn.classList.add('vtb-on');
           });
@@ -9789,6 +10389,7 @@ return IndexedLedger;
           refreshWebfsUI();
           notifyAutoScrollCfg();
               if (VTB_BLACKLIST) document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
+          if (VTB_PROGRESS) document.dispatchEvent(new CustomEvent('__vtb_prog_cfg__'));
           if (VTB_PAGER) document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
           if (VTB_GPAGER) document.dispatchEvent(new CustomEvent('__vtb_gpager_cfg__'));
           if (VTB_UBL) { document.dispatchEvent(new CustomEvent('__vtb_ubl_cfg__')); refreshUblUI(); }
@@ -9803,6 +10404,7 @@ return IndexedLedger;
         if (e.key === 'Escape' && drawerOpen) closeDrawer();
       });
       document.addEventListener('__vtb_bl_change__', refreshBlacklistUI);
+      document.addEventListener('__vtb_prog_change__', refreshProgressUI);
       document.addEventListener('__vtb_pager_change__', refreshPagerUI);
       document.addEventListener('__vtb_gpager_change__', refreshPagerUI);
       document.addEventListener('__vtb_ubl_change__', refreshUblUI);
@@ -9825,6 +10427,7 @@ return IndexedLedger;
       refreshScUI();
       applyGridFilter();
       refreshBlacklistUI();
+      refreshProgressUI();
       refreshPagerUI();
       refreshUblUI();
       refreshDriveUI();
