@@ -7570,6 +7570,51 @@ return IndexedLedger;
     else onReady();
   })();
 
+  /* ═══════════ 共青春影院：移除右下角五个悬浮按钮 ═══════════ */
+  (function () {
+    'use strict';
+    if (VTB_SITE !== 'gqc') return;
+
+    function removeBottomRightTools(root) {
+      if (!root || root.nodeType !== 1) return;
+      var candidates = [root];
+      if (root.querySelectorAll) {
+        var descendants = root.querySelectorAll('button,a,[role="button"], [class], [id]');
+        for (var i = 0; i < descendants.length; i++) candidates.push(descendants[i]);
+      }
+      for (var j = 0; j < candidates.length; j++) {
+        var el = candidates[j];
+        if (!el || !el.isConnected || el.closest && el.closest('[id^="vtb-"],[class*="vtb-"]')) continue;
+        var controls = el.querySelectorAll ? el.querySelectorAll('button,a,[role="button"]') : [];
+        if (controls.length < 5 || controls.length > 10) continue;
+        var style;
+        try { style = getComputedStyle(el); } catch (_) { continue; }
+        if (!style || (style.position !== 'fixed' && style.position !== 'absolute')) continue;
+        var rect = el.getBoundingClientRect();
+        var vw = window.innerWidth || document.documentElement.clientWidth;
+        var vh = window.innerHeight || document.documentElement.clientHeight;
+        if (rect.width <= 0 || rect.height <= 0 || rect.width > 220 || rect.height > 520) continue;
+        if (rect.right < vw - 220 || rect.bottom < vh - 220 || rect.left > vw || rect.top > vh) continue;
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }
+    }
+
+    function init() {
+      removeBottomRightTools(document.documentElement);
+      if (!window.__vtbGqcBottomToolsMO && typeof MutationObserver === 'function') {
+        window.__vtbGqcBottomToolsMO = new MutationObserver(function (mutations) {
+          for (var i = 0; i < mutations.length; i++) {
+            var nodes = mutations[i].addedNodes;
+            for (var j = 0; j < nodes.length; j++) removeBottomRightTools(nodes[j]);
+          }
+        });
+        window.__vtbGqcBottomToolsMO.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  })();
+
   /* ═══════════ 模块I：Google 搜索页公共工具（无限翻页与搜索屏蔽共用）═══════════ */
   var VTB_GOOGLE = (function () {
     var hostLike = /^(?:www\.)?google\.[a-z]{2,}(?:\.[a-z]{2,})*$/i;
