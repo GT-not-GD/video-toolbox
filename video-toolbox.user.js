@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.4
+// @version      3.35.5
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1320,7 +1320,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.4';
+    : '3.35.5';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -9947,11 +9947,7 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(VTB_CLOUD ? VTB_CLOUD.text() : driveStatus) + '</div>' +
         (VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync">还没有同步动作</div>' : '') +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="drive-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="drive-renew">检查续期</button></div>' +
-        ((VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS) ? '<div class="vtb-btnrow">' +
-          (VTB_BLACKLIST ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-blacklist">同步影片黑名单</button>' : '') +
-          (VTB_UBL ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-rules">同步屏蔽规则</button>' : '') +
-          (VTB_PROGRESS ? '<button class="vtb-act" type="button" data-vtb-act="drive-sync-progress">同步观看进度</button>' : '') +
-          '</div>' : '') +
+        ((VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS) ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-all">同步所有数据</button></div>' : '') +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
 
         '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
@@ -10382,34 +10378,23 @@ return IndexedLedger;
           });
         }
         else if (a === 'drive-disconnect') { driveDisconnected(); refreshUblUI(); }
-        else if (a === 'drive-sync-blacklist' && VTB_BLACKLIST) {
-          driveSync = '正在同步影片黑名单…';
+        else if (a === 'drive-sync-all') {
+          driveSync = '正在同步所有数据…';
           refreshDriveUI();
-          Promise.resolve(VTB_BLACKLIST.syncNow()).catch(function (e) {
-            driveSync = '影片黑名单同步失败：' + ((e && e.message) || '请重试');
+          var jobs = [];
+          if (VTB_BLACKLIST) jobs.push({name:'影片黑名单', run:function () { return VTB_BLACKLIST.syncNow(); }});
+          if (VTB_UBL) jobs.push({name:'屏蔽规则', run:function () { return VTB_UBL.syncCloud(); }});
+          if (VTB_PROGRESS) jobs.push({name:'观看进度', run:function () { return VTB_PROGRESS.syncNow(); }});
+          Promise.all(jobs.map(function (job) {
+            return Promise.resolve().then(job.run).then(function (value) { return {name:job.name, value:value}; }, function (error) { return {name:job.name, error:error}; });
+          })).then(function (results) {
+            var failed = results.filter(function (result) { return result.error; });
+            driveSync = failed.length
+              ? '部分同步失败：' + failed.map(function (result) { return result.name + '（' + ((result.error && result.error.message) || '请重试') + '）'; }).join('；')
+              : '所有数据同步完成';
             refreshDriveUI();
-          });
-        }
-        else if (a === 'drive-sync-rules' && VTB_UBL) {
-          driveSync = '正在同步屏蔽规则…';
-          refreshDriveUI();
-          VTB_UBL.syncCloud().then(function () {
-            driveSync = '屏蔽规则：' + ((VTB_UBL.cloud() || {}).text || '已同步');
-            refreshDriveUI(); refreshUblUI();
-          }).catch(function (e) {
-            driveSync = '屏蔽规则同步失败：' + ((e && e.message) || '请重试');
-            refreshDriveUI();
-          });
-        }
-        else if (a === 'drive-sync-progress' && VTB_PROGRESS) {
-          driveSync = '正在同步观看进度…';
-          refreshDriveUI();
-          VTB_PROGRESS.syncNow().then(function (r) {
-            driveSync = '观看进度：已同步，共 ' + (r && r.count || 0) + ' 部';
-            refreshDriveUI(); refreshProgressUI();
-          }).catch(function (e) {
-            driveSync = '观看进度同步失败：' + ((e && e.message) || '请重试');
-            refreshDriveUI();
+            if (VTB_UBL) refreshUblUI();
+            if (VTB_PROGRESS) refreshProgressUI();
           });
         }
         else if (a === 'prog-record-current' && VTB_PROGRESS) {
