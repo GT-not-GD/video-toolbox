@@ -69,5 +69,14 @@ test('清除不会移除不同于匹配标题的记录', () => {
   const removed = prog.removeKey(next, '另一部片', 2000);
   assert.strictEqual(removed.entries.length, 1);
 });
+test('页面提供手动记录按钮，并在确认离开后保存，而非播放中静默记录', () => {
+  const moduleStart = src.indexOf('/* ═══════════ 模块P');
+  const moduleEnd = src.indexOf('/* ═══════════ 模块H', moduleStart);
+  const module = src.slice(moduleStart, moduleEnd);
+  assert(module.includes("id = 'vtb-progress-record'"));
+  assert(module.includes("addEventListener('beforeunload'"));
+  assert(module.includes("addEventListener('pagehide'"));
+  assert(!module.includes("addEventListener('timeupdate'"));
+});
 
 console.log(`通过 ${checks} 项跨站进度测试`);
