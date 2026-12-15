@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.2
+// @version      3.35.3
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
@@ -1320,7 +1320,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.2';
+    : '3.35.3';
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
   try {
@@ -6823,7 +6823,7 @@ return IndexedLedger;
       var cur = current();
       if (!cur || cur.kind !== 'play') return false;
       var pos = Number(input && input.pos) || 0;
-      if (pos < 5) return false;
+      if (!Number.isFinite(pos) || pos < 0) return false;
       var e = {
         key: cur.key, title: cur.title, ep: Number(input.ep) || cur.ep,
         pos: Math.round(pos), dur: Math.round(Number(input.dur) || 0),
@@ -6968,8 +6968,8 @@ return IndexedLedger;
         }
       }
     }
-    /* ── 手动记录与离开确认 ── */
-    var lastRecordedPos = 0, exitSavePending = false;
+    /* ── 自动记录（不拦截离开）与手动补记 ── */
+    var boundVideo = null, lastSavedAt = 0, lastSavedPos = 0, lastSavedId = '';
     function findVideo() {
       try {
         var v = document.querySelector('video');
@@ -6992,34 +6992,67 @@ return IndexedLedger;
       if (!Number.isFinite(pos) || pos < 5) return null;
       return { pos: pos, dur: Number(v.duration) };
     }
+    function saveCurrent(force) {
+      if (!enabled()) return false;
+      var cur = current();
+      if (!cur || cur.kind !== 'play') return false;
+      var state = validVideoPosition(findVideo());
+      var id = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      var now = Date.now();
+      if (!state) {
+        // 跨域播放器无法暴露秒数时，至少保存集数，不因 iframe 限制丢掉观看记录。
+        if (!force || (id === lastSavedId && lastSavedPos === 0 && now - lastSavedAt < 60000)) return false;
+        var episodeOnly = record({ ep: cur.ep, pos: 0, dur: 0 });
+        if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; }
+        return episodeOnly;
+      }
+      if (id === lastSavedId) {
+        if (!force && now - lastSavedAt < 60000 && state.pos - lastSavedPos < 60) return false;
+        if (force && Math.abs(state.pos - lastSavedPos) < 5 && now - lastSavedAt < 60000) return false;
+      }
+      var ok = record({ ep: cur.ep, pos: state.pos, dur: state.dur });
+      if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; }
+      return ok;
+    }
     function recordCurrent() {
       var cur = current();
       if (!cur || cur.kind !== 'play') return { ok: false, reason: 'not-play-page' };
       var state = validVideoPosition(findVideo());
-      if (!state) return { ok: false, reason: 'video-unavailable' };
-      var ok = record({ ep: cur.ep, pos: state.pos, dur: state.dur });
-      if (ok) lastRecordedPos = state.pos;
-      return { ok: ok, ep: cur.ep, pos: state.pos };
+      var pos = state ? state.pos : 0;
+      var dur = state ? state.dur : 0;
+      var ok = record({ ep: cur.ep, pos: pos, dur: dur });
+      if (ok) {
+        lastSavedAt = Date.now(); lastSavedPos = pos;
+        lastSavedId = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      }
+      return { ok: ok, ep: cur.ep, pos: pos, positionAvailable: !!state };
+    }
+    function bindVideo() {
+      if (!enabled()) return;
+      var cur = current();
+      if (!cur || cur.kind !== 'play') return;
+      var v = findVideo();
+      if (!v || v === boundVideo) return;
+      boundVideo = v;
+      v.addEventListener('timeupdate', function () { saveCurrent(false); });
+      v.addEventListener('pause', function () { saveCurrent(true); });
+      v.addEventListener('ended', function () { saveCurrent(true); });
+      v.addEventListener('loadedmetadata', function () { showBanner(); });
     }
     function initRecordingControls() {
-      win.addEventListener('beforeunload', function (e) {
-        if (!enabled()) return;
-        var cur = current();
-        if (!cur || cur.kind !== 'play') return;
-        var state = validVideoPosition(findVideo());
-        if (!state || state.pos <= lastRecordedPos + 5) return;
-        // 浏览器会显示自身的离开确认文案；只有用户确认离开、触发 pagehide 后才写入。
-        exitSavePending = true;
-        e.preventDefault();
-        e.returnValue = '';
-        return '';
+      bindVideo();
+      // 兜底处理播放器延迟加载或被站点替换；只绑定，不产生额外页面控件。
+      win.setInterval(bindVideo, 2000);
+      try {
+        if (typeof MutationObserver !== 'undefined') {
+          var videoObserver = new MutationObserver(bindVideo);
+          videoObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        }
+      } catch (_) {}
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') saveCurrent(true);
       });
-      win.addEventListener('pagehide', function () {
-        if (!exitSavePending) return;
-        exitSavePending = false;
-        var state = validVideoPosition(findVideo());
-        if (state) record({ pos: state.pos, dur: state.dur });
-      });
+      win.addEventListener('pagehide', function () { saveCurrent(true); });
     }
     /* ── 云端同步（复用已连接的 Drive 授权；未连接时只存本机） ── */
     var syncTimer = null, syncInflight = null, progressPoll = null;
@@ -9843,8 +9876,8 @@ return IndexedLedger;
 
         (VTB_PROGRESS ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-progress" data-vtb-panel="progress" aria-labelledby="vtb-app-progress" hidden>' +
         panelHead('◐', '观看进度', '跨站续看：换个网站接着看', '即时生效', 'mint') +
-        swRow('vtb_progress_off', '启用观看进度', '在工具箱面板手动保存；未保存时离开会确认') +
-        '<div class="vtb-tip vtb-bl-note">播放时打开工具箱的「观看进度」面板，点击「记录当前进度」保存；未手动记录且离开时，浏览器会询问是否离开，确认离开后保存。换站后按归一化片名提示续看；同名不同片可能误匹配，可在下方清除。</div>' +
+        swRow('vtb_progress_off', '启用观看进度', '播放中自动保存；暂停、结束或离开页面时补存') +
+        '<div class="vtb-tip vtb-bl-note">进度会在播放中定时自动保存，并在暂停、结束或离开页面时补存；不会弹窗拦截离开。跨域播放器读不到时间时仍会记录集数，播放时间仅作参考。也可在这里手动记录。换站后按归一化片名提示续看；同名不同片可能误匹配，可在下方清除。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="prog-record-current">记录当前进度</button></div>' +
         '<div class="vtb-group-label">在看 <span id="vtb-prog-count">0</span> 部</div>' +
         '<div id="vtb-prog-list"></div>' +
@@ -10336,8 +10369,8 @@ return IndexedLedger;
         }
         else if (a === 'prog-record-current' && VTB_PROGRESS) {
           var saved = VTB_PROGRESS.recordCurrent();
-          if (saved && saved.ok) vtbToast('已记录第 ' + saved.ep + ' 集 · ' + VTB_PROGRESS.fmt(saved.pos));
-          else vtbToast(saved && saved.reason === 'not-play-page' ? '请在影片播放页记录进度' : '暂时无法读取播放位置；请确认播放器已播放至少 5 秒');
+          if (saved && saved.ok) vtbToast('已记录第 ' + saved.ep + ' 集' + (saved.positionAvailable ? ' · ' + VTB_PROGRESS.fmt(saved.pos) : '（未读取播放时间）'));
+          else vtbToast('请在支持的影片播放页记录进度');
           refreshProgressUI();
         }
         else if (a === 'prog-sync' && VTB_PROGRESS) {

@@ -33,6 +33,9 @@ test('电影人生 p 参数从零开始，正确转换为可见集数', () => {
   assert.strictEqual(prog.episodeFromIndex(null), 1);
   assert.strictEqual(prog.episodeFromIndex('not-a-number'), 1);
 });
+test('播放器不暴露播放时间时，集数记录允许位置为零', () => {
+  assert.strictEqual(prog.validateEntry(entry({ pos: 0, dur: 0 })).pos, 0);
+});
 test('同一标题的更新按更新时间覆盖', () => {
   const merged = prog.mergeSnapshot(
     { schema: 'vtb-progress-snapshot-v1', entries: [entry()], cleared: [] },
@@ -75,14 +78,16 @@ test('清除不会移除不同于匹配标题的记录', () => {
   const removed = prog.removeKey(next, '另一部片', 2000);
   assert.strictEqual(removed.entries.length, 1);
 });
-test('手动记录按钮在工具箱面板内，确认离开后保存，不在网页覆盖显示', () => {
+test('播放中自动保存且离开不弹窗拦截，手动按钮留在工具箱面板', () => {
   const moduleStart = src.indexOf('/* ═══════════ 模块P');
   const moduleEnd = src.indexOf('/* ═══════════ 模块H', moduleStart);
   const module = src.slice(moduleStart, moduleEnd);
   assert(module.includes('function recordCurrent()'));
-  assert(module.includes("addEventListener('beforeunload'"));
   assert(module.includes("addEventListener('pagehide'"));
-  assert(!module.includes("addEventListener('timeupdate'"));
+  assert(module.includes("addEventListener('timeupdate'"));
+  assert(module.includes("addEventListener('pause'"));
+  assert(module.includes('pos: 0, dur: 0'));
+  assert(!module.includes("addEventListener('beforeunload'"));
   assert(src.includes('data-vtb-act="prog-record-current"'));
   assert(!src.includes("id = 'vtb-progress-record'"));
 });
