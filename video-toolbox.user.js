@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.6
+// @version      3.35.7
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1321,7 +1321,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.6';
+    : '3.35.7';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -10569,7 +10569,7 @@ return IndexedLedger;
     }
     function ballRemember(centerY) { lsSet(BALL_Y, String(Math.round(centerY))); }
     function ballDefaultY() {
-      return (win.innerHeight || document.documentElement.clientHeight || 0) * 0.6;
+      return (win.innerHeight || document.documentElement.clientHeight || 0) * 0.7;
     }
     function ballReset() {
       var y = ballTop(ballDefaultY());
