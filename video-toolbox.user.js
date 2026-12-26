@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.7
+// @version      3.35.8
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -829,6 +829,9 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   配置键：vtb_yt_webfs_off（值为 1 关闭）。
  * 模块 N · YouTube 首页过滤：首页/订阅页自动隐藏看过的（缩略图有进度条）和会员专享（标题旁有会员徽章）的影片，
  *   列表上方只留「显示看过的 / 显示会员专享」两个按钮（不再显示统计文字），点一下可临时显示。
+ *   同在首页/订阅页生效的还有两个推广搁架（始终隐藏、无开关）：会员福利推广区、以及「游戏大本营」
+ *   （YouTube Playables 游戏架，靠 mini-game 卡片 / is-mini-game-card-shelf / /playables 链接识别，标题兜底）；
+ *   /playables 专页本身不在 eligible() 范围内，不受影响。
  *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
  *
  * 模块 D · 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
@@ -1321,7 +1324,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.7';
+    : '3.35.8';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -9048,11 +9051,12 @@ return IndexedLedger;
     var BAR_ID = 'vtb-yth-bar', CSS_ID = 'vtb-yth-css';
     var bar = null, chips = {}, timer = null, lastSig = '';
     var counts = { watched: 0, members: 0 };
-    var promoSections = new Set();
+    var shelfSections = new Set();
     // 分类结果缓存：hasMembers 要 innerText + 全子树 shadow 遍历，每 1.2s 对全页卡片重算是首页最贵的热点。
     // 由 MutationObserver 定向失效（只认卡片/推广区里的增删），空闲时定时扫描近乎零成本。
     var cardCache = new Map();
-    var promoCache = null;
+    var promoShelfCache = null;
+    var playablesCache = null;
 
     var CSS =
       '.vtb-yth-hidden{display:none!important;}' +
@@ -9150,14 +9154,77 @@ return IndexedLedger;
       });
       return matches;
     }
-    function applyMembershipPromoFilter() {
-      if (!promoCache) promoCache = findMembershipPromoSections();
-      var next = promoCache;
-      promoSections.forEach(function (section) {
+    // Hide the YouTube Playables shelf (「游戏大本营」) on Home/Subscriptions only.
+    // Primary signal is structural: mini-game cards, the [is-mini-game-card-shelf]
+    // marker, or links into /playables (the shelf heading link and every game card
+    // point there), climbed to the nearest shelf/section host. That is independent
+    // of UI language (Playables / 游戏大本营 / 遊戲角落 / Jugables ...) and of the
+    // shelf title wording. The localized-title pass is only a fallback for the day
+    // YouTube renames the card elements but keeps the heading.
+    function findPlayablesSections() {
+      var matches = new Set();
+      var HOST_SEL = 'ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,' +
+        'ytd-item-section-renderer,ytd-rich-grid-row,ytd-brand-video-shelf-renderer,' +
+        'ytd-horizontal-card-list-renderer,[is-mini-game-card-shelf]';
+      function hostOf(el) {
+        try {
+          if (!el) return null;
+          if (typeof el.closest === 'function') {
+            var host = el.closest(HOST_SEL);
+            if (host) return host;
+          }
+          if (typeof el.hasAttribute === 'function' && el.hasAttribute('is-mini-game-card-shelf')) return el;
+        } catch (_) {}
+        return null;
+      }
+      try {
+        var cards = document.querySelectorAll('ytd-mini-game-card-view-model,mini-game-card-view-model,[is-mini-game-card-shelf]');
+        for (var i = 0; i < cards.length; i++) {
+          var cardHost = hostOf(cards[i]);
+          if (cardHost) matches.add(cardHost);
+        }
+      } catch (_) {}
+      try {
+        var links = document.querySelectorAll('a[href^="/playables"]');
+        for (var j = 0; j < links.length; j++) {
+          var linkHost = hostOf(links[j]);
+          if (linkHost) matches.add(linkHost);
+        }
+      } catch (_) {}
+      try {
+        var targets = document.querySelectorAll(
+          'ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,' +
+          'ytd-item-section-renderer,ytd-rich-grid-row,ytd-brand-video-shelf-renderer,' +
+          'ytd-horizontal-card-list-renderer'
+        );
+        for (var k = 0; k < targets.length; k++) {
+          var section = targets[k], text = '';
+          try { text = String(section.innerText || section.textContent || '').replace(/[\s\u200b\ufeff]+/g, '').toLowerCase(); } catch (_) {}
+          if (/youtube游戏大本营|游戏大本营|遊戲角落|无需下载和安装|即时畅玩游戏|youtubeplayables|jugables|saladejogos|jeuxint|игротека|hazıroyunlar|ゲームルーム|게임룸|chơigame/.test(text)) matches.add(section);
+        }
+      } catch (_) {}
+      // Same innermost-only rule as the membership promo: nested matches keep
+      // only the innermost host so a page-level wrapper is never collapsed.
+      matches.forEach(function (section) {
+        var nested = false;
+        matches.forEach(function (other) { if (other !== section && section.contains(other)) nested = true; });
+        if (nested) matches.delete(section);
+      });
+      return matches;
+    }
+    // 会员推广架与「游戏大本营」游戏架同为首页推广搁架，与会员专享影片一样始终隐藏（没有开关），
+    // 列表上方两个按钮只切看过的 / 会员专享。专页 /playables 上 apply() 不会进来，故不受影响。
+    function applyShelfFilters() {
+      if (!promoShelfCache) promoShelfCache = findMembershipPromoSections();
+      if (!playablesCache) playablesCache = findPlayablesSections();
+      var next = new Set();
+      promoShelfCache.forEach(function (section) { next.add(section); });
+      playablesCache.forEach(function (section) { next.add(section); });
+      shelfSections.forEach(function (section) {
         if (!next.has(section)) { try { section.classList.remove('vtb-yth-hidden'); } catch (_) {} }
       });
       next.forEach(function (section) { try { section.classList.add('vtb-yth-hidden'); } catch (_) {} });
-      promoSections = next;
+      shelfSections = next;
     }
     function ensureBar() {
       if (bar && bar.isConnected) return bar;
@@ -9233,14 +9300,14 @@ return IndexedLedger;
       }
       counts.watched = cw;
       counts.members = cm;
-      applyMembershipPromoFilter();
+      applyShelfFilters();
       var sig = [hw, hm, counts.watched, counts.members, items.length].join('|');
       if (force || sig !== lastSig) { lastSig = sig; updateBar(); }
     }
     function teardown() {
       if (bar && bar.parentNode) { try { bar.parentNode.removeChild(bar); } catch (_) {} }
-      bar = null; chips = {}; lastSig = ''; promoSections.clear();
-      cardCache.clear(); promoCache = null;
+      bar = null; chips = {}; lastSig = ''; shelfSections.clear();
+      cardCache.clear(); promoShelfCache = null; playablesCache = null;
       try {
         var hidden = document.querySelectorAll('.vtb-yth-hidden');
         for (var i = 0; i < hidden.length; i++) hidden[i].classList.remove('vtb-yth-hidden');
@@ -9261,7 +9328,9 @@ return IndexedLedger;
     try {
       var TOUCH_SEL = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model,' +
         'yt-lockup-view-model-v2,ytd-rich-section-renderer,ytd-rich-shelf-renderer,ytd-shelf-renderer,' +
-        'ytd-item-section-renderer,ytd-rich-grid-row,ytd-brand-video-shelf-renderer';
+        'ytd-item-section-renderer,ytd-rich-grid-row,ytd-brand-video-shelf-renderer,' +
+        'ytd-horizontal-card-list-renderer,ytd-mini-game-card-view-model,mini-game-card-view-model,' +
+        '[is-mini-game-card-shelf]';
       new MutationObserver(function (records) {
         for (var i = 0; i < records.length; i++) {
           var rec = records[i];
@@ -9276,7 +9345,7 @@ return IndexedLedger;
               if (el && el.closest && el.closest(TOUCH_SEL)) touched = true;
             }
           }
-          if (touched) { cardCache.clear(); promoCache = null; schedule(); }
+          if (touched) { cardCache.clear(); promoShelfCache = null; playablesCache = null; schedule(); }
         }
       }).observe(document.documentElement, { childList: true, subtree: true });
     } catch (_) {}
@@ -9889,7 +9958,7 @@ return IndexedLedger;
         swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
         swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
-        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起会员福利推广区（标题含「解锁更多会员专属福利」「订阅会员方案」等，措辞随活动变化也能识别）；列表上方两个按钮可切换影片筛选。</div>' +
+        '<div class="vtb-tip">首页会自动隐藏看过的和会员专享影片，并收起会员福利推广区（标题含「解锁更多会员专属福利」「订阅会员方案」等，措辞随活动变化也能识别）和首页的「游戏大本营」游戏架（YouTube Playables，/playables 专页不受影响）；列表上方两个按钮可切换影片筛选。</div>' +
         '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
         '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
 
