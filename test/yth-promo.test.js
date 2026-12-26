@@ -100,8 +100,8 @@ check(!res.has(outer) && res.has(inner), '嵌套命中只保留最内层');
 
 // 7. 静态：容器选择器与缓存失效选择器都包含改版后的宿主
 const hostHits = src.split('ytd-rich-grid-row,ytd-brand-video-shelf-renderer').length - 1;
-check(hostHits === 2, 'findMembershipPromoSections 与 TOUCH_SEL 均含 ytd-brand-video-shelf-renderer');
-check(capturedSelector.indexOf('ytd-brand-video-shelf-renderer') >= 0 || hostHits === 2,
+check(hostHits >= 2, '找架选择器（会员区/游戏架）与 TOUCH_SEL 均含 ytd-brand-video-shelf-renderer');
+check(capturedSelector.indexOf('ytd-brand-video-shelf-renderer') >= 0 || hostHits >= 2,
   '选择器覆盖品牌货架容器（改版后推广架的宿主）');
 check(src.indexOf('解锁更多会员专属福利|订阅会员方案|unlockmore') >= 0, '文案正则锚定稳定前缀「订阅会员方案」');
 
