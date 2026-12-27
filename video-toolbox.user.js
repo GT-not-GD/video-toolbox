@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.14
+// @version      3.35.15
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.14';
+    : '3.35.15';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7708,7 +7708,7 @@ return IndexedLedger;
     else onReady();
   })();
 
-  /* ═══════════ 共青春影院：移除右下角五个悬浮按钮 ═══════════ */
+  /* ═══════════ 共青春影院：移除右下角悬浮按钮与顶部 logo/导航（保留搜索栏）═══════════ */
   (function () {
     'use strict';
     if (VTB_SITE !== 'gqc') return;
@@ -7737,7 +7737,122 @@ return IndexedLedger;
       }
     }
 
+    // 顶部导览栏：删掉 logo 和「首页…导航」整排链接，只留搜索栏（及右侧的看过/登录）。
+    // 不写死站内类名（模板结构没把握）：按链接文字 + 位置认顶部导航，找同时含 8 个
+    // 导航标签的最小容器整排摘掉；含搜索表单的容器跳过，找不到容器时才逐个摘链接。
+    // logo 认顶部带「共青春影院」图片的首页链接，连同它独占的外层小盒子一起摘。
+    var GQC_NAV_LABELS = ['首页', '电影', '连续剧', '综艺', '动漫', '短剧', '音乐', '留言'];
+    function gqcNavText(el) {
+      return String((el && el.textContent) || '').replace(/\s+/g, '').replace(/[▼▾▽∧∨>»›]/g, '');
+    }
+    function gqcInTopArea(el) {
+      try {
+        var r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top < 200 && r.bottom > 0;
+      } catch (_) { return false; }
+    }
+    function gqcContainsForm(el) {
+      try { return !!(el.querySelector && el.querySelector('form')); } catch (_) { return true; }
+    }
+    function gqcRemoveNode(el) {
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    }
+    function gqcRemoveSoleWrapper(el) {
+      var n = el;
+      while (n && n.parentElement && n.parentElement.children.length === 1 &&
+        n.parentElement.tagName !== 'BODY' && n.parentElement.tagName !== 'HTML' &&
+        !gqcContainsForm(n.parentElement)) n = n.parentElement;
+      gqcRemoveNode(n);
+    }
+    function gqcIsNavAnchor(a) {
+      return GQC_NAV_LABELS.indexOf(gqcNavText(a)) >= 0;
+    }
+    function gqcFindTopNav(doc) {
+      var links = doc.querySelectorAll('a[href]'), matched = [];
+      for (var i = 0; i < links.length; i++) {
+        var a = links[i];
+        if (!gqcIsNavAnchor(a)) continue;
+        if (a.closest && a.closest('form, footer')) continue;
+        if (!gqcInTopArea(a)) continue;
+        matched.push(a);
+      }
+      if (matched.length < 6) return null;
+      var node = matched[0].parentElement;
+      while (node && node.tagName !== 'BODY' && node.tagName !== 'HTML') {
+        if (!gqcContainsForm(node)) {
+          var seen = {}, count = 0, inside = node.querySelectorAll('a[href]');
+          for (var j = 0; j < inside.length; j++) {
+            var t = gqcNavText(inside[j]);
+            if (GQC_NAV_LABELS.indexOf(t) >= 0 && !seen[t]) { seen[t] = 1; count++; }
+          }
+          if (count === GQC_NAV_LABELS.length) return node;
+        }
+        node = node.parentElement;
+      }
+      return null;
+    }
+    function gqcFindChannelPanel(doc) {
+      var cands = doc.querySelectorAll('div, section, aside, nav, ul'), best = null, bestLen = Infinity;
+      for (var i = 0; i < cands.length; i++) {
+        var el = cands[i];
+        if (gqcContainsForm(el)) continue;
+        var text = String(el.textContent || '');
+        if (text.indexOf('选择频道') < 0) continue;
+        var labels = 0;
+        for (var j = 0; j < GQC_NAV_LABELS.length; j++) if (text.indexOf(GQC_NAV_LABELS[j]) >= 0) labels++;
+        if (labels < 5) continue;
+        var len = text.replace(/\s+/g, '').length;
+        if (len < bestLen) { best = el; bestLen = len; }
+      }
+      return best;
+    }
+    function removeTopBrandAndNav(doc) {
+      var navDone = false, nav = gqcFindTopNav(doc);
+      if (nav) { gqcRemoveNode(nav); navDone = true; }
+      else {
+        var links = doc.querySelectorAll('a[href]'), removed = 0;
+        for (var i = 0; i < links.length; i++) {
+          var a = links[i];
+          if (!gqcIsNavAnchor(a)) continue;
+          if (a.closest && a.closest('form, footer')) continue;
+          if (!gqcInTopArea(a)) continue;
+          gqcRemoveNode((a.closest && a.closest('li')) || a);
+          removed++;
+        }
+        // 「导航」触发本身不是链接，逐个摘时顺带把它的条目摘掉
+        var triggers = doc.querySelectorAll('a[href], button, span, li, div');
+        for (var k = 0; k < triggers.length; k++) {
+          var t = triggers[k];
+          if (!t.isConnected || gqcNavText(t) !== '导航' || !gqcInTopArea(t)) continue;
+          if (t.querySelector && t.querySelector('form')) continue;
+          gqcRemoveNode((t.closest && t.closest('li')) || t);
+          break;
+        }
+        navDone = removed >= 6;
+      }
+      var panel = gqcFindChannelPanel(doc);
+      if (panel) gqcRemoveNode(panel);
+      var anchors = doc.querySelectorAll('a[href]');
+      for (var m = 0; m < anchors.length; m++) {
+        var link = anchors[m];
+        if (link.closest && link.closest('form, footer')) continue;
+        if (!gqcInTopArea(link)) continue;
+        var img = link.querySelector && link.querySelector('img');
+        if (!img) continue;
+        var hint = [link.getAttribute('title'), link.className, img.getAttribute('alt'),
+          img.getAttribute('title'), img.getAttribute('src'), link.textContent].join(' ');
+        if (/共青春|gqcyy|logo/i.test(hint)) { gqcRemoveSoleWrapper(link); break; }
+      }
+      return navDone;
+    }
+    var topNavDone = false;
+    function tryRemoveTopNav() {
+      if (topNavDone) return;
+      try { topNavDone = removeTopBrandAndNav(document); } catch (_) {}
+    }
+
     function init() {
+      tryRemoveTopNav();
       removeBottomRightTools(document.documentElement);
       if (!window.__vtbGqcBottomToolsMO && typeof MutationObserver === 'function') {
         window.__vtbGqcBottomToolsMO = new MutationObserver(function (mutations) {
@@ -7745,6 +7860,7 @@ return IndexedLedger;
             var nodes = mutations[i].addedNodes;
             for (var j = 0; j < nodes.length; j++) removeBottomRightTools(nodes[j]);
           }
+          tryRemoveTopNav();
         });
         window.__vtbGqcBottomToolsMO.observe(document.documentElement, { childList: true, subtree: true });
       }
