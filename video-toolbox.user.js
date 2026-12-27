@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.15
+// @version      3.35.17
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.15';
+    : '3.35.17';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7164,12 +7164,34 @@ return IndexedLedger;
       }
       return { ok: ok, ep: cur.ep, pos: pos, positionAvailable: !!state };
     }
+    // 播放器默认 100% 音量：绑定到主视频时先设好；播放器若在首次播放前按自己记住的
+    // 音量回设（loadedmetadata/canplay/volumechange），在首次 playing 前都纠正回来，
+    // 首次 playing 时一并取消静音；此后用户自己拖动的音量不再干预。进度开关关着也生效。
+    var volumeBoundVideo = null, volumeInitDone = false;
+    function applyDefaultVolume(v, unmute) {
+      try {
+        if (!v || v !== volumeBoundVideo || volumeInitDone) return;
+        if (Number(v.volume) !== 1) v.volume = 1;
+        if (unmute) { v.muted = false; volumeInitDone = true; }
+      } catch (_) {}
+    }
+    function bindVolume(v) {
+      if (!v || v === volumeBoundVideo) return;
+      volumeBoundVideo = v;
+      volumeInitDone = false;
+      applyDefaultVolume(v, false);
+      v.addEventListener('loadedmetadata', function () { applyDefaultVolume(v, false); });
+      v.addEventListener('canplay', function () { applyDefaultVolume(v, false); });
+      v.addEventListener('volumechange', function () { applyDefaultVolume(v, false); });
+      v.addEventListener('playing', function () { applyDefaultVolume(v, true); });
+    }
     function bindVideo() {
-      if (!enabled()) return;
       var cur = current();
       if (!cur || cur.kind !== 'play') return;
       var v = findVideo();
-      if (!v || v === boundVideo) return;
+      if (!v) return;
+      bindVolume(v);
+      if (!enabled() || v === boundVideo) return;
       boundVideo = v;
       v.addEventListener('timeupdate', function () { saveCurrent(false); });
       v.addEventListener('pause', function () { saveCurrent(true); });
@@ -7708,7 +7730,7 @@ return IndexedLedger;
     else onReady();
   })();
 
-  /* ═══════════ 共青春影院：移除右下角悬浮按钮与顶部 logo/导航（保留搜索栏）═══════════ */
+  /* ═══════════ 共青春影院：移除右下角悬浮按钮与顶部 logo/导航（保留搜索栏），另删地区行、年代只留第一排、搜索栏居中═══════════ */
   (function () {
     'use strict';
     if (VTB_SITE !== 'gqc') return;
@@ -7850,9 +7872,126 @@ return IndexedLedger;
       if (topNavDone) return;
       try { topNavDone = removeTopBrandAndNav(document); } catch (_) {}
     }
+    // 列表页筛选栏：「地区」整排删掉；「年代」只留当前宽度下第一行显示的年份，
+    // 下面的年份链接全删。筛选行按行首标签文字定位最里层容器（面板整体以「类型」开头，
+    // 不会误中）；第一行按链接实际纵向位置判定，不写死年份范围。
+    function gqcNormText(el) {
+      return String((el && el.textContent) || '').replace(/\s+/g, '');
+    }
+    function gqcFindFilterRow(doc, label, mustList, mustNot) {
+      var cands = doc.querySelectorAll('div, li, ul, section, dl, dd, dt'), best = null, bestLen = Infinity;
+      for (var i = 0; i < cands.length; i++) {
+        var el = cands[i];
+        if (el.closest && el.closest('form, footer')) continue;
+        var t = gqcNormText(el);
+        if (!t || t.indexOf(label) !== 0) continue;
+        var ok = true;
+        for (var j = 0; j < mustList.length; j++) if (t.indexOf(mustList[j]) < 0) { ok = false; break; }
+        if (!ok) continue;
+        if (mustNot && t.indexOf(mustNot) >= 0) continue;
+        if (gqcContainsForm(el)) continue;
+        if (t.length < bestLen) { best = el; bestLen = t.length; }
+      }
+      return best;
+    }
+    function cleanGqcFilterRows(doc) {
+      var cleaned = false;
+      var regionRow = gqcFindFilterRow(doc, '地区', ['内地', '中国香港', '其它'], '年代');
+      if (regionRow) { gqcRemoveNode(regionRow); cleaned = true; }
+      var yearRow = gqcFindFilterRow(doc, '年代', ['全部'], '地区');
+      if (yearRow) {
+        var scope = yearRow.parentElement || yearRow;
+        var firstTop = Infinity, rowLinks = yearRow.querySelectorAll('a[href]');
+        for (var i = 0; i < rowLinks.length; i++) {
+          var first = rowLinks[i], ft = gqcNavText(first);
+          if (ft !== '全部' && !/^\d{4}$/.test(ft)) continue;
+          try {
+            var fr = first.getBoundingClientRect();
+            if (fr.width > 0 && fr.top < firstTop) firstTop = fr.top;
+          } catch (_) {}
+        }
+        if (firstTop !== Infinity) {
+          var links = scope.querySelectorAll('a[href]');
+          for (var k = 0; k < links.length; k++) {
+            var a = links[k];
+            if (!/^\d{4}$/.test(gqcNavText(a))) continue;
+            var rect;
+            try { rect = a.getBoundingClientRect(); } catch (_) { continue; }
+            if (!rect || rect.width <= 0 || rect.top <= firstTop + 8) continue;
+            var wrap = (a.closest && a.closest('li')) || a;
+            var host = wrap.parentElement;
+            gqcRemoveNode(wrap);
+            cleaned = true;
+            while (host && host !== scope && host.querySelectorAll('a[href]').length === 0 && gqcNormText(host) === '') {
+              var up = host.parentElement;
+              gqcRemoveNode(host);
+              host = up;
+            }
+          }
+        }
+      }
+      return cleaned;
+    }
+    var filterDone = false, filterTries = 0;
+    function tryCleanFilterRows() {
+      if (filterDone) return;
+      filterTries++;
+      try { if (cleanGqcFilterRows(document)) filterDone = true; } catch (_) {}
+      if (filterTries >= 50) filterDone = true;
+    }
+    // 搜索栏居中：顶部搜索表单绝对定位到顶栏正中央（看过/登录留在右侧不动）。
+    // 表单按输入框特征认（顶部可见、name=wd 或 type=search 或占位含「写错/搜不到」）；
+    // 容器取最接近整宽的祖先并保高，窄屏（<760px）不处理避免与右侧入口重叠。
+    function gqcFindSearchForm(doc) {
+      var forms = doc.querySelectorAll('form');
+      for (var i = 0; i < forms.length; i++) {
+        var f = forms[i];
+        if (!gqcInTopArea(f)) continue;
+        var inp = f.querySelector('input');
+        if (!inp) continue;
+        var nm = inp.getAttribute('name'), tp = inp.getAttribute('type'), ph = inp.getAttribute('placeholder') || '';
+        if (nm === 'wd' || tp === 'search' || ph.indexOf('写错') >= 0 || ph.indexOf('搜不到') >= 0) return f;
+      }
+      return null;
+    }
+    function centerGqcSearch(doc, win) {
+      var form = gqcFindSearchForm(doc);
+      if (!form) return false;
+      var vw = (win && win.innerWidth) || 0;
+      if (vw && vw < 760) return false;
+      var box = form.parentElement;
+      while (box && box.tagName !== 'BODY' && box.tagName !== 'HTML') {
+        try { if (vw && box.getBoundingClientRect().width >= vw * 0.9) break; } catch (_) { break; }
+        box = box.parentElement;
+      }
+      if (!box || box.tagName === 'BODY' || box.tagName === 'HTML') box = form.parentElement;
+      if (!box) return false;
+      try {
+        var pos = win && win.getComputedStyle ? win.getComputedStyle(box).position : '';
+        if (!pos || pos === 'static') box.style.position = 'relative';
+        var h = box.offsetHeight || 0;
+        if (h > 0) box.style.minHeight = h + 'px';
+      } catch (_) {}
+      form.style.position = 'absolute';
+      form.style.left = '50%';
+      form.style.top = '50%';
+      form.style.margin = '0';
+      form.style.transform = 'translate(-50%, -50%)';
+      form.style.zIndex = '5';
+      return true;
+    }
+    var searchCenterDone = false, searchCenterTries = 0;
+    function tryCenterSearch() {
+      if (searchCenterDone) return;
+      searchCenterTries++;
+      try { if (centerGqcSearch(document, window)) searchCenterDone = true; } catch (_) {}
+      if (searchCenterTries >= 50) searchCenterDone = true;
+    }
 
     function init() {
       tryRemoveTopNav();
+      tryCleanFilterRows();
+      tryCenterSearch();
       removeBottomRightTools(document.documentElement);
       if (!window.__vtbGqcBottomToolsMO && typeof MutationObserver === 'function') {
         window.__vtbGqcBottomToolsMO = new MutationObserver(function (mutations) {
@@ -7861,6 +8000,8 @@ return IndexedLedger;
             for (var j = 0; j < nodes.length; j++) removeBottomRightTools(nodes[j]);
           }
           tryRemoveTopNav();
+          tryCleanFilterRows();
+          tryCenterSearch();
         });
         window.__vtbGqcBottomToolsMO.observe(document.documentElement, { childList: true, subtree: true });
       }
