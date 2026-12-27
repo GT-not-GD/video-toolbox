@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.10
+// @version      3.35.11
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -851,6 +851,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *       请保持 Tampermonkey「在 iframe 中也运行」为开启状态。
  * 影片黑名单（共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生）：列表卡片点「屏蔽」，或在详情/播放页打开「影片黑名单」标记当前影片。
  *   按影片编号屏蔽整部作品，隐藏列表卡片而不阻止直接访问，名单仅保存在当前网站浏览器本地。
+ *   卡片「屏蔽」按钮旁会附带显示看到的集数与目前更新的集数（观看进度有记录、或卡片自带更新信息时才显示）。
  *   「暂时显示已屏蔽影片」可在列表标框预览，点卡片上的解除按钮撤销误屏蔽；刷新后自动恢复隐藏。
  * 影片列表自动翻页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/、电影人生 /dianying.html 等频道页）：
  *   接近列表末尾时追加下一页，并保留原分页供备用。配置键：vtb_gqc_pager_off（值为 1 即暂停）。
@@ -1325,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.10';
+    : '3.35.11';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6549,8 +6550,9 @@ return IndexedLedger;
         }
         rec.hidden = false;
       }
-      if (rec.button && rec.button.parentNode) rec.button.remove();
-      rec.button = null;
+      if (rec.ctrl && rec.ctrl.parentNode) rec.ctrl.parentNode.removeChild(rec.ctrl);
+      else if (rec.button && rec.button.parentNode) rec.button.remove();
+      rec.ctrl = null; rec.badge = null; rec.button = null;
       if (rec.positioned) {
         if (rec.el.style.getPropertyValue('position') === 'relative') {
           if (rec.oldPosition) rec.el.style.setProperty('position', rec.oldPosition, rec.oldPositionPriority);
@@ -6559,10 +6561,88 @@ return IndexedLedger;
         rec.positioned = false;
       }
     }
+    // 卡片上站点通常会写「更新至第N集 / 全N集」；直接从卡片文字认最新集数（零请求）。
+    // 解析前先剔掉我们自己徽章的文字，避免徽章上的「更新到第N集」被当成卡片信息二次读入。
+    function latestEpFromCard(el, badge) {
+      var text = '';
+      try { text = String(el.textContent || '').replace(/\s+/g, ' '); } catch (_) { return 0; }
+      try { if (badge && badge.textContent) text = text.replace(badge.textContent, ' '); } catch (_) {}
+      var patterns = [
+        /(?:更新至|更新到|更至|更到|更新)\s*第?\s*(\d+)\s*(?:集|话|回)/,
+        /(\d+)\s*(?:集|话|回)\s*更新/,
+        /(?:全|共)\s*(\d+)\s*(?:集|话|回)/,
+        /第(\d+)\s*(?:集|话|回)\s*(?:全|完)/,
+        /(\d+)\s*(?:集|话|回)\s*(?:全|完)/
+      ];
+      for (var i = 0; i < patterns.length; i++) {
+        var m = text.match(patterns[i]);
+        if (m) return parseInt(m[1], 10) || 0;
+      }
+      return 0;
+    }
+    function epBadgeText(watched, total) {
+      var parts = [];
+      if (watched > 0) parts.push('看到第' + watched + '集');
+      if (total > 0) parts.push('更新到第' + total + '集');
+      return parts.join(' · ');
+    }
+    var epFetchCache = new Set();
+    // 卡片没写更新集数、但这部片有观看记录时，才按需取一次详情页数最高集数（每片每页只取一次）。
+    function fetchLatestEp(rec) {
+      if (!rec || !rec.url || epFetchCache.has(rec.id)) return;
+      if (!VTB_PROGRESS || typeof VTB_PROGRESS.parsePlayHref !== 'function' || !NATIVE.fetch) return;
+      var url = rec.url;
+      try { if (new URL(url, location.href).origin !== location.origin) return; } catch (_) { return; }
+      epFetchCache.add(rec.id);
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = NATIVE.setTimeout(function () { if (controller) controller.abort(); }, 8000);
+      (async function () {
+        try {
+          var opt = { credentials: 'same-origin' };
+          if (controller) opt.signal = controller.signal;
+          var response = await Reflect.apply(NATIVE.fetch, win, [url, opt]);
+          if (!response || !response.ok) return;
+          if (new URL(response.url || url, url).origin !== location.origin) return;
+          var html = await response.text();
+          if (!html || html.length > 2000000) return;
+          var parsed = new DOMParser().parseFromString(html, 'text/html');
+          var sel = VTB_SITE === 'gqc' ? 'a[href*="/bofang/"]' : VTB_SITE === 'dyrs' ? 'a[href*="/tv/"], a[href*="/movie/"]' : 'a[href*="/play/"]';
+          var anchors = parsed.querySelectorAll(sel), max = 0;
+          for (var i = 0; i < anchors.length; i++) {
+            var raw = anchors[i].getAttribute('href');
+            if (!raw) continue;
+            var p = null;
+            try { p = VTB_PROGRESS.parsePlayHref(new URL(raw, url).href); } catch (_) {}
+            if (p && p.ep > max) max = p.ep;
+          }
+          if (max > 0) { rec.totalEpFetched = max; if (rec.el.isConnected) updateEpBadge(rec); }
+        } catch (_) {} finally { NATIVE.clearTimeout(timer); }
+      })();
+    }
+    function updateEpBadge(rec) {
+      var badge = rec.badge;
+      if (!badge) return;
+      var entry = rec._progEntry || null;
+      var watched = entry && entry.ep > 0 ? entry.ep : 0;
+      var total = Math.max(rec.totalEpFetched || 0, rec._remarkTotal || 0);
+      var text = epBadgeText(watched, total);
+      if (!text) { badge.style.display = 'none'; badge.textContent = ''; return; }
+      badge.style.display = '';
+      badge.textContent = text;
+      var tip = '';
+      if (entry) {
+        tip = '上次看到第' + entry.ep + '集';
+        if (VTB_PROGRESS && VTB_PROGRESS.fmt) tip += ' · ' + VTB_PROGRESS.fmt(entry.pos) + (entry.dur ? ' / ' + VTB_PROGRESS.fmt(entry.dur) : '');
+      }
+      if (total) tip += (tip ? ' · ' : '') + '更新到第' + total + '集';
+      badge.title = tip;
+      if (watched && !total) fetchLatestEp(rec);
+    }
     function makeButton(rec, marked) {
       rec.marked = marked;
-      if (rec.button && rec.button.parentNode === rec.el) {
+      if (rec.button && rec.ctrl && rec.button.parentNode === rec.ctrl) {
         if (rec.buttonMode !== marked) updateButton(rec);
+        updateEpBadge(rec);
         return;
       }
       try {
@@ -6572,15 +6652,25 @@ return IndexedLedger;
           rec.el.style.setProperty('position', 'relative'); rec.positioned = true;
         }
       } catch (_) {}
+      // 右上角控件：进度徽章在左、「屏蔽」按钮在右，同排显示。
+      var wrap = document.createElement('div');
+      wrap.setAttribute('data-vtb-ep-wrap', '');
+      wrap.style.cssText = 'position:absolute;top:6px;right:6px;z-index:99;display:flex;align-items:flex-start;gap:6px;';
+      var badge = document.createElement('span');
+      badge.setAttribute('data-vtb-ep-badge', '');
+      badge.style.cssText = 'padding:4px 7px;border:1px solid rgba(45,212,191,.45);border-radius:7px;background:rgba(10,32,28,.88);color:#a7f3e7;font:12px/1.3 sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.3);';
       var b = document.createElement('button');
       b.type = 'button';
       b.setAttribute('data-vtb-blacklist-button', '');
-      b.style.cssText = 'position:absolute;top:6px;right:6px;z-index:99;padding:4px 7px;border:1px solid rgba(255,255,255,.35);border-radius:7px;background:rgba(20,29,35,.88);color:#fff;font:12px/1.3 sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3);';
+      b.style.cssText = 'padding:4px 7px;border:1px solid rgba(255,255,255,.35);border-radius:7px;background:rgba(20,29,35,.88);color:#fff;font:12px/1.3 sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3);';
       b.addEventListener('click', async function (ev) {
         ev.preventDefault(); ev.stopPropagation();
         if (!await change(rec.id, rec.title, rec.marked)) win.alert('无法保存黑名单；请检查站点存储与同步状态。');
       });
-      rec.el.appendChild(b); rec.button = b; updateButton(rec);
+      wrap.appendChild(badge); wrap.appendChild(b);
+      rec.el.appendChild(wrap);
+      rec.ctrl = wrap; rec.badge = badge; rec.button = b;
+      updateButton(rec); updateEpBadge(rec);
     }
     function updateButton(rec) {
       var b = rec.button, marked = !!rec.marked;
@@ -6595,6 +6685,12 @@ return IndexedLedger;
       scheduled = 0;
       var list = read(), on = enabled();
       var blocked = new Set((list || []).map(function (x) { return x.id; }));
+      var progMap = {};
+      try {
+        if (VTB_PROGRESS && VTB_PROGRESS.enabled() && typeof VTB_PROGRESS.list === 'function') {
+          VTB_PROGRESS.list().forEach(function (e) { if (e && e.key) progMap[e.key] = e; });
+        }
+      } catch (_) { progMap = {}; }
       var seen = new Set();
       if (on) {
         var links = document.querySelectorAll(SCAN_SEL);
@@ -6607,6 +6703,9 @@ return IndexedLedger;
           var rec = cards.get(el);
           if (rec && rec.id !== id) { restore(rec); cards.delete(el); rec = null; }
           if (!rec) { rec = {el:el, id:id, title:findTitle(el,id), hidden:false, button:null, positioned:false}; cards.set(el,rec); }
+          rec.url = link.href;
+          try { rec._progEntry = VTB_PROGRESS && VTB_PROGRESS.makeKey ? (progMap[VTB_PROGRESS.makeKey(rec.title)] || null) : null; } catch (_) { rec._progEntry = null; }
+          rec._remarkTotal = latestEpFromCard(el, rec.badge);
           var marked = blocked.has(id);
           if (marked && !preview) {
             clearHighlight(rec);
@@ -7118,7 +7217,8 @@ return IndexedLedger;
     VTB_PROGRESS = {
       read: readDoc, list: list, get: get, current: current, enabled: enabled,
       record: record, recordCurrent: recordCurrent, clear: clearKey, clearAll: clearAll, syncNow: syncNow,
-      exportData: exportData, importData: importData, notify: tell, fmt: fmt
+      exportData: exportData, importData: importData, notify: tell, fmt: fmt,
+      makeKey: PROG.makeKey, parsePlayHref: parsePlayHref
     };
     function initProgress() {
       document.addEventListener('__vtb_prog_cfg__', function () {
