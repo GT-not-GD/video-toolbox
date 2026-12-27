@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.11
+// @version      3.35.12
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.11';
+    : '3.35.12';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6580,11 +6580,12 @@ return IndexedLedger;
       }
       return 0;
     }
+    // 徽章文案保持短：两边都有进度写法「172/173集」，只有一边时单边短写；完整说法在徽章 title 里。
     function epBadgeText(watched, total) {
-      var parts = [];
-      if (watched > 0) parts.push('看到第' + watched + '集');
-      if (total > 0) parts.push('更新到第' + total + '集');
-      return parts.join(' · ');
+      if (watched > 0 && total > 0) return watched + '/' + total + '集';
+      if (watched > 0) return '看' + watched + '集';
+      if (total > 0) return total + '集';
+      return '';
     }
     var epFetchCache = new Set();
     // 卡片没写更新集数、但这部片有观看记录时，才按需取一次详情页数最高集数（每片每页只取一次）。
