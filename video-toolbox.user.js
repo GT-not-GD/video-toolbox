@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.19
+// @version      3.35.20
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.19';
+    : '3.35.20';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7730,7 +7730,7 @@ return IndexedLedger;
     else onReady();
   })();
 
-  /* ═══════════ 共青春影院：移除右下角悬浮按钮与顶部 logo/导航（保留搜索栏），另删地区行、年代只留第一排、搜索栏居中═══════════ */
+  /* ═══════════ 共青春影院：移除右下角悬浮按钮与顶部 logo/导航（保留搜索栏），另删地区行、年代只留第一排═══════════ */
   (function () {
     'use strict';
     if (VTB_SITE !== 'gqc') return;
@@ -7939,81 +7939,9 @@ return IndexedLedger;
       try { if (cleanGqcFilterRows(document)) filterDone = true; } catch (_) {}
       if (filterTries >= 50) filterDone = true;
     }
-    // 搜索栏居中：顶部搜索表单绝对定位到整条顶栏的正中央（看过/登录留在右侧不动）。
-    // 表单按输入框特征认（顶部可见、name=wd 或 type=search 或占位含「写错/搜不到」）；
-    // 参照容器认 header 祖先（整宽整高），窄屏（<760px）不处理避免与右侧入口重叠。
-    function gqcFindSearchForm(doc) {
-      var forms = doc.querySelectorAll('form');
-      for (var i = 0; i < forms.length; i++) {
-        var f = forms[i];
-        if (!gqcInTopArea(f)) continue;
-        var inp = f.querySelector('input');
-        if (!inp) continue;
-        var nm = inp.getAttribute('name'), tp = inp.getAttribute('type'), ph = inp.getAttribute('placeholder') || '';
-        if (nm === 'wd' || tp === 'search' || ph.indexOf('写错') >= 0 || ph.indexOf('搜不到') >= 0) return f;
-      }
-      return null;
-    }
-    function centerGqcSearch(doc, win) {
-      var form = gqcFindSearchForm(doc);
-      if (!form) return false;
-      var vw = (win && win.innerWidth) || 0;
-      if (vw && vw < 760) return false;
-      // 绝对定位到顶栏正中央。参照容器必须是整条顶栏（整宽且高度高于表单本身）：
-      // 旧版只看宽度、停在表单外层那截矮行上，纵向偏了一截；这里先认 header 祖先，
-      // 找不到才往上找同时满足整宽与足够高度的祖先。顶栏若因表单离流变矮才补回原高，不加任何新高度。
-      var formH = 0;
-      try { formH = form.getBoundingClientRect().height || 0; } catch (_) {}
-      var box = null;
-      var hdr = form.closest ? form.closest('header') : null;
-      if (hdr) {
-        try {
-          var hr = hdr.getBoundingClientRect();
-          if (!vw || hr.width >= vw * 0.9) box = hdr;
-        } catch (_) { box = hdr; }
-      }
-      if (!box) {
-        var node = form.parentElement;
-        while (node && node.tagName !== 'BODY' && node.tagName !== 'HTML') {
-          try {
-            var r = node.getBoundingClientRect();
-            if (r.width >= vw * 0.9 && r.height >= formH + 16) { box = node; break; }
-          } catch (_) { break; }
-          node = node.parentElement;
-        }
-      }
-      if (!box) box = hdr || form.parentElement;
-      if (!box) return false;
-      var h0 = 0;
-      try {
-        var pos = win && win.getComputedStyle ? win.getComputedStyle(box).position : '';
-        if (!pos || pos === 'static') box.style.position = 'relative';
-        h0 = box.offsetHeight || 0;
-      } catch (_) {}
-      form.style.marginLeft = '';
-      form.style.marginRight = '';
-      form.style.transform = '';
-      form.style.position = 'absolute';
-      form.style.left = '50%';
-      form.style.top = '50%';
-      form.style.margin = '0';
-      form.style.transform = 'translate(-50%, -50%)';
-      form.style.zIndex = '5';
-      try { if (h0 > 0 && box.offsetHeight < h0) box.style.height = h0 + 'px'; } catch (_) {}
-      return true;
-    }
-    var searchCenterDone = false, searchCenterTries = 0;
-    function tryCenterSearch() {
-      if (searchCenterDone) return;
-      searchCenterTries++;
-      try { if (centerGqcSearch(document, window)) searchCenterDone = true; } catch (_) {}
-      if (searchCenterTries >= 50) searchCenterDone = true;
-    }
-
     function init() {
       tryRemoveTopNav();
       tryCleanFilterRows();
-      tryCenterSearch();
       removeBottomRightTools(document.documentElement);
       if (!window.__vtbGqcBottomToolsMO && typeof MutationObserver === 'function') {
         window.__vtbGqcBottomToolsMO = new MutationObserver(function (mutations) {
@@ -8023,7 +7951,6 @@ return IndexedLedger;
           }
           tryRemoveTopNav();
           tryCleanFilterRows();
-          tryCenterSearch();
         });
         window.__vtbGqcBottomToolsMO.observe(document.documentElement, { childList: true, subtree: true });
       }
