@@ -68,16 +68,16 @@ check(latestEpFromCard(card('2024 HD 完结')) === 0, '只有年份/完结标记
 check(latestEpFromCard(card('某某剧 第2季 全集')) === 0, '「第2季/全集」无集数 → 0');
 
 // 解析时剔掉徽章自身的文字，避免二次读入徽章上的「更新到第N集」
-const badgeFake = { textContent: '看到第3集 · 更新到第38集' };
-check(latestEpFromCard(card('某某剧 看到第3集 · 更新到第38集'), badgeFake) === 0,
+const badgeFake = { textContent: '3/38集' };
+check(latestEpFromCard(card('某某剧 3/38集'), badgeFake) === 0,
   '徽章文字被剔除后不再误读为更新集数');
-check(latestEpFromCard(card('更新至第30集 看到第3集 · 更新到第38集'), badgeFake) === 30,
+check(latestEpFromCard(card('更新至第30集 3/38集'), badgeFake) === 30,
   '剔除徽章后仍能读到卡片真实更新信息');
 
 // ── 徽章文案 ──────────────────────────────────────────────────────────
-check(epBadgeText(12, 38) === '看到第12集 · 更新到第38集', '两边都有 → 看到第12集 · 更新到第38集');
-check(epBadgeText(12, 0) === '看到第12集', '只有观看记录 → 看到第12集');
-check(epBadgeText(0, 38) === '更新到第38集', '只有更新信息 → 更新到第38集');
+check(epBadgeText(172, 173) === '172/173集', '两边都有 → 短写法 172/173集');
+check(epBadgeText(12, 0) === '看12集', '只有观看记录 → 看12集');
+check(epBadgeText(0, 38) === '38集', '只有更新信息 → 38集');
 check(epBadgeText(0, 0) === '', '都没有 → 空徽章');
 
 // ── 静态接线 ──────────────────────────────────────────────────────────
