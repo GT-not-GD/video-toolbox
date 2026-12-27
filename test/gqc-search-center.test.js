@@ -143,20 +143,29 @@ function buildHeader(inputAttrs, formTop) {
   const f = buildHeader({ name: 'wd', placeholder: '尽量别写错字，不然搜不到啦' });
   check(api.gqcFindSearchForm(f.doc) === f.form, '按输入框特征认出顶部搜索表单');
   check(api.centerGqcSearch(f.doc, fakeWin(1356)) === true, '宽屏时执行居中');
-  check(f.form.style.marginLeft === 'auto' && f.form.style.marginRight === 'auto',
-    '搜索表单用自动边距在容器内居中');
-  check(f.form.style.position === '' && f.form.style.left === '' && f.form.style.top === '',
-    '不再用绝对定位（纵向对齐与顶栏高度保持原样）');
-  check(f.header.style.minHeight === undefined && f.header.style.position === undefined,
-    '不给顶栏容器加保高或定位，顶栏高度不会被撑大');
-  check(f.user.style.marginLeft === undefined, '右侧看过/登录区域不被改动');
+  check(f.form.style.position === 'absolute' && f.form.style.left === '50%' &&
+    f.form.style.top === '50%' && f.form.style.transform === 'translate(-50%, -50%)',
+    '搜索表单被钉在参照容器正中央');
+  check(f.header.style.position === 'relative', '参照容器是整条顶栏的 header 祖先');
+  check(f.header.style.minHeight === undefined && f.header.style.height === undefined,
+    '不给顶栏加任何高度样式（高度不变）');
+  check(f.form.style.marginLeft === '' && f.form.style.marginRight === '',
+    '清掉上一版可能残留的自动边距');
+  check(f.user.style.position === undefined && f.user.style.marginLeft === undefined,
+    '右侧看过/登录区域不被改动');
 }
 
 {
+  // 复刻 v3.35.17 出错的结构：表单外层是一截整宽但很矮的行（顶部对齐），
+  // 若拿它当参照容器，纵向中心会偏上一截；新版认 header 祖先整条顶栏。
   const f = buildHeader({ name: 'wd', placeholder: '尽量别写错字，不然搜不到啦' });
-  check(api.centerGqcSearch(f.doc, fakeWin(1356, 'flex')) === true, 'flex 容器下同样执行居中');
-  check(f.form.style.transform === 'translateX(80px)',
-    'flex 且右侧有 160px 块时补半偏移到正中（+80px）');
+  const row = makeEl('div', { rect: rect(1356, 40, 0) });
+  f.wrap.removeChild(f.form);
+  row.appendChild(f.form);
+  f.header.appendChild(row);
+  check(api.centerGqcSearch(f.doc, fakeWin(1356)) === true, '表单套整宽矮行时仍能居中');
+  check(f.header.style.position === 'relative' && row.style.position === undefined,
+    '参照容器取 header 而不是那截矮行（纵向不再偏）');
 }
 
 {
@@ -166,8 +175,8 @@ function buildHeader(inputAttrs, formTop) {
   tight.appendChild(f.form);
   f.wrap.appendChild(tight);
   check(api.centerGqcSearch(f.doc, fakeWin(1356)) === true, '表单套贴身 wrapper 时仍能居中');
-  check(tight.style.marginLeft === 'auto' && f.form.style.marginLeft === undefined,
-    '边距加在 wrapper 上而不是表单本身');
+  check(f.form.style.position === 'absolute' && tight.style.position === undefined,
+    '表单本身被钉中央，贴身 wrapper 不动');
 }
 
 {
@@ -190,14 +199,15 @@ function buildHeader(inputAttrs, formTop) {
 // ── 静态接线 ─────────────────────────────────────────────────────────────
 check(src.split('tryCenterSearch();').length - 1 === 2, '居中在首次执行与观察器兜底中各接一次');
 const centerSeg = src.slice(src.indexOf('function centerGqcSearch(doc, win)'), src.indexOf('var searchCenterDone'));
-check(centerSeg.indexOf("style.marginLeft = 'auto'") >= 0, '居中用自动边距（表单保留文档流）');
-check(centerSeg.indexOf('absolute') < 0 && centerSeg.indexOf('minHeight') < 0,
-  '居中不再用绝对定位/保高（顶栏高度与纵向对齐不变）');
-check(centerSeg.indexOf('translateX(') >= 0, 'flex 容器下按右侧块宽补半偏移');
+check(centerSeg.indexOf("style.left = '50%'") >= 0 && centerSeg.indexOf('translate(-50%, -50%)') >= 0,
+  '居中用左右各半加位移的绝对定位');
+check(centerSeg.indexOf("closest('header')") >= 0, '参照容器认 header 祖先（整宽整高）');
+check(centerSeg.indexOf('minHeight') < 0 && centerSeg.indexOf("marginLeft = 'auto'") < 0,
+  '不再用保高/自动边距（不撑顶栏、不受右侧块宽影响）');
 check(src.indexOf('搜索栏居中') >= 0, '模块标题写明搜索栏居中');
 
 if (failures) {
   console.error('\n共青春搜索栏居中测试失败：' + failures + ' 项');
   process.exit(1);
 }
-console.log('\n共青春搜索栏居中测试通过：宽屏钉中央 / 窄屏不动 / 右侧入口保留 / 认错表单不处理');
+console.log('\n共青春搜索栏居中测试通过：钉顶栏正中央 / 矮行不误认参照 / 窄屏不动 / 右侧入口保留');
