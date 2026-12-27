@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.13
+// @version      3.35.14
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -836,10 +836,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  *   配置键：vtb_yt_hide_watched_off、vtb_yt_hide_members_off（值为 1 即不隐藏）。
  *
  * 模块 D · 设置：页面右侧有一个贴边小圆球，点它打开「工具箱设置」，点击各功能图标展开对应面板；
- *   每个功能的开关和详细设置均在对应面板中，运行状态与调试位于「状态调试」。
+ *   每个功能的开关和详细设置均在对应面板中。
  *   抽屉顶部「显示全部功能」开关：默认隐藏当前网页不适用的图标，需要时点开即可显示全部。
  *   圆球平时有一半藏在浏览器右边，鼠标靠近时慢慢滑出来（不放大），点一下就展开设置；
- *   按住可上下拖动换位置（每个网站分别记住），「状态调试 → 恢复全部默认」会把它放回右侧中间。
+ *   按住可上下拖动换位置（每个网站分别记住）。
  *   设置按域名分别存储。高级用户仍可用 localStorage 直接改键值：
  *   hlsfix_off / hlsfix_nosleep_off / vt_off / ytorig_off / ytad_off / vtb_sc_off（值为 1 即关闭），
  *   vtb_sc_hover_off / vtb_sc_speed / vtb_sc_pos / vtb_sc_xy（自动滚屏配置），
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.13';
+    : '3.35.14';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6410,6 +6410,24 @@ return IndexedLedger;
         s.operations=pending.operations;delete s.pendingEdit;
       });
     }
+    // 加入黑名单时顺手删掉这部片的观看进度（多半是已经看完才屏蔽，进度留着也没用）：
+    // 走进度模块 clear 写清除墓碑并同步，旧云端快照不会把记录带回来；没有记录就不写墓碑。
+    // 点「解除」恢复显示时不删；删失败也不影响屏蔽本身的结果。
+    function clearProgressForTitle(title) {
+      try {
+        if (!VTB_PROGRESS || typeof VTB_PROGRESS.makeKey !== 'function' || typeof VTB_PROGRESS.clear !== 'function') return false;
+        var key = VTB_PROGRESS.makeKey(title);
+        if (!key) return false;
+        var found = false;
+        if (typeof VTB_PROGRESS.get === 'function') found = !!VTB_PROGRESS.get(key);
+        else if (typeof VTB_PROGRESS.list === 'function') {
+          var items = VTB_PROGRESS.list();
+          for (var i = 0; i < items.length; i++) { if (items[i] && items[i].key === key) { found = true; break; } }
+        }
+        if (!found) return false;
+        return !!VTB_PROGRESS.clear(key);
+      } catch (_) { return false; }
+    }
     async function change(id, title, remove) {
       if (!/^\d+$/.test(String(id))) return false;
       // No journal or new browser APIs required until the user enables sync.
@@ -6418,6 +6436,7 @@ return IndexedLedger;
         list=list.filter(function(item){return item.id!==String(id);});
         if (!remove) list.unshift({id:String(id),title:String(title||'影片 #'+id).slice(0,200),addedAt:Date.now()});
         if (!save(list)) return false;
+        if (!remove) clearProgressForTitle(title);
         scan();tell();queueOnlineSync();return true;
       }
       try {
@@ -6440,6 +6459,7 @@ return IndexedLedger;
           if (localStorage.getItem(KEY)!==before) throw Error('本地名单发生冲突');
           localStorage.setItem(KEY,after);
           await recoverJournal(journal);
+          if (!remove) clearProgressForTitle(title);
           scan();tell();queueOnlineSync();return true;
         });
       } catch (_) { return false; }
@@ -9714,128 +9734,6 @@ return IndexedLedger;
       return s;
     }
 
-    function dot(cls) { return '<span class="vtb-dot ' + cls + '"></span>'; }
-
-    function statusHtml() {
-      var s = state();
-      var a = s.a || {}, b = s.b || {}, c = s.c || {}, e = s.e || {}, f = s.f || {};
-      var h = row('脚本版本', dot('vtb-ok') + esc(String((win.VTB && win.VTB.version) || VTB_VERSION)) + '<small>更新后这里会变</small>');
-
-      // A. 破音修复 + 声音守护 + 屏幕常亮
-      if (a.fixOn === false) {
-        h += row('破音修复', dot('vtb-off') + '已关闭');
-      } else if (a.skippedYt) {
-        h += row('破音修复', dot('vtb-off') + 'YouTube 原生流（无需此项）');
-      } else {
-        var hlsInfo;
-        if (a.takenOver) {
-          if (a.newVer) {
-            hlsInfo = 'hls 新版 v' + esc(a.newVer) + ' 已接管';
-            if (a.intercepted > 0) hlsInfo += '，拦截旧版 ×' + a.intercepted;
-          } else if (a.resourceMissing) {
-            hlsInfo = '新版资源不可用，守护兜底中';
-          } else {
-            hlsInfo = 'hls 升级层就绪（新版按需加载）';
-          }
-        } else if (a.newVer) {
-          hlsInfo = '新版 v' + esc(a.newVer) + ' 已预载';
-        } else {
-          hlsInfo = '新版加载失败，守护兜底中';
-        }
-        h += row('破音修复', dot((a.takenOver && !a.resourceMissing) || a.newVer ? 'vtb-ok' : 'vtb-warn') + esc(hlsInfo));
-      }
-
-      if (a.fixOn === false) {
-        h += row('声音守护', dot('vtb-off') + '已关闭');
-      } else if (a.skippedYt) {
-        h += row('声音守护', dot('vtb-off') + 'YouTube 无需此项');
-      } else {
-        var wd = a.watchdog
-          ? '监听中' + (a.healCount > 0 ? '，已修复 ×' + a.healCount : '')
-          : (a.hostMatch === false ? '本域名不在名单' : '待命中（等音频出现）');
-        h += row('声音守护', dot(a.watchdog ? 'vtb-ok' : 'vtb-off') + esc(wd));
-      }
-
-      if (a.nosleep === false) {
-        h += row('屏幕常亮', dot('vtb-off') + '已关闭');
-      } else if (a.wakeLock) {
-        h += row('屏幕常亮', dot('vtb-ok') + (a.wakeMode === 'fallback' ? '生效中（兼容模式）' : '生效中'));
-      } else {
-        h += row('屏幕常亮', dot('vtb-off') + '待命中（播放时开启）');
-      }
-
-      // B. 画面调整
-      if (!b.enabled) {
-        h += row('画面调整', dot('vtb-off') + '已关闭');
-      } else {
-        h += row('画面调整', dot('vtb-ok') + (b.bound ? '已绑定视频' + (b.summary ? '（' + esc(b.summary) + '）' : '') : '待命中（等视频出现）'));
-      }
-
-      // C. YT 原声
-      if (!c.enabled) {
-        h += row('YT 原声', dot('vtb-off') + (isYouTube ? '已关闭' : '仅 YouTube 生效'));
-      } else {
-        var ytInfo = c.patched ? '播放器已接管' : '守护就绪';
-        if (c.stripped > 0) ytInfo += '，剔除配音 ×' + c.stripped;
-        if (c.forced > 0) ytInfo += '，切回原声 ×' + c.forced;
-        h += row('YT 原声', dot(c.patched || c.stripped > 0 ? 'vtb-ok' : 'vtb-off') + esc(ytInfo));
-      }
-
-      // E. YT 去广告
-      if (!e.enabled) {
-        h += row('YT 去广告', dot('vtb-off') + (isYouTube ? '已关闭' : '仅 YouTube 生效'));
-      } else if (e.premium) {
-        h += row('YT 去广告', dot('vtb-ok') + 'Premium 免广告（自动让行）');
-      } else {
-        var adParts = ['守护中（' + esc(e.stage || 'oaeb') + '）'];
-        if (e.pruned > 0) adParts.push('净化 ×' + e.pruned);
-        if (e.blocked > 0) adParts.push('拦请求 ×' + e.blocked);
-        if (e.skipped > 0) adParts.push('跳过 ×' + e.skipped);
-        if (e.sabrRecovered > 0) adParts.push('秒恢复 ×' + e.sabrRecovered);
-        h += row('YT 去广告', dot('vtb-ok') + adParts.join(' · '));
-      }
-
-      // 云端连接
-      if (VTB_CLOUD) {
-        h += row('云端连接', dot(VTB_CLOUD.connected() ? 'vtb-ok' : 'vtb-off') + esc(VTB_CLOUD.text()));
-      }
-
-      // 搜索屏蔽（Google 结果）
-      if (VTB_UBL) {
-        var uh = VTB_UBL.hits();
-        var uline = '规则 ' + VTB_UBL.lineCount() + ' 条';
-        if (!VTB_UBL.enabled()) uline = '已关闭，' + uline + '仍保留';
-        else uline = '已屏蔽 ' + uh.blocked + ' 条 · ' + uline;
-        h += row('搜索屏蔽', dot(VTB_UBL.enabled() ? 'vtb-ok' : 'vtb-off') + esc(uline));
-        h += row('规则备份', dot(VTB_UBL.cloud().state === 'synced' ? 'vtb-ok' : VTB_UBL.cloud().state === 'error' ? 'vtb-warn' : 'vtb-off') + esc(VTB_UBL.cloud().text));
-      }
-      if (VTB_GPAGER) {
-        h += row('无限翻页', dot('vtb-ok') + esc(VTB_GPAGER.status()));
-      }
-
-      // F. 自动滚屏
-      if (f.enabled === false) {
-        h += row('自动滚屏', dot('vtb-off') + '已关闭');
-      } else {
-        var scParts = [];
-        if (f.scrollable) {
-          scParts.push(f.innerScroller ? '已激活（SPA 内层）' : '已激活');
-        } else {
-          scParts.push('待命中（无滚动条）');
-        }
-        scParts.push((f.hoverOn === false ? '仅点击' : '速度 ' + esc(f.speed || 20) + 'px'));
-        if (f.posLabel) scParts.push(esc(f.posLabel));
-        h += row('自动滚屏', dot(f.scrollable ? 'vtb-ok' : 'vtb-off') + scParts.join(' · '));
-      }
-
-      return h;
-    }
-
-    function row(name, valHtml) {
-      return '<div class="vtb-row"><span class="vtb-name">' + esc(name) + '</span>' +
-        '<span class="vtb-kv">' + valHtml + '</span></div>';
-    }
-
     function swRow(key, name, desc, positive, invert) {
       var on = positive ? lsGet(key, '0') === '1' : lsGet(key, '0') !== '1';
       if (invert) on = !on;
@@ -10032,7 +9930,6 @@ return IndexedLedger;
         appTile('pager', '⤓', '无限翻页', '自动加载', 'blue', !pagerApi() || !pagerApi().supported) +
         appTile('drive', '☁', '云端备份', (VTB_CLOUD && VTB_CLOUD.connected()) ? '已连接' : 'Google', 'blue', false) +
         appTile('arena', '↻', 'Arena AI', '续作 · 附件', 'purple', !isArena) +
-        appTile('diagnostics', '⋯', '状态调试', '工具', 'grey') +
         '</div>' +
         '<div class="vtb-app-empty" id="vtb-app-empty"><span class="vtb-empty-mark">✧</span><span>选择上方功能，查看详细设置</span></div>' +
 
@@ -10102,7 +9999,7 @@ return IndexedLedger;
         (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-blacklist" data-vtb-panel="blacklist" aria-labelledby="vtb-app-blacklist" hidden>' +
         panelHead('⊘', '影片黑名单', '只屏蔽自己标记的影片', '即时生效', 'rose') +
         swRow('vtb_gqc_blacklist_off', '启用黑名单', '关闭后显示所有影片，不删除名单') +
-        '<div class="vtb-tip vtb-bl-note">在影片列表卡片点击「屏蔽」，或在详情、播放页标记当前影片。按影片编号隐藏整部作品，不阻止直接访问。</div>' +
+        '<div class="vtb-tip vtb-bl-note">在影片列表卡片点击「屏蔽」，或在详情、播放页标记当前影片。按影片编号隐藏整部作品，不阻止直接访问。加入屏蔽时也会同时删除这部片的观看记录（点「解除」恢复时不删）。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="bl-current" id="vtb-bl-current">标记当前影片</button></div>' +
         '<div class="vtb-row"><div class="vtb-name">暂时显示已屏蔽影片<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
         '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示已屏蔽影片" data-vtb-act="bl-preview" id="vtb-bl-preview"></button></div>' +
@@ -10152,13 +10049,6 @@ return IndexedLedger;
 
         pagerPanel +
 
-        '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-diagnostics" data-vtb-panel="diagnostics" aria-labelledby="vtb-app-diagnostics" hidden>' +
-        panelHead('⋯', '状态调试', '查看运行情况与维护工具', '', 'grey') +
-        '<details class="vtb-sec vtb-sub"><summary>运行状态 · 本页</summary><div id="vtb-status"></div></details>' +
-        '<details class="vtb-sec vtb-sub vtb-debug-sub"><summary>调试与重置</summary>' +
-        swRow('hlsfix_debug', '调试日志', '在控制台打印各模块调试日志', true) +
-        '<div class="vtb-btnrow"><button class="vtb-act" data-vtb-act="reset-all">恢复全部默认</button></div></details>' +
-        '</section>' +
         '</div>' +
         '<div class="vtb-reload" id="vtb-reload">设置已更改，<a href="#" data-vtb-act="reload">点此刷新页面</a>生效</div>'
       );
@@ -10170,7 +10060,6 @@ return IndexedLedger;
       drAppend(mask);
 
       bindDrawer();
-      refreshStatus();
       refreshWdUI();
       refreshScUI();
       applyGridFilter();
@@ -10484,11 +10373,6 @@ return IndexedLedger;
               document.dispatchEvent(new CustomEvent('__vtb_arena_txtjpg_cfg__'));
               vtbToast(textBoxWasOff ? 'Arena 文本附件输入框已开启' : 'Arena 文本附件输入框已隐藏');
             } catch (_) { vtbToast('无法保存设置，请检查站点存储'); }
-          } else if (key === 'hlsfix_debug') {
-            var on = lsGet(key, '0') !== '1';
-            if (on) lsSet(key, '1'); else lsDel(key);
-            sw.classList.toggle('vtb-on', on);
-            vtbToast(on ? '调试日志已开启（刷新后生效）' : '调试日志已关闭');
           } else if (key === 'vtb_yt_webfs_off') {
             var wfsWasOff = lsGet(key, '0') === '1';
             try {
@@ -10552,7 +10436,6 @@ return IndexedLedger;
             if (wasOff) { lsDel(key); sw.classList.add('vtb-on'); }
             else { lsSet(key, '1'); sw.classList.remove('vtb-on'); }
             notifyAutoScrollCfg();
-            refreshStatus();
             if (key === 'vtb_sc_off') {
               vtbToast(wasOff ? '自动滚屏按钮已开启' : '自动滚屏按钮已隐藏');
             } else {
@@ -10671,7 +10554,6 @@ return IndexedLedger;
           lsDel('vtb_sc_xy');
           notifyAutoScrollCfg();
           refreshScUI();
-          refreshStatus();
           var posNames = { 'bottom-right': '右下角', 'right-center': '右侧居中', 'left-bottom': '左下角' };
           vtbToast('滚屏按钮已移至：' + (posNames[nextPos] || nextPos));
         }
@@ -10680,33 +10562,6 @@ return IndexedLedger;
           lsDel('hlsfix_hosts');
           refreshWdUI();
           vtbToast('已恢复内置名单（刷新生效）');
-          markReload();
-        }
-        else if (a === 'reset-all') {
-          ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off',
-           'hlsfix_hosts', 'hlsfix_debug', 'vtb_ball_y', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_sc_speed', 'vtb_sc_pos', 'vtb_sc_xy', 'vtb_gqc_blacklist_off', 'vtb_progress_off', 'vtb_gqc_pager_off',
-           'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(lsDel);
-          ballReset();
-          ['hlsfix_off', 'hlsfix_nosleep_off', 'vt_off', 'ytorig_off', 'ytad_off', 'vtb_yt_webfs_off',
-           'vtb_sc_off', 'vtb_sc_hover_off', 'vtb_gqc_blacklist_off', 'vtb_progress_off', 'vtb_gqc_pager_off', 'vtb_g_pager_off', 'vtb_ubl_off', 'vtb_ubl_buttons_off'].forEach(function (k) {
-            var btn = drawer.querySelector('[data-vtb-sw="' + k + '"]');
-            if (btn) btn.classList.add('vtb-on');
-          });
-          var dbg = drawer.querySelector('[data-vtb-sw="hlsfix_debug"]');
-          if (dbg) dbg.classList.remove('vtb-on');
-          document.dispatchEvent(new CustomEvent('__vtb_webfs_cfg__'));
-          refreshWebfsUI();
-          notifyAutoScrollCfg();
-              if (VTB_BLACKLIST) document.dispatchEvent(new CustomEvent('__vtb_bl_cfg__'));
-          if (VTB_PROGRESS) document.dispatchEvent(new CustomEvent('__vtb_prog_cfg__'));
-          if (VTB_PAGER) document.dispatchEvent(new CustomEvent('__vtb_pager_cfg__'));
-          if (VTB_GPAGER) document.dispatchEvent(new CustomEvent('__vtb_gpager_cfg__'));
-          if (VTB_UBL) { document.dispatchEvent(new CustomEvent('__vtb_ubl_cfg__')); refreshUblUI(); }
-          refreshWdUI();
-          refreshScUI();
-          refreshStatus();
-          vtbToast('设置已恢复默认；黑名单保留（部分刷新生效）');
           markReload();
         }
       });
@@ -10721,19 +10576,13 @@ return IndexedLedger;
       document.addEventListener('__vtb_cloud_change__', function () { refreshDriveUI(); refreshUblUI(); });
       document.addEventListener('__vtb_ubl_toast__', function (ev) { vtbToast(String((ev && ev.detail) || '')); });
       document.addEventListener('__vtb_state__', function () {
-        if (drawerOpen) { refreshStatus(); updateAdjStatus(); refreshScUI(); }
+        if (drawerOpen) { updateAdjStatus(); refreshScUI(); }
       });
       document.addEventListener('__vtb_arena_status__', refreshArenaUI);
     }
 
-    function refreshStatus() {
-      var box = drawer && drawer.querySelector('#vtb-status');
-      if (box) setSafeHTML(box, statusHtml());
-    }
-
     function openDrawer() {
       if (!drawer) buildDrawer();
-      refreshStatus();
       refreshScUI();
       applyGridFilter();
       refreshBlacklistUI();
@@ -10776,11 +10625,6 @@ return IndexedLedger;
     function ballRemember(centerY) { lsSet(BALL_Y, String(Math.round(centerY))); }
     function ballDefaultY() {
       return (win.innerHeight || document.documentElement.clientHeight || 0) * 0.7;
-    }
-    function ballReset() {
-      var y = ballTop(ballDefaultY());
-      ballRemember(y);
-      return y;
     }
     /* ── 滑出 / 收回：自己用 rAF 补间，半路改变主意也不会跳 ──
        时长参考沉浸式翻译那个圆球（逐帧量过：22px / 约 0.22 秒，起步快、收尾轻）。
