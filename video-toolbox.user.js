@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.17
+// @version      3.35.18
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.17';
+    : '3.35.18';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7939,9 +7939,9 @@ return IndexedLedger;
       try { if (cleanGqcFilterRows(document)) filterDone = true; } catch (_) {}
       if (filterTries >= 50) filterDone = true;
     }
-    // 搜索栏居中：顶部搜索表单绝对定位到顶栏正中央（看过/登录留在右侧不动）。
-    // 表单按输入框特征认（顶部可见、name=wd 或 type=search 或占位含「写错/搜不到」）；
-    // 容器取最接近整宽的祖先并保高，窄屏（<760px）不处理避免与右侧入口重叠。
+    // 搜索栏居中：顶部搜索表单留在文档流里，用自动边距在顶栏内居中（看过/登录留在右侧不动，
+    // flex 容器下额外按右侧块宽补半偏移到正中）。表单按输入框特征认（顶部可见、name=wd 或
+    // type=search 或占位含「写错/搜不到」）；窄屏（<760px）不处理避免与右侧入口重叠。
     function gqcFindSearchForm(doc) {
       var forms = doc.querySelectorAll('form');
       for (var i = 0; i < forms.length; i++) {
@@ -7959,25 +7959,48 @@ return IndexedLedger;
       if (!form) return false;
       var vw = (win && win.innerWidth) || 0;
       if (vw && vw < 760) return false;
-      var box = form.parentElement;
-      while (box && box.tagName !== 'BODY' && box.tagName !== 'HTML') {
-        try { if (vw && box.getBoundingClientRect().width >= vw * 0.9) break; } catch (_) { break; }
-        box = box.parentElement;
+      // 表单留在文档流里只用自动边距居中：不动顶栏高度，也不改纵向对齐。
+      // 若表单被套了一层贴身 wrapper（父宽与表单同宽），边距加到 wrapper 上才有效。
+      var node = form;
+      while (node.parentElement) {
+        var pw = 0, nw = 0;
+        try {
+          pw = node.parentElement.getBoundingClientRect().width;
+          nw = node.getBoundingClientRect().width;
+        } catch (_) { break; }
+        if (!pw || pw <= nw + 8) { node = node.parentElement; continue; }
+        break;
       }
-      if (!box || box.tagName === 'BODY' || box.tagName === 'HTML') box = form.parentElement;
-      if (!box) return false;
+      var parent = node.parentElement;
+      if (!parent) return false;
+      var parentW = 0, nodeW = 0;
       try {
-        var pos = win && win.getComputedStyle ? win.getComputedStyle(box).position : '';
-        if (!pos || pos === 'static') box.style.position = 'relative';
-        var h = box.offsetHeight || 0;
-        if (h > 0) box.style.minHeight = h + 'px';
+        parentW = parent.getBoundingClientRect().width;
+        nodeW = node.getBoundingClientRect().width;
       } catch (_) {}
-      form.style.position = 'absolute';
-      form.style.left = '50%';
-      form.style.top = '50%';
-      form.style.margin = '0';
-      form.style.transform = 'translate(-50%, -50%)';
-      form.style.zIndex = '5';
+      if (!parentW || !nodeW || nodeW >= parentW - 8) return false;
+      try {
+        var cs = win && win.getComputedStyle ? win.getComputedStyle(node) : null;
+        if (cs) {
+          if (cs.float && cs.float !== 'none') node.style.float = 'none';
+          if (cs.display === 'inline-block') node.style.display = 'block';
+        }
+      } catch (_) {}
+      node.style.position = '';
+      node.style.left = '';
+      node.style.top = '';
+      node.style.marginLeft = 'auto';
+      node.style.marginRight = 'auto';
+      try {
+        var pdis = win && win.getComputedStyle ? win.getComputedStyle(parent).display : '';
+        if (pdis === 'flex' || pdis === 'inline-flex') {
+          var idx = Array.prototype.indexOf.call(parent.children, node), after = 0;
+          for (var i = idx + 1; i < parent.children.length; i++) {
+            try { after += parent.children[i].getBoundingClientRect().width || 0; } catch (_) {}
+          }
+          if (after > 0) node.style.transform = 'translateX(' + (after / 2) + 'px)';
+        }
+      } catch (_) {}
       return true;
     }
     var searchCenterDone = false, searchCenterTries = 0;
