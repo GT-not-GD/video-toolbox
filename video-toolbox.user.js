@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.12
+// @version      3.35.13
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.12';
+    : '3.35.13';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6562,11 +6562,18 @@ return IndexedLedger;
       }
     }
     // 卡片上站点通常会写「更新至第N集 / 全N集」；直接从卡片文字认最新集数（零请求）。
-    // 解析前先剔掉我们自己徽章的文字，避免徽章上的「更新到第N集」被当成卡片信息二次读入。
+    // 解析前先剔掉我们自己徽章的文字，避免徽章被当成卡片信息二次读入；必须删最后一处：
+    // 徽章在卡片末尾，未看过的剧徽章是「38集」，卡片原文「更新至第38集」也含「38集」，
+    // 删第一处会误删正文集数（总数归0→徽章隐藏→下轮又读回，如此反复闪烁）。
     function latestEpFromCard(el, badge) {
       var text = '';
       try { text = String(el.textContent || '').replace(/\s+/g, ' '); } catch (_) { return 0; }
-      try { if (badge && badge.textContent) text = text.replace(badge.textContent, ' '); } catch (_) {}
+      try {
+        if (badge && badge.textContent) {
+          var bt = String(badge.textContent), at = text.lastIndexOf(bt);
+          if (at >= 0) text = text.slice(0, at) + ' ' + text.slice(at + bt.length);
+        }
+      } catch (_) {}
       var patterns = [
         /(?:更新至|更新到|更至|更到|更新)\s*第?\s*(\d+)\s*(?:集|话|回)/,
         /(\d+)\s*(?:集|话|回)\s*更新/,
@@ -6627,16 +6634,20 @@ return IndexedLedger;
       var watched = entry && entry.ep > 0 ? entry.ep : 0;
       var total = Math.max(rec.totalEpFetched || 0, rec._remarkTotal || 0);
       var text = epBadgeText(watched, total);
-      if (!text) { badge.style.display = 'none'; badge.textContent = ''; return; }
-      badge.style.display = '';
-      badge.textContent = text;
+      if (!text) {
+        if (badge.style.display !== 'none') badge.style.display = 'none';
+        if (badge.textContent) badge.textContent = '';
+        return;
+      }
+      if (badge.style.display !== '') badge.style.display = '';
+      if (badge.textContent !== text) badge.textContent = text;
       var tip = '';
       if (entry) {
         tip = '上次看到第' + entry.ep + '集';
         if (VTB_PROGRESS && VTB_PROGRESS.fmt) tip += ' · ' + VTB_PROGRESS.fmt(entry.pos) + (entry.dur ? ' / ' + VTB_PROGRESS.fmt(entry.dur) : '');
       }
       if (total) tip += (tip ? ' · ' : '') + '更新到第' + total + '集';
-      badge.title = tip;
+      if (badge.title !== tip) badge.title = tip;
       if (watched && !total) fetchLatestEp(rec);
     }
     function makeButton(rec, marked) {

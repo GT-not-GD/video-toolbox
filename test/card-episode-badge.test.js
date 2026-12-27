@@ -73,6 +73,15 @@ check(latestEpFromCard(card('某某剧 3/38集'), badgeFake) === 0,
   '徽章文字被剔除后不再误读为更新集数');
 check(latestEpFromCard(card('更新至第30集 3/38集'), badgeFake) === 30,
   '剔除徽章后仍能读到卡片真实更新信息');
+// 回归（v3.35.13）：未看过的剧徽章只有总集数「38集」，卡片原文「更新至第38集」也含「38集」；
+// 只能删末尾的徽章本身，删错位置会让总数在 38→0 间横跳、标签一直闪。
+const badgeTotalOnly = { textContent: '38集' };
+check(latestEpFromCard(card('某某剧 更新至第38集38集'), badgeTotalOnly) === 38,
+  '未看剧：删末尾徽章后仍能读到卡片更新至第38集（徽章不闪）');
+check(latestEpFromCard(card('某某剧 38集全38集'), badgeTotalOnly) === 38,
+  '未看剧：「38集全」+徽章「38集」→ 仍读到 38');
+check(latestEpFromCard(card('某某剧 更新至第38集'), { textContent: '' }) === 38,
+  '徽章为空时直接读卡片总数 38');
 
 // ── 徽章文案 ──────────────────────────────────────────────────────────
 check(epBadgeText(172, 173) === '172/173集', '两边都有 → 短写法 172/173集');
@@ -90,6 +99,10 @@ check(src.indexOf('makeKey: PROG.makeKey') >= 0 && src.indexOf('parsePlayHref: p
 check(src.indexOf('fetchLatestEp(rec)') >= 0 && src.indexOf('epFetchCache') >= 0,
   '卡片无更新信息时按需取详情页最高集数（每片一次）');
 check(src.indexOf("badge.textContent = text") >= 0, '徽章文案由 epBadgeText 统一生成');
+check(src.indexOf('text.lastIndexOf(bt)') >= 0,
+  '剔除徽章文字删最后一处而非第一处（防未看剧徽章闪烁）');
+check(src.indexOf('badge.textContent !== text') >= 0,
+  '徽章文字没变化时不重复写入（避免触发观察器自激扫描）');
 
 if (failures) {
   console.error('\n卡片集数徽章测试失败：' + failures + ' 项');
