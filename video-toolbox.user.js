@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.20
+// @version      3.35.21
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.20';
+    : '3.35.21';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7953,6 +7953,92 @@ return IndexedLedger;
           tryCleanFilterRows();
         });
         window.__vtbGqcBottomToolsMO.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  })();
+
+  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」═══════════ */
+  (function () {
+    'use strict';
+    if (VTB_SITE !== 'ncat') return;
+
+    function ncatNormText(el) {
+      return String((el && el.textContent) || '').replace(/\s+/g, '');
+    }
+    function ncatRemoveNode(el) {
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    }
+    // 桌面左侧栏（.t-p-side）与移动端顶部横滑导航（.nav-swiper）里的入口同样处理；
+    // 「今日更新」在桌面栏里带数字徽章（今日更新54），按前缀认。
+    var NCAT_SIDE_DELETE = ['首页', '今日更新', '推荐专题', '排行榜', '回家地址', '留言求片', 'APP'];
+    var NCAT_CHANNEL_LIBRARY = {
+      '电影': '/show/1------.html',
+      '连续剧': '/show/2------.html',
+      '动漫': '/show/3------.html',
+      '综艺纪录': '/show/4------.html',
+      '短剧': '/show/6------.html'
+    };
+    function ncatSideAnchors(doc) {
+      var scopes = [], out = [], seen = new Set();
+      var side = doc.querySelector('.t-p-side');
+      if (side) scopes.push(side);
+      var swiper = doc.querySelector('.nav-swiper');
+      if (swiper) scopes.push(swiper);
+      if (!scopes.length) return out;
+      scopes.forEach(function (sc) {
+        sc.querySelectorAll('a[href]').forEach(function (a) {
+          if (!seen.has(a)) { seen.add(a); out.push(a); }
+        });
+      });
+      return out;
+    }
+    function cleanNcatSidebar(doc) {
+      var anchors = ncatSideAnchors(doc);
+      if (!anchors.length) return false;
+      anchors.forEach(function (a) {
+        var t = ncatNormText(a);
+        var del = NCAT_SIDE_DELETE.some(function (x) {
+          return t === x || (x === '今日更新' && t.indexOf('今日更新') === 0);
+        });
+        if (del) {
+          ncatRemoveNode(a.closest ? a.closest('li, .swiper-slide') : null);
+          if (a.isConnected) ncatRemoveNode(a);
+          return;
+        }
+        if (Object.prototype.hasOwnProperty.call(NCAT_CHANNEL_LIBRARY, t)) {
+          if (a.getAttribute('href') !== NCAT_CHANNEL_LIBRARY[t]) a.setAttribute('href', NCAT_CHANNEL_LIBRARY[t]);
+        }
+      });
+      return true;
+    }
+    // 频道页页签：删「电影首页/剧集首页/动漫首页/综艺纪录首页/短剧首页」，保留「库」页签不动。
+    function cleanNcatChannelTabs(doc) {
+      var done = false;
+      doc.querySelectorAll('.tab-box .tab-item').forEach(function (tab) {
+        var label = tab.querySelector('.tab-item-label');
+        var t = ncatNormText(label || tab);
+        if (t !== '首页' && /首页$/.test(t)) { ncatRemoveNode(tab); done = true; }
+      });
+      return done;
+    }
+    var ncatCleanDone = false, ncatTries = 0;
+    function tryCleanNcat() {
+      if (ncatCleanDone) return;
+      ncatTries++;
+      try {
+        var sideOk = cleanNcatSidebar(document);
+        cleanNcatChannelTabs(document);
+        if (sideOk) ncatCleanDone = true;
+      } catch (_) {}
+      if (ncatTries >= 50) ncatCleanDone = true;
+    }
+    function init() {
+      tryCleanNcat();
+      if (!window.__vtbNcatCleanMO && typeof MutationObserver === 'function') {
+        window.__vtbNcatCleanMO = new MutationObserver(function () { tryCleanNcat(); });
+        try { window.__vtbNcatCleanMO.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
       }
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
