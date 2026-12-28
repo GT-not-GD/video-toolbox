@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.31
+// @version      3.35.32
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.31';
+    : '3.35.32';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -8198,6 +8198,110 @@ return IndexedLedger;
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
+  })();
+
+  /* ═══════════ 共青春：播放页影院模式（宽屏播放器 + 向下滚动看下方资讯）═══════════ */
+  (function () {
+    'use strict';
+    if (VTB_SITE !== 'gqc') return;
+    var PLAY_RE = /^\/bofang\/\d+-\d+-\d+\.html$/i;
+    function isPlayPage() {
+      try { return PLAY_RE.test(win.location.pathname || ''); } catch (_) { return false; }
+    }
+    // 播放器本体：页面里的 <video>，或跨域播放器用的大块 <iframe>（共青春是后者）。
+    function findTheaterPlayer(doc) {
+      try {
+        var v = doc.querySelector('video');
+        if (v) return v;
+        var best = null, bestArea = 0;
+        var frames = doc.querySelectorAll('iframe');
+        for (var i = 0; i < frames.length; i++) {
+          var f = frames[i], r = null;
+          try { r = f.getBoundingClientRect(); } catch (_) {}
+          var area = r ? Math.max(0, r.width) * Math.max(0, r.height) : 0;
+          if (r && r.width > 300 && r.height > 120 && area > bestArea) { best = f; bestArea = area; }
+        }
+        if (best) return best;
+        // 同源框架里的 video：拉宽框架本身即可。
+        for (var j = 0; j < frames.length; j++) {
+          try {
+            var fd = frames[j].contentDocument;
+            if (fd && fd.querySelector('video')) return frames[j];
+          } catch (_) {}
+        }
+      } catch (_) {}
+      return null;
+    }
+    function ensureTheaterCss(doc) {
+      try {
+        if (!doc.getElementById || !doc.getElementById('vtb-theater-css')) {
+          var st = doc.createElement('style');
+          st.id = 'vtb-theater-css';
+          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{aspect-ratio:16/9!important;height:auto!important;max-height:none!important}.vtb-th-frame,.vtb-th-video{width:100%!important;height:100%!important;display:block!important;border:0!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
+          (doc.head || doc.documentElement).appendChild(st);
+        }
+        if (doc.documentElement && doc.documentElement.classList) doc.documentElement.classList.add('vtb-th-on');
+      } catch (_) {}
+    }
+    // 把播放器及其祖先容器拉宽到整宽（上方含搜索表单的祖先停手，搜索栏不受影响），
+    // 播放器框按 16:9 并以可视高度为上限（像 YouTube 影院模式）；下方资讯仍可向下滚动。
+    function applyTheater(doc) {
+      var player = findTheaterPlayer(doc);
+      if (!player || !player.getBoundingClientRect) return false;
+      var chain = [], n = player;
+      while (n && n !== doc.body && n !== doc.documentElement) { chain.push(n); n = n.parentElement; }
+      if (!chain.length) return false;
+      var playerBox = null;
+      for (var i = 1; i < chain.length; i++) {
+        var r = chain[i].getBoundingClientRect();
+        if (r && r.width > 200 && r.height > 100) {
+          var ratio = r.width / r.height;
+          if (ratio > 1.4 && ratio < 2.1) { playerBox = chain[i]; break; }
+        }
+      }
+      if (!playerBox) playerBox = chain[1] || player.parentElement || player;
+      var playerTop = 0;
+      try { playerTop = playerBox.getBoundingClientRect().top || 0; } catch (_) {}
+      var stopped = false;
+      chain.forEach(function (el) {
+        if (el === player) { if (el.classList) el.classList.add(el.tagName === 'IFRAME' ? 'vtb-th-frame' : 'vtb-th-video'); return; }
+        if (!stopped) {
+          try {
+            var f = el.querySelector && el.querySelector('form');
+            if (f) { var fr = f.getBoundingClientRect(); if (fr && fr.bottom <= playerTop + 4) stopped = true; }
+          } catch (_) {}
+        }
+        if (!stopped && el.classList) el.classList.add('vtb-th-wide');
+      });
+      if (playerBox.classList) playerBox.classList.add('vtb-th-player');
+      try { if (playerBox.style && playerBox.style.setProperty) playerBox.style.setProperty('width', 'min(100%, calc((100vh - 76px) * 16 / 9))', 'important'); } catch (_) {}
+      return true;
+    }
+    var lastPlayer = null, moTimer = null;
+    function tryTheater() {
+      if (!isPlayPage()) return;
+      var p = findTheaterPlayer(document);
+      if (!p || !p.classList) return;
+      if (p === lastPlayer && (p.classList.contains('vtb-th-frame') || p.classList.contains('vtb-th-video'))) return;
+      if (applyTheater(document)) lastPlayer = p;
+    }
+    function initTheater() {
+      if (!isPlayPage()) return;
+      ensureTheaterCss(document);
+      tryTheater();
+      win.setInterval(tryTheater, 1500);
+      try {
+        if (typeof MutationObserver !== 'undefined') {
+          var mo = new MutationObserver(function () {
+            if (moTimer) return;
+            moTimer = win.setTimeout(function () { moTimer = null; tryTheater(); }, 250);
+          });
+          mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        }
+      } catch (_) {}
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initTheater);
+    else initTheater();
   })();
 
   /* ═══════════ 模块I：Google 搜索页公共工具（无限翻页与搜索屏蔽共用）═══════════ */
