@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.23
+// @version      3.35.24
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.23';
+    : '3.35.24';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7983,7 +7983,7 @@ return IndexedLedger;
     else init();
   })();
 
-  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」、删筛选行「类型/地区」═══════════ */
+  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」、删筛选行「类型/地区」、删右侧悬浮组═══════════ */
   (function () {
     'use strict';
     if (VTB_SITE !== 'ncat') return;
@@ -8063,6 +8063,11 @@ return IndexedLedger;
       });
       return satisfied;
     }
+    // 右侧悬浮组（猫咪动图 + 下载APP + 留言 + 回到顶部）整组删除。
+    function cleanNcatFixedGroup(doc) {
+      doc.querySelectorAll('.fixedGroup').forEach(function (g) { ncatRemoveNode(g); });
+      return !doc.querySelector('.fixedGroup');
+    }
     var ncatCleanDone = false, ncatTries = 0;
     function tryCleanNcat() {
       if (ncatCleanDone) return;
@@ -8071,7 +8076,8 @@ return IndexedLedger;
         var sideOk = cleanNcatSidebar(document);
         cleanNcatChannelTabs(document);
         var filtersOk = cleanNcatFilters(document);
-        if (sideOk && filtersOk) ncatCleanDone = true;
+        var fixedOk = cleanNcatFixedGroup(document);
+        if (sideOk && filtersOk && fixedOk) ncatCleanDone = true;
       } catch (_) {}
       if (ncatTries >= 50) ncatCleanDone = true;
     }
