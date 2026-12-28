@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.26
+// @version      3.35.27
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -437,6 +437,9 @@ function buildWorker(request,token,folder,account,sha256){
   // 影片黑名单快照按站点分池（appProperties 值区分）；旧命令不带池，沿用 v1 池。
   const POOL_DEFAULT='v1';
   function poolOf(cmd){if(cmd.pool===undefined)return POOL_DEFAULT;if(typeof cmd.pool!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(cmd.pool))throw Error('Invalid pool');return cmd.pool;}
+  // 文件名带站点标签，在 Drive 里一眼能看出是哪站的数据；同步匹配只认 appProperties，改名不影响已有文件与兼容。
+  const POOL_LABELS={v1:'共青春影院','ncat-v1':'网飞猫','didahd-v1':'嘀嗒影视','dyrs-v1':'电影人生'};
+  function poolLabel(pool){return POOL_LABELS[pool]||pool;}
   async function validatedSnapshot(doc,digest){
     if(!doc||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='operations,schema'||doc.schema!==SCHEMA)throw Error('Invalid backup');
     const ops=core.merge(doc.operations);const clean={schema:SCHEMA,operations:ops};
@@ -470,7 +473,7 @@ function buildWorker(request,token,folder,account,sha256){
     if(command.action==='create'){
       keys(command,'action,digest,snapshot','action,digest,pool,snapshot');const pool=poolOf(command);
       const clean=await validatedSnapshot(command.snapshot,command.digest);
-      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱备份',propKey:'vtbSnapshot',propValue:pool});
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-屏蔽规则-'+poolLabel(pool),propKey:'vtbSnapshot',propValue:pool});
     }
     if(command.action==='rulesList'){
       keys(command,'action');const files=await drive.listSnapshots(folder,'vtbUbl','v1');ruleAllowed.clear();
@@ -488,7 +491,7 @@ function buildWorker(request,token,folder,account,sha256){
     }
     if(command.action==='rulesCreate'){
       keys(command,'action,digest,snapshot');const clean=await validatedRuleSnapshot(command.snapshot,command.digest);
-      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-屏蔽规则',propKey:'vtbUbl',propValue:'v1'});
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-搜索屏蔽规则-全局',propKey:'vtbUbl',propValue:'v1'});
     }
     // 只允许删除本类型、本文件夹内的旧快照（用于清理过期的解除记录）。
     if(command.action==='delete'){
@@ -517,7 +520,7 @@ function buildWorker(request,token,folder,account,sha256){
     }
     if(command.action==='progressCreate'){
       keys(command,'action,digest,snapshot');const clean=await validatedProgressSnapshot(command.snapshot,command.digest);
-      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-观看进度',propKey:'vtbProgress',propValue:'v1'});
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-观看进度-全局',propKey:'vtbProgress',propValue:'v1'});
     }
     if(command.action==='progressDelete'){
       keys(command,'action,id');if(!progAllowed.has(command.id))throw Error('Progress backup is not in authorized folder');
@@ -1369,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.26';
+    : '3.35.27';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
