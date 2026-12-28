@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.24
+// @version      3.35.25
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -934,7 +934,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
  }
  let authFailed=false,silentAuth=false;
  const report=(status,reason)=>{
-   GM_setValue(RESULT,{status,reason:reason||'',at:Date.now(),nonce:random()});
+   GM_setValue(RESULT,{status,reason:reason||'',silent:!!silentAuth,at:Date.now(),nonce:random()});
    if(status==='error'){authFailed=true;sayCallback('授权未完成'+(reason?'：'+reason:''),'请回到工具箱重新点「连接 Google」。（此标签页不会自动关闭）');}
    else sayCallback('连接完成，正在关闭标签页','可以回到工具箱查看同步状态。');
  };
@@ -990,9 +990,11 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      GM_setValue(LINKED_KEY,true);
      // 记下账号与备份文件夹：之后页面自己就能用 GM 请求直接访问 Drive，不必再开后台页面。
      try{
-       const about=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)',headers:{Authorization:'Bearer '+token}});
-       const acc=about.status===200?JSON.parse(about.text).user.permissionId:'';
-       if(/^[A-Za-z0-9_-]{1,256}$/.test(acc||'')&&/^[A-Za-z0-9_-]{1,256}$/.test(folderId||''))GM_setValue('vtb_drive_scope_v1',{account:acc,folder:folderId});
+       const about=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,permissionId)',headers:{Authorization:'Bearer '+token}});
+       const aboutUser=about.status===200?JSON.parse(about.text).user:{};
+       const acc=(aboutUser&&aboutUser.permissionId)||'';
+       const em=(aboutUser&&typeof aboutUser.emailAddress==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aboutUser.emailAddress)&&aboutUser.emailAddress.length<=254)?aboutUser.emailAddress:'';
+       if(/^[A-Za-z0-9_-]{1,256}$/.test(acc||'')&&/^[A-Za-z0-9_-]{1,256}$/.test(folderId||''))GM_setValue('vtb_drive_scope_v1',{account:acc,folder:folderId,email:em});
      }catch(_){}
      report(state);
    }catch(e){report('error',e&&e.message||'连接未完成');}
@@ -1112,7 +1114,14 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
    for(const [k,v] of Object.entries({client_id:CLIENT,redirect_uri:REDIRECT,response_type:'token',scope:SCOPE,state:state,include_granted_scopes:'true'}))url.searchParams.set(k,v);
    // 静默续期：浏览器里已有 Google 登录与授权记录时，不再打扰用户。
-   if(silent)url.searchParams.set('prompt','none');
+   if(silent){
+     url.searchParams.set('prompt','none');
+     try{
+       const sc=GM_getValue('vtb_drive_scope_v1',null);
+       const em=sc&&typeof sc.email==='string'?sc.email:'';
+       if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)&&em.length<=254)url.searchParams.set('login_hint',em);
+     }catch(_){}
+   }
    try{
      GM_openInTab(url.toString(),silent?{active:false,insert:true,setParent:true}:{active:true,insert:true,setParent:true});
      emit({status:silent?'silent':'opened'});
@@ -1181,8 +1190,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    if(!remote)return;
    emit(v);
    if(v&&v.status==='error'){
-     // Google 明确要求重新授权时不再反复静默尝试，避免每次同步都弹后台标签页。
-     if(/重新授权|interaction_required|login_required/i.test(String(v.reason||'')))markDisconnected();
+     // Google 明确要求重新授权时不再反复静默尝试，避免每次同步都弹后台标签页；
+     // 但静默续期失败不算「断开」：授权记录可能还在（多账号未选中、后台页没跑起来等），
+     // 清掉标记只会让面板每次访问都逼用户手动重登，之后再静默试一次就可能成功。
+     if(!v.silent&&/重新授权|interaction_required|login_required/i.test(String(v.reason||'')))markDisconnected();
      failAuthWaiters(v.reason||'Google 授权未完成');
    }
  });
@@ -1223,7 +1234,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    try{
      const sc=GM_getValue('vtb_drive_scope_v1',null);
      if(!sc||typeof sc.account!=='string'||typeof sc.folder!=='string')return null;
-     return ID_OK.test(sc.account)&&ID_OK.test(sc.folder)?{account:sc.account,folder:sc.folder}:null;
+     const em=typeof sc.email==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sc.email)&&sc.email.length<=254?sc.email:'';
+     return ID_OK.test(sc.account)&&ID_OK.test(sc.folder)?{account:sc.account,folder:sc.folder,email:em}:null;
    }catch(_){return null;}
  }
  function localSend(){
@@ -1241,8 +1253,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    const t=tokenNow();
    if(!t)return false;
    try{
-     const about=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)',headers:{Authorization:'Bearer '+t.token}});
-     const acc=about.status===200?JSON.parse(about.text).user.permissionId:'';
+     const about=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,permissionId)',headers:{Authorization:'Bearer '+t.token}});
+     const aboutUser=about.status===200?JSON.parse(about.text).user:{};
+     const acc=(aboutUser&&aboutUser.permissionId)||'';
+     const em=(aboutUser&&typeof aboutUser.emailAddress==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aboutUser.emailAddress)&&aboutUser.emailAddress.length<=254)?aboutUser.emailAddress:(function(){try{const sc0=GM_getValue('vtb_drive_scope_v1',null);return sc0&&typeof sc0.email==='string'?sc0.email:'';}catch(_){return '';}})();
      const q="trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='vtbFolder' and value='v1' }";
      const res=await request({method:'GET',url:'https://www.googleapis.com/drive/v3/files?'+new URLSearchParams({q:q,fields:'nextPageToken,files(id)',pageSize:'100'}),headers:{Authorization:'Bearer '+t.token}});
      if(res.status!==200)return false;
@@ -1250,7 +1264,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      const files=Array.isArray(data.files)?data.files:[];
      const folder=files.length===1&&!data.nextPageToken&&files[0]?files[0].id:'';
      if(!ID_OK.test(acc||'')||!ID_OK.test(folder||''))return false;
-     GM_setValue('vtb_drive_scope_v1',{account:acc,folder:folder});
+     GM_setValue('vtb_drive_scope_v1',{account:acc,folder:folder,email:em});
      return true;
    }catch(_){return false;}
  }
@@ -1272,6 +1286,28 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    });
  }
 
+ // 静默续期刚失败过就别反复开后台页：同步轮询会每分钟触发一次 ensureSession，
+ // 节流后失败只表现为一次明确报错，5 分钟后自动再试，不会刷标签页也不会逼用户立刻手动重登。
+ const SILENT_TRY_KEY='vtb_silent_try_v1';
+ function silentRecently(){
+   try{return Date.now()-Number(GM_getValue(SILENT_TRY_KEY,0))<300000;}catch(_){return false;}
+ }
+ function markSilentTry(){try{GM_setValue(SILENT_TRY_KEY,Date.now());}catch(_){}}
+ function silentSession(wait){
+   markSilentTry();
+   const ready=waitForLocal(Math.max(wait,20000));
+   let listener=null;
+   const failed=new Promise((resolve,reject)=>{
+     listener=gm.listen(RESULT,(_k,_o,v,remote)=>{
+       if(remote&&v&&v.status==='error'&&v.silent)reject(Error('Google 静默续期未完成：'+(v.reason||'')));
+     });
+   });
+   startAuth(true);
+   return Promise.race([ready,failed]).finally(()=>{
+     if(listener!==null){try{gm.removeListener(listener);}catch(_){}}
+   });
+ }
+
  /* 会话获取：先用浏览器里留存的授权，过期后自动静默续期。 */
  PRIVATE_SYNC.ensureSession=function(timeout){
    if(PRIVATE_SYNC.send&&PRIVATE_SYNC.session){
@@ -1281,7 +1317,15 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    }
    const wait=Number.isSafeInteger(timeout)?Math.min(90000,Math.max(4000,timeout)):25000;
    const direct=localSend();
-   if(direct){PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=direct;notifyReady();return Promise.resolve(direct);}
+   if(direct){
+     const t=tokenNow();
+     // 令牌剩不到 5 分钟就先静默续一发新令牌，免得同步到一半过期；续不上就用旧令牌先顶着。
+     if(t&&linkedOnce()&&t.expires-Date.now()<300000&&!silentRecently()){
+       return silentSession(wait).then(send=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;notifyReady();return send;})
+         .catch(()=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=direct;notifyReady();return direct;});
+     }
+     PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=direct;notifyReady();return Promise.resolve(direct);
+   }
    if(tokenNow()){
      // 有令牌但缺文件夹信息（旧版本留下的数据）：页面自己补齐后再直连。
      return repairScope().then(ok=>{
@@ -1292,9 +1336,8 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
    }
    if(linkedOnce()){
      // 授权记录还在浏览器里：开一个静默授权页拿新令牌，回调页会补齐令牌与文件夹信息。
-     const ready=waitForLocal(Math.max(wait,20000));
-     startAuth(true);
-     return ready.then(send=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;notifyReady();return send;});
+     if(silentRecently())return Promise.reject(Error('Google 静默续期刚失败过，请稍等几分钟再试，或在工具箱点「检查续期」'));
+     return silentSession(wait).then(send=>{PRIVATE_SYNC.session='local';PRIVATE_SYNC.send=send;notifyReady();return send;});
    }
    const st=readDriveState();
    if(st&&st.expires>Date.now()+120000)return legacySession(wait);
@@ -1326,7 +1369,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.24';
+    : '3.35.25';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
