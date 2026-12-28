@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.37
+// @version      3.35.38
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.37';
+    : '3.35.38';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7120,8 +7120,11 @@ return IndexedLedger;
         if (!e0) return;
         targetEp = Number(e0.ep) || 0;
       } else if (cur.kind === 'play') {
-        // 播放页高亮「当前看到」的那一集：地址栏集号经连播进位推算后的实际集号（回传桥同样驱动进位）。
-        targetEp = effectiveEp(cur);
+        // 播放页选集不再高亮（按要求删除）：清掉残留高亮后直接返回。
+        ensureEpCurCss();
+        var prev0 = document.querySelectorAll('.vtb-ep-cur');
+        for (var q = 0; q < prev0.length; q++) { try { prev0[q].classList.remove('vtb-ep-cur'); } catch (_) {} }
+        return;
       } else return;
       if (!targetEp) return;
       ensureEpCurCss();
@@ -8331,6 +8334,24 @@ return IndexedLedger;
     function applyTheaterHeader(doc, header) {
       if (!header || !header.classList) return false;
       header.classList.add('vtb-th-hd');
+      // 行内 !important：站内样式表里限宽容器（ID 选择器）的优先级高于类名 CSS，
+      // 会让顶栏只剩中间一截、左右露底色拼成两截颜色，行内强制整行满幅同色。
+      try {
+        var hs = header.style;
+        if (hs && hs.setProperty) {
+          hs.setProperty('position', 'fixed', 'important');
+          hs.setProperty('top', '0', 'important');
+          hs.setProperty('left', '0', 'important');
+          hs.setProperty('right', '0', 'important');
+          hs.setProperty('width', '100%', 'important');
+          hs.setProperty('max-width', 'none', 'important');
+          hs.setProperty('margin-left', '0', 'important');
+          hs.setProperty('margin-right', '0', 'important');
+          hs.setProperty('background', 'rgba(24,24,24,.96)', 'important');
+          hs.setProperty('z-index', '9998', 'important');
+          hs.setProperty('transform', 'translateY(-105%)', 'important');
+        }
+      } catch (_) {}
       try { if (header.parentElement && header.parentElement.classList) header.parentElement.classList.add('vtb-th-fit'); } catch (_) {}
       var strip = null;
       try {
@@ -8348,6 +8369,7 @@ return IndexedLedger;
         function showHd() {
           if (hideTimer) { try { win.clearTimeout(hideTimer); } catch (_) {} hideTimer = null; }
           try { rootEl.classList.add('vtb-th-hd-show'); } catch (_) {}
+          try { header.style.setProperty('transform', 'translateY(0)', 'important'); } catch (_) {}
         }
         function scheduleHdHide() {
           if (hideTimer) { try { win.clearTimeout(hideTimer); } catch (_) {} }
@@ -8357,6 +8379,7 @@ return IndexedLedger;
               var ae = doc.activeElement;
               if (ae && header.contains && header.contains(ae)) return; // 正在搜索框里输入，别藏
               rootEl.classList.remove('vtb-th-hd-show');
+              try { header.style.setProperty('transform', 'translateY(-105%)', 'important'); } catch (_) {}
             } catch (_) {}
           }, 450);
         }
