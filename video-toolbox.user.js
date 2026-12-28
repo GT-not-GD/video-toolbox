@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.38
+// @version      3.35.39
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.38';
+    : '3.35.39';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -8300,7 +8300,7 @@ return IndexedLedger;
         if (!doc.getElementById || !doc.getElementById('vtb-theater-css')) {
           var st = doc.createElement('style');
           st.id = 'vtb-theater-css';
-          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{height:auto!important;max-height:none!important}.vtb-th-fit{height:auto!important;max-height:none!important;overflow:visible!important;margin-top:0!important;padding-top:0!important}.vtb-th-frame,.vtb-th-video{display:block!important;border:0!important;background:#000!important;width:calc(100vw - var(--vtb-sbw,0px))!important;max-width:none!important;height:100vh!important;height:100dvh!important;max-height:none!important;margin-left:calc(50% - (100vw - var(--vtb-sbw,0px))/2)!important;margin-right:0!important;position:relative!important;z-index:30}.vtb-th-video{object-fit:contain!important}.vtb-th-hd{position:fixed!important;top:0!important;left:0!important;right:0!important;width:100%!important;max-width:none!important;margin-top:0!important;margin-left:0!important;margin-right:0!important;z-index:9998!important;transform:translateY(-105%)!important;transition:transform .25s ease!important;background:rgba(24,24,24,.96)!important;box-shadow:0 6px 24px rgba(0,0,0,.35)!important}html.vtb-th-hd-show .vtb-th-hd{transform:translateY(0)!important}#vtb-th-hd-strip{position:fixed!important;top:0!important;left:0!important;right:0!important;height:24px!important;z-index:9999!important}html.vtb-th-on{overflow-x:clip!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
+          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{height:auto!important;max-height:none!important}.vtb-th-fit{height:auto!important;max-height:none!important;overflow:visible!important;margin-top:0!important;padding-top:0!important}.vtb-th-frame,.vtb-th-video{display:block!important;border:0!important;background:#000!important;width:calc(100vw - var(--vtb-sbw,0px))!important;max-width:none!important;height:100vh!important;height:100dvh!important;max-height:none!important;margin-left:calc(50% - (100vw - var(--vtb-sbw,0px))/2)!important;margin-right:0!important;position:relative!important;z-index:30}.vtb-th-video{object-fit:contain!important}.vtb-th-hd{position:fixed!important;top:0!important;left:0!important;right:0!important;width:100%!important;max-width:none!important;margin-top:0!important;margin-left:0!important;margin-right:0!important;z-index:9998!important;transform:translateY(-105%)!important;transition:transform .25s ease!important;background:rgba(24,24,24,.96)!important;box-shadow:0 6px 24px rgba(0,0,0,.35)!important}html.vtb-th-hd-show .vtb-th-hd{transform:translateY(0)!important}#vtb-th-hd-strip{position:fixed!important;top:0!important;left:0!important;right:0!important;height:24px!important;z-index:9999!important}#vtb-th-hd-bg{position:fixed!important;top:0!important;left:0!important;right:0!important;width:100%!important;max-width:none!important;margin:0!important;height:70px;z-index:9997!important;background:rgb(24,24,24)!important;transform:translateY(-105%)!important;transition:transform .25s ease!important;pointer-events:none!important}html.vtb-th-hd-show #vtb-th-hd-bg{transform:translateY(0)!important}html.vtb-th-on{overflow-x:clip!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
           (doc.head || doc.documentElement).appendChild(st);
         }
         if (doc.documentElement && doc.documentElement.classList) doc.documentElement.classList.add('vtb-th-on');
@@ -8333,6 +8333,8 @@ return IndexedLedger;
     }
     function applyTheaterHeader(doc, header) {
       if (!header || !header.classList) return false;
+      var hdH = 0;
+      try { var hr0 = header.getBoundingClientRect(); if (hr0 && hr0.height > 0) hdH = hr0.height; } catch (_) {}
       header.classList.add('vtb-th-hd');
       // 行内 !important：站内样式表里限宽容器（ID 选择器）的优先级高于类名 CSS，
       // 会让顶栏只剩中间一截、左右露底色拼成两截颜色，行内强制整行满幅同色。
@@ -8361,6 +8363,17 @@ return IndexedLedger;
           strip.id = 'vtb-th-hd-strip';
           (doc.body || doc.documentElement).appendChild(strip);
         }
+      } catch (_) {}
+      // 满幅同色底衬：顶栏本体被站内限宽压着拉不满时，底衬在 body 层级固定满幅垫底，
+      // 顶栏内容浮在上面，整条看起来只有一个颜色（底衬不拦截点击）。
+      try {
+        var bg = (doc.getElementById && doc.getElementById('vtb-th-hd-bg')) || null;
+        if (!bg) {
+          bg = doc.createElement('div');
+          bg.id = 'vtb-th-hd-bg';
+          (doc.body || doc.documentElement).appendChild(bg);
+        }
+        if (bg && bg.style && bg.style.setProperty && hdH > 0) bg.style.setProperty('height', hdH + 'px', 'important');
       } catch (_) {}
       if (!header._vtbThHdBound && header.addEventListener && doc.addEventListener) {
         header._vtbThHdBound = true;
