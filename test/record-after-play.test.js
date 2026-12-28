@@ -181,7 +181,23 @@ console.log('观看记录「播过才记」测试');
   check(r.ok === true && r.ep === 4, '手动记录为连播后的实际集号（实际：' + r.ep + '）');
 }
 
+// 13. 总时长 Infinity 但有 seekable 末端（HLS）：按末端当总时长存秒数
+{
+  const ctx = makeCtx({ video: { duration: Infinity, currentTime: 120, seekable: { length: 1, end: function () { return 2510; } } } });
+  ctx.api.markPlayed();
+  check(ctx.api.saveCurrent(false) === true && ctx.calls[0].pos === 120 && ctx.calls[0].dur === 2510,
+    'Infinity 时长用 seekable 末端存秒数');
+}
+
+// 14. 无 seekable 且时长 Infinity：仍只记集数（旧兜底不变）
+{
+  const ctx = makeCtx({ video: { duration: Infinity, currentTime: 120 } });
+  ctx.api.markPlayed();
+  check(ctx.api.saveCurrent(true) === true && ctx.calls[0].pos === 0, '无 seekable 时只记集数');
+}
+
 // ── 静态接线 ─────────────────────────────────────────────────────────────
+check(src.indexOf('ep !== bannerShownEp') >= 0, '保存后集号变化会刷新续看横幅');
 check(src.indexOf("addEventListener('playing', function () { notePlaying(v); })") >= 0, 'playing 事件接到连播感知再记已播');
 check(src.indexOf("addEventListener('ended', function () { noteEnded(v); saveCurrent(true); })") >= 0, 'ended 先记播完再补存');
 check(src.indexOf('if (id !== playedOnceId) {') >= 0, 'saveCurrent 有「播过才记」闸门');
