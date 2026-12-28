@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.30
+// @version      3.35.31
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.30';
+    : '3.35.31';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7174,6 +7174,7 @@ return IndexedLedger;
     // 靠「播完后播放源更换、或同源换流且时长变化」推断前进到下一集，让记录跟着走，
     // 不再一直记在首集。真实集号以地址栏为准（切换页面/地址变化时偏移清零）。
     var advBaseEp = 0, advOffset = 0, advSrc = '', advEnded = false, advEndDur = 0, advEndSrc = '';
+    var bannerShownEp = 0; // 横幅上次显示的集号；保存后集号变了就刷新横幅
     function effectiveEp(cur) {
       if (!advBaseEp) advBaseEp = cur.ep;
       if (cur.ep !== advBaseEp) { advBaseEp = cur.ep; advOffset = 0; }
@@ -7216,10 +7217,20 @@ return IndexedLedger;
       return null;
     }
     function validVideoPosition(v) {
-      if (!v || !Number.isFinite(Number(v.duration)) || Number(v.duration) <= 0) return null;
+      if (!v) return null;
+      var dur = Number(v.duration);
+      if (!Number.isFinite(dur) || dur <= 0) {
+        // HLS/MSE 的总时长常报 Infinity（或还没拿到），改用可 seek 范围的末端当总时长，
+        // 这样秒数能正常存下来，不再只记 0 秒的集数。
+        try {
+          var sk = v.seekable;
+          if (sk && sk.length) { var end = Number(sk.end(sk.length - 1)); if (Number.isFinite(end) && end > 0) dur = end; }
+        } catch (_) {}
+      }
+      if (!Number.isFinite(dur) || dur <= 0) return null;
       var pos = Number(v.currentTime);
       if (!Number.isFinite(pos) || pos < 5) return null;
-      return { pos: pos, dur: Number(v.duration) };
+      return { pos: pos, dur: dur };
     }
     function saveCurrent(force) {
       if (!enabled()) return false;
@@ -7245,7 +7256,7 @@ return IndexedLedger;
         var existing = get(cur.key);
         if (existing && Number(existing.ep) === ep && Number(existing.pos) > 0) return false;
         var episodeOnly = record({ ep: ep, pos: 0, dur: 0 });
-        if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; }
+        if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; if (ep !== bannerShownEp && typeof showBanner === 'function') { bannerShownEp = ep; showBanner(); } }
         return episodeOnly;
       }
       if (id === lastSavedId) {
@@ -7253,7 +7264,7 @@ return IndexedLedger;
         if (force && Math.abs(state.pos - lastSavedPos) < 5 && now - lastSavedAt < 60000) return false;
       }
       var ok = record({ ep: ep, pos: state.pos, dur: state.dur });
-      if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; }
+      if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; if (ep !== bannerShownEp && typeof showBanner === 'function') { bannerShownEp = ep; showBanner(); } }
       return ok;
     }
     function recordCurrent() {
@@ -7270,6 +7281,7 @@ return IndexedLedger;
         lastSavedAt = Date.now(); lastSavedPos = pos;
         lastSavedId = cur.key + ':' + cur.siteId + ':' + ep;
       }
+      if (ok && ep !== bannerShownEp && typeof showBanner === 'function') { bannerShownEp = ep; showBanner(); }
       return { ok: ok, ep: ep, pos: pos, positionAvailable: !!state };
     }
     // 播放器默认 100% 音量：绑定到主视频时先设好；播放器若在首次播放前按自己记住的
