@@ -56,7 +56,7 @@ function extractVar(name) {
   return m[0];
 }
 
-const NAMES = ['ncatNormText', 'ncatRemoveNode', 'ncatSideAnchors', 'cleanNcatSidebar', 'cleanNcatChannelTabs', 'cleanNcatFilters'];
+const NAMES = ['ncatNormText', 'ncatRemoveNode', 'ncatSideAnchors', 'cleanNcatSidebar', 'cleanNcatChannelTabs', 'cleanNcatFilters', 'cleanNcatFixedGroup'];
 const parts = [extractVar('NCAT_SIDE_DELETE'), extractVar('NCAT_CHANNEL_LIBRARY'), extractVar('NCAT_FILTER_DELETE')]
   .concat(NAMES.map(extractFunction)).join('\n');
 const api = new Function(parts + '; return {' + NAMES.map(function (n) { return n + ':' + n; }).join(',') + '};')();
@@ -214,13 +214,24 @@ function buildPage() {
   });
   body.appendChild(filterBox);
 
+  const fixedGroup = makeEl('div', { className: 'fixedGroup' });
+  const mascot = makeEl('div', { className: 'animate-item' });
+  mascot.appendChild(makeEl('img', { attrs: { src: '/animal.gif', alt: '' } }));
+  fixedGroup.appendChild(mascot);
+  [['dl-app', '下载APP'], ['', '留言'], ['retop', '回到顶部']].forEach(function (pair) {
+    const item = makeEl('div', { className: 'fixedGroup-item ' + pair[0] });
+    item.appendChild(makeEl('div', { text: pair[1] }));
+    fixedGroup.appendChild(item);
+  });
+  body.appendChild(fixedGroup);
+
   const content = makeEl('main', {});
   const contentLink = makeEl('a', { attrs: { href: '/channel/1.html' }, text: '电影' });
   content.appendChild(contentLink);
   body.appendChild(content);
 
   return {
-    body: body, side: side, swiper: swiper, tabBox: tabBox, filterBox: filterBox, logo: logo, contentLink: contentLink,
+    body: body, side: side, swiper: swiper, tabBox: tabBox, filterBox: filterBox, fixedGroup: fixedGroup, logo: logo, contentLink: contentLink,
     doc: {
       querySelector: function (sel) { return body.querySelector(sel); },
       querySelectorAll: function (sel) { return body.querySelectorAll(sel); }
@@ -263,6 +274,9 @@ function buildPage() {
   check(rowLabels.join(',') === '语言:,年份:,排序:',
     '筛选行只剩语言/年份/排序（实际：' + rowLabels.join(',') + '）');
   check(api.cleanNcatFilters(f.doc) === true, '筛选行清完后报告无剩余');
+  check(api.cleanNcatFixedGroup(f.doc) === true && !f.doc.querySelector('.fixedGroup'),
+    '右侧悬浮组（猫咪/下载APP/留言/回到顶部）整组删除');
+  check(api.cleanNcatFixedGroup(f.doc) === true, '悬浮组删完后重复执行仍正常');
   check(f.logo.getAttribute('href') === '/' && f.logo.isConnected, '侧栏 logo 链接不受影响');
   check(f.contentLink.getAttribute('href') === '/channel/1.html',
     '侧栏范围外的同名链接（正文「电影」）不被误改');
@@ -280,6 +294,7 @@ function buildPage() {
   check(api.cleanNcatSidebar(doc) === false, '找不到侧栏时报告未处理');
   check(api.cleanNcatChannelTabs(doc) === false, '找不到频道页签时报告未处理');
   check(api.cleanNcatFilters(doc) === true, '无筛选行时报告已处理完');
+  check(api.cleanNcatFixedGroup(doc) === true, '无悬浮组时报告已处理完');
   check(norm(body) === '详情页正文', '无侧栏页面正文不受影响');
 }
 
