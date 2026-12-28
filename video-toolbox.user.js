@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.21
+// @version      3.35.23
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.21';
+    : '3.35.23';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6350,10 +6350,22 @@ return IndexedLedger;
     function findTitle(card, id) {
       var links = card.querySelectorAll('a[href]'), fallback = '';
       if (VTB_SITE === 'ncat') {
-        // 网飞猫卡片有专门的标题栏，优先取它。
-        var box = card.querySelector('.v-item-title');
-        var name = box && cleanTitle(box.textContent);
-        if (name) return name.slice(0, 200);
+        // 网飞猫卡片有专门的标题栏，优先取它；但卡片里第一个 .v-item-title 是隐藏水印
+        // （display:none 的「可可影视-kekys.com」），必须跳过隐藏的和清完为空的，取真正的片名，
+        // 否则卡片标题会变成兜底的「影片 #编号」，与详情页片名对不上、跨站记录显示不出来。
+        var boxes = card.querySelectorAll('.v-item-title');
+        for (var bi = 0; bi < boxes.length; bi++) {
+          var box = boxes[bi];
+          var hidden = false;
+          try {
+            if (box.style && box.style.display === 'none') hidden = true;
+            else if (typeof win !== 'undefined' && win && typeof win.getComputedStyle === 'function' &&
+              win.getComputedStyle(box).display === 'none') hidden = true;
+          } catch (_) {}
+          if (hidden) continue;
+          var name = cleanTitle(box.textContent);
+          if (name) return name.slice(0, 200);
+        }
       }
       for (var i = 0; i < links.length; i++) {
         var a = links[i];
@@ -7107,6 +7119,11 @@ return IndexedLedger;
     }
     /* ── 自动记录（不拦截离开）与手动补记 ── */
     var boundVideo = null, lastSavedAt = 0, lastSavedPos = 0, lastSavedId = '';
+    var playedOnceId = ''; // 本集真正播过（收到 playing 事件）的标识；没播过不记，防打开页面/慢网误记
+    function markPlayed() {
+      var cur = current();
+      if (cur && cur.kind === 'play') playedOnceId = cur.key + ':' + cur.siteId + ':' + cur.ep;
+    }
     function findVideo() {
       try {
         var v = document.querySelector('video');
@@ -7133,12 +7150,18 @@ return IndexedLedger;
       if (!enabled()) return false;
       var cur = current();
       if (!cur || cur.kind !== 'play') return false;
-      var state = validVideoPosition(findVideo());
       var id = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      // 只在影片实际播过之后才记录：打开播放页还没点播、或网速慢没播起来就离开，
+      // 都不产生观看记录，避免误记成看过这一集（或错误的秒数）。
+      if (id !== playedOnceId) return false;
+      var state = validVideoPosition(findVideo());
       var now = Date.now();
       if (!state) {
-        // 跨域播放器无法暴露秒数时，至少保存集数，不因 iframe 限制丢掉观看记录。
+        // 跨域播放器无法暴露秒数时，至少保存集数，不因 iframe 限制丢掉观看记录；
+        // 但已有秒数进度时，不拿 0 秒覆盖它。
         if (!force || (id === lastSavedId && lastSavedPos === 0 && now - lastSavedAt < 60000)) return false;
+        var existing = get(cur.key);
+        if (existing && Number(existing.ep) === cur.ep && Number(existing.pos) > 0) return false;
         var episodeOnly = record({ ep: cur.ep, pos: 0, dur: 0 });
         if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; }
         return episodeOnly;
@@ -7193,6 +7216,7 @@ return IndexedLedger;
       bindVolume(v);
       if (!enabled() || v === boundVideo) return;
       boundVideo = v;
+      v.addEventListener('playing', markPlayed);
       v.addEventListener('timeupdate', function () { saveCurrent(false); });
       v.addEventListener('pause', function () { saveCurrent(true); });
       v.addEventListener('ended', function () { saveCurrent(true); });
@@ -7959,7 +7983,7 @@ return IndexedLedger;
     else init();
   })();
 
-  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」═══════════ */
+  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」、删筛选行「类型/地区」═══════════ */
   (function () {
     'use strict';
     if (VTB_SITE !== 'ncat') return;
@@ -8023,6 +8047,22 @@ return IndexedLedger;
       });
       return done;
     }
+    // 库页筛选行：删「类型」与「地区」两行，其余（语言/年份/排序）保留。
+    // 返回 true 表示已无待删筛选行（供 tryCleanNcat 的结束判定）。
+    var NCAT_FILTER_DELETE = ['类型', '地区'];
+    function cleanNcatFilters(doc) {
+      var satisfied = true;
+      doc.querySelectorAll('.filter-row').forEach(function (row) {
+        var side = row.querySelector('.filter-row-side');
+        if (!side) return;
+        var t = ncatNormText(side).replace(/[:：]$/, '');
+        if (NCAT_FILTER_DELETE.indexOf(t) < 0) return;
+        if (!row.querySelector('a.filter-item')) return;
+        ncatRemoveNode(row);
+        satisfied = false;
+      });
+      return satisfied;
+    }
     var ncatCleanDone = false, ncatTries = 0;
     function tryCleanNcat() {
       if (ncatCleanDone) return;
@@ -8030,7 +8070,8 @@ return IndexedLedger;
       try {
         var sideOk = cleanNcatSidebar(document);
         cleanNcatChannelTabs(document);
-        if (sideOk) ncatCleanDone = true;
+        var filtersOk = cleanNcatFilters(document);
+        if (sideOk && filtersOk) ncatCleanDone = true;
       } catch (_) {}
       if (ncatTries >= 50) ncatCleanDone = true;
     }

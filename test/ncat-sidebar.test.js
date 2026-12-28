@@ -56,8 +56,8 @@ function extractVar(name) {
   return m[0];
 }
 
-const NAMES = ['ncatNormText', 'ncatRemoveNode', 'ncatSideAnchors', 'cleanNcatSidebar', 'cleanNcatChannelTabs'];
-const parts = [extractVar('NCAT_SIDE_DELETE'), extractVar('NCAT_CHANNEL_LIBRARY')]
+const NAMES = ['ncatNormText', 'ncatRemoveNode', 'ncatSideAnchors', 'cleanNcatSidebar', 'cleanNcatChannelTabs', 'cleanNcatFilters'];
+const parts = [extractVar('NCAT_SIDE_DELETE'), extractVar('NCAT_CHANNEL_LIBRARY'), extractVar('NCAT_FILTER_DELETE')]
   .concat(NAMES.map(extractFunction)).join('\n');
 const api = new Function(parts + '; return {' + NAMES.map(function (n) { return n + ':' + n; }).join(',') + '};')();
 const norm = api.ncatNormText;
@@ -201,13 +201,26 @@ function buildPage() {
   tabBox.appendChild(tabItem('电影库', '/show/1------.html', false));
   body.appendChild(tabBox);
 
+  const filterBox = makeEl('div', { className: 'filter-box fs-margin-section' });
+  [['类型', '剧情'], ['地区', '大陆'], ['语言', '国语'], ['年份', '2026'], ['排序', '最热']].forEach(function (pair) {
+    const row = makeEl('div', { className: 'filter-row' });
+    const sideDiv = makeEl('div', { className: 'filter-row-side' });
+    sideDiv.appendChild(makeEl('strong', { text: pair[0] + ':' }));
+    row.appendChild(sideDiv);
+    const mainDiv = makeEl('div', { className: 'filter-row-main' });
+    mainDiv.appendChild(makeEl('a', { attrs: { href: '/show/1------.html' }, className: 'filter-item', text: pair[1] }));
+    row.appendChild(mainDiv);
+    filterBox.appendChild(row);
+  });
+  body.appendChild(filterBox);
+
   const content = makeEl('main', {});
   const contentLink = makeEl('a', { attrs: { href: '/channel/1.html' }, text: '电影' });
   content.appendChild(contentLink);
   body.appendChild(content);
 
   return {
-    body: body, side: side, swiper: swiper, tabBox: tabBox, logo: logo, contentLink: contentLink,
+    body: body, side: side, swiper: swiper, tabBox: tabBox, filterBox: filterBox, logo: logo, contentLink: contentLink,
     doc: {
       querySelector: function (sel) { return body.querySelector(sel); },
       querySelectorAll: function (sel) { return body.querySelectorAll(sel); }
@@ -245,6 +258,11 @@ function buildPage() {
 
   const tabLabels = f.tabBox.querySelectorAll('a[href]').map(norm);
   check(tabLabels.join(',') === '电影库', '频道「电影首页」页签删除、「电影库」保留（实际：' + tabLabels.join(',') + '）');
+  check(api.cleanNcatFilters(f.doc) === false, '筛选行清理首轮删掉类型/地区行');
+  const rowLabels = f.filterBox.querySelectorAll('.filter-row .filter-row-side').map(norm);
+  check(rowLabels.join(',') === '语言:,年份:,排序:',
+    '筛选行只剩语言/年份/排序（实际：' + rowLabels.join(',') + '）');
+  check(api.cleanNcatFilters(f.doc) === true, '筛选行清完后报告无剩余');
   check(f.logo.getAttribute('href') === '/' && f.logo.isConnected, '侧栏 logo 链接不受影响');
   check(f.contentLink.getAttribute('href') === '/channel/1.html',
     '侧栏范围外的同名链接（正文「电影」）不被误改');
@@ -261,7 +279,62 @@ function buildPage() {
   };
   check(api.cleanNcatSidebar(doc) === false, '找不到侧栏时报告未处理');
   check(api.cleanNcatChannelTabs(doc) === false, '找不到频道页签时报告未处理');
+  check(api.cleanNcatFilters(doc) === true, '无筛选行时报告已处理完');
   check(norm(body) === '详情页正文', '无侧栏页面正文不受影响');
+}
+
+// ── 卡片片名取自标题栏（跳过隐藏水印标题）────────────────────────────────
+// 模块G findTitle：真实网飞猫卡片第一个 .v-item-title 是 display:none 的水印，
+// 取错它会让片名变成「影片 #编号」，跨站观看记录（按片名键匹配）就显示不出来。
+{
+  function extractFrom(at) {
+    let i = src.indexOf('{', at);
+    let depth = 0, inStr = null, lc = false, bc = false;
+    for (let j = i; j < src.length; j++) {
+      const c = src[j], nx = src[j + 1];
+      if (lc) { if (c === '\n') lc = false; continue; }
+      if (bc) { if (c === '*' && nx === '/') { bc = false; j++; } continue; }
+      if (inStr) { if (c === '\\') { j++; continue; } if (c === inStr) inStr = null; continue; }
+      if (c === '/' && nx === '/') { lc = true; j++; continue; }
+      if (c === '/' && nx === '*') { bc = true; j++; continue; }
+      if (c === '"' || c === "'") { inStr = c; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') { depth--; if (!depth) return src.slice(at, j + 1); }
+    }
+    throw new Error('大括号不配对');
+  }
+  // 注意：源码里有两个 cleanTitle（PROG 内核与模块G），这里要模块G 的那份。
+  const gAt = src.indexOf('模块G');
+  const cleanSrc = extractFrom(src.indexOf('function cleanTitle(', gAt));
+  const findSrc = extractFrom(src.indexOf('function findTitle(', gAt));
+  const findTitle = new Function('VTB_SITE', 'idFromURL', cleanSrc + '\n' + findSrc + '; return findTitle;')(
+    'ncat',
+    function (href) { const m = String(href).match(/\/detail\/(\d+)\.html/); return m ? m[1] : null; }
+  );
+  function ncatCard(withDecoy, titleText) {
+    const a = makeEl('a', { attrs: { href: '/detail/352550.html' }, className: 'v-item' });
+    const img = makeEl('img', { attrs: { title: '可可影视 kekys.com' } });
+    a.appendChild(img);
+    const bottom = makeEl('div', { className: 'v-item-bottom' });
+    bottom.appendChild(makeEl('span', { text: '更新至30集' }));
+    a.appendChild(bottom);
+    const footer = makeEl('div', { className: 'v-item-footer' });
+    if (withDecoy) {
+      const decoy = makeEl('div', { className: 'v-item-title', text: '可可影视-kekys.com' });
+      decoy.style.display = 'none';
+      footer.appendChild(decoy);
+    }
+    footer.appendChild(makeEl('div', { className: 'v-item-title', text: titleText }));
+    a.appendChild(footer);
+    return a;
+  }
+  check(findTitle(ncatCard(true, '新聊斋'), '352550') === '新聊斋',
+    '隐藏水印标题被跳过，取到真正的片名「新聊斋」');
+  check(findTitle(ncatCard(false, '新聊斋'), '352550') === '新聊斋',
+    '没有水印标题时照样取到片名');
+  const onlyDecoy = ncatCard(true, '');
+  check(findTitle(onlyDecoy, '352550') === '影片 #352550',
+    '只剩水印标题时不拿水印当片名（实际：' + findTitle(onlyDecoy, '352550') + '）');
 }
 
 // ── 静态接线 ─────────────────────────────────────────────────────────────
@@ -274,4 +347,4 @@ if (failures) {
   console.error('\n网飞猫侧栏精简测试失败：' + failures + ' 项');
   process.exit(1);
 }
-console.log('\n网飞猫侧栏精简测试通过：侧栏两组删除 / 频道直达库 / 首页页签删除保留库页签');
+console.log('\n网飞猫侧栏精简测试通过：侧栏两组删除 / 频道直达库 / 首页页签删除保留库页签 / 筛选行删类型与地区');
