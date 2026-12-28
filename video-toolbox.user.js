@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.29
+// @version      3.35.30
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.29';
+    : '3.35.30';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7168,8 +7168,37 @@ return IndexedLedger;
     var playedOnceId = ''; // 本集真正播过（收到 playing 事件）的标识；没播过不记，防打开页面/慢网误记
     function markPlayed() {
       var cur = current();
-      if (cur && cur.kind === 'play') playedOnceId = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      if (cur && cur.kind === 'play') playedOnceId = cur.key + ':' + cur.siteId + ':' + effectiveEp(cur);
     }
+    // 站内自动连播不跳页面时（部分站点播放器内部换源、地址栏还停在第 1 集），
+    // 靠「播完后播放源更换、或同源换流且时长变化」推断前进到下一集，让记录跟着走，
+    // 不再一直记在首集。真实集号以地址栏为准（切换页面/地址变化时偏移清零）。
+    var advBaseEp = 0, advOffset = 0, advSrc = '', advEnded = false, advEndDur = 0, advEndSrc = '';
+    function effectiveEp(cur) {
+      if (!advBaseEp) advBaseEp = cur.ep;
+      if (cur.ep !== advBaseEp) { advBaseEp = cur.ep; advOffset = 0; }
+      return advBaseEp + advOffset;
+    }
+    function notePlayback(v) {
+      var src = '';
+      try { src = (v && (v.currentSrc || v.src)) || ''; } catch (_) {}
+      if (advEnded) {
+        var jumped = false;
+        if (src && advEndSrc && src !== advEndSrc) jumped = true;
+        else {
+          var dur = Number(v && v.duration) || 0, pos = Number(v && v.currentTime) || 0;
+          if (dur > 0 && pos < 10 && advEndDur > 0 && Math.abs(dur - advEndDur) > 2) jumped = true;
+        }
+        if (jumped) { advOffset += 1; advEnded = false; }
+      }
+      if (src) advSrc = src;
+    }
+    function noteEnded(v) {
+      advEnded = true;
+      try { advEndDur = Number(v.duration) || 0; advEndSrc = v.currentSrc || v.src || advSrc || ''; }
+      catch (_) { advEndDur = 0; advEndSrc = advSrc; }
+    }
+    function notePlaying(v) { notePlayback(v); markPlayed(); }
     function findVideo() {
       try {
         var v = document.querySelector('video');
@@ -7196,10 +7225,17 @@ return IndexedLedger;
       if (!enabled()) return false;
       var cur = current();
       if (!cur || cur.kind !== 'play') return false;
-      var id = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      var ep = effectiveEp(cur);
+      var id = cur.key + ':' + cur.siteId + ':' + ep;
       // 只在影片实际播过之后才记录：打开播放页还没点播、或网速慢没播起来就离开，
       // 都不产生观看记录，避免误记成看过这一集（或错误的秒数）。
-      if (id !== playedOnceId) return false;
+      if (id !== playedOnceId) {
+        // playing 事件可能赶在绑定之前就发生了（视频建好时已在播）：正在播就当作已播过。
+        var nowVideo = findVideo(), playingNow = false;
+        try { playingNow = !!nowVideo && !nowVideo.paused && !nowVideo.ended && Number(nowVideo.readyState) >= 2; } catch (_) {}
+        if (!playingNow) return false;
+        playedOnceId = id;
+      }
       var state = validVideoPosition(findVideo());
       var now = Date.now();
       if (!state) {
@@ -7207,8 +7243,8 @@ return IndexedLedger;
         // 但已有秒数进度时，不拿 0 秒覆盖它。
         if (!force || (id === lastSavedId && lastSavedPos === 0 && now - lastSavedAt < 60000)) return false;
         var existing = get(cur.key);
-        if (existing && Number(existing.ep) === cur.ep && Number(existing.pos) > 0) return false;
-        var episodeOnly = record({ ep: cur.ep, pos: 0, dur: 0 });
+        if (existing && Number(existing.ep) === ep && Number(existing.pos) > 0) return false;
+        var episodeOnly = record({ ep: ep, pos: 0, dur: 0 });
         if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; }
         return episodeOnly;
       }
@@ -7216,22 +7252,25 @@ return IndexedLedger;
         if (!force && now - lastSavedAt < 60000 && state.pos - lastSavedPos < 60) return false;
         if (force && Math.abs(state.pos - lastSavedPos) < 5 && now - lastSavedAt < 60000) return false;
       }
-      var ok = record({ ep: cur.ep, pos: state.pos, dur: state.dur });
+      var ok = record({ ep: ep, pos: state.pos, dur: state.dur });
       if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; }
       return ok;
     }
     function recordCurrent() {
       var cur = current();
       if (!cur || cur.kind !== 'play') return { ok: false, reason: 'not-play-page' };
-      var state = validVideoPosition(findVideo());
+      var v = findVideo();
+      notePlayback(v);
+      var ep = effectiveEp(cur);
+      var state = validVideoPosition(v);
       var pos = state ? state.pos : 0;
       var dur = state ? state.dur : 0;
-      var ok = record({ ep: cur.ep, pos: pos, dur: dur });
+      var ok = record({ ep: ep, pos: pos, dur: dur });
       if (ok) {
         lastSavedAt = Date.now(); lastSavedPos = pos;
-        lastSavedId = cur.key + ':' + cur.siteId + ':' + cur.ep;
+        lastSavedId = cur.key + ':' + cur.siteId + ':' + ep;
       }
-      return { ok: ok, ep: cur.ep, pos: pos, positionAvailable: !!state };
+      return { ok: ok, ep: ep, pos: pos, positionAvailable: !!state };
     }
     // 播放器默认 100% 音量：绑定到主视频时先设好；播放器若在首次播放前按自己记住的
     // 音量回设（loadedmetadata/canplay/volumechange），在首次 playing 前都纠正回来，
@@ -7262,10 +7301,12 @@ return IndexedLedger;
       bindVolume(v);
       if (!enabled() || v === boundVideo) return;
       boundVideo = v;
-      v.addEventListener('playing', markPlayed);
-      v.addEventListener('timeupdate', function () { saveCurrent(false); });
+      v.addEventListener('playing', function () { notePlaying(v); });
+      v.addEventListener('timeupdate', function () { notePlayback(v); saveCurrent(false); });
       v.addEventListener('pause', function () { saveCurrent(true); });
-      v.addEventListener('ended', function () { saveCurrent(true); });
+      v.addEventListener('ended', function () { noteEnded(v); saveCurrent(true); });
+      v.addEventListener('loadstart', function () { notePlayback(v); });
+      try { if (!v.paused && !v.ended && Number(v.readyState) >= 2) notePlaying(v); } catch (_) {}
       v.addEventListener('loadedmetadata', function () { showBanner(); });
     }
     function initRecordingControls() {
