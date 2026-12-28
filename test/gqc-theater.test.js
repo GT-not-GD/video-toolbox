@@ -202,6 +202,8 @@ function rect(w, h, top) {
   check(api.findTheaterHeader(doc, playerTop) === outer, 'D 优先认满幅宽的整条导览栏（穿过搜索框外壳与内层）');
   check(api.findTheaterHeader(doc, 10) === null, 'D 搜索表单在播放器下方时不认作导览栏');
   check(api.applyTheaterHeader(doc, outer) === true && outer.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
+  check(outer.style.props.width === '100%' && String(outer.style.props.background || '').indexOf('rgba(24,24,24') === 0,
+    'D 导览栏行内强制满幅同色（不受站内限宽规则影响）');
   const strip1 = doc.getElementById('vtb-th-hd-strip');
   api.applyTheaterHeader(doc, outer);
   check(!!strip1 && doc.getElementById('vtb-th-hd-strip') === strip1, 'D 感应条只创建一次，重复应用不报错');
