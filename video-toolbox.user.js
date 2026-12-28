@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.36
+// @version      3.35.37
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.36';
+    : '3.35.37';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6925,7 +6925,13 @@ return IndexedLedger;
   (function () {
     var isTop = false;
     try { isTop = win.top === win; } catch (_) {}
-    if (!isTop || !VTB_SITE) return;
+    // 共青春播放器在跨域 iframe（play.gqc.ink）里，顶层页面读不到那里的 <video>：
+    // 在播放器页里把播放进度（秒数/时长/状态）回传顶层，由顶层按地址栏集号记账。
+    if (!isTop) {
+      try { if (/(^|\.)gqc\.ink$/i.test(host)) initPlayerBridge(); } catch (_) {}
+      return;
+    }
+    if (!VTB_SITE) return;
     var OFF = 'vtb_progress_off';
     var GM_KEY = 'vtb_progress_v1';
     var SITE_NAME = { gqc: '共青春影院', ncat: '网飞猫', didahd: '嘀嗒影视', dyrs: '电影人生' };
@@ -7095,72 +7101,37 @@ return IndexedLedger;
       var b = document.getElementById('vtb-progress-banner');
       if (b && b.parentNode) b.parentNode.removeChild(b);
     }
-    function showBanner() {
-      if (!enabled() || dismissed) return;
-      var cur = current();
-      if (!cur) return;
-      var entry = get(cur.key);
-      if (!entry) return;
-      var sameSite = entry.site === VTB_SITE && entry.siteId === cur.siteId;
-      var nearEnd = entry.dur > 0 && entry.pos > entry.dur - 30;
-      var targetEp = nearEnd ? entry.ep + 1 : entry.ep;
-      var targetPos = nearEnd ? 0 : entry.pos;
-      if (sameSite && targetEp === cur.ep && targetPos < 15) return;
-      if (sameSite && targetEp === cur.ep) {
-        var activeVideo = document.querySelector('video');
-        if (activeVideo && Number(activeVideo.currentTime) > 15) return;
-      }
-      removeBanner();
-      var bar = document.createElement('div');
-      bar.id = 'vtb-progress-banner';
-      bar.setAttribute('role', 'status');
-      bar.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483645;max-width:min(92vw,560px);display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(16,24,28,.94);color:#eef6f4;font:13px/1.5 sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35);border:1px solid rgba(45,212,191,.35);';
-      var msg = document.createElement('span');
-      msg.style.cssText = 'flex:1;min-width:0;';
-      msg.textContent = '上次看到《' + entry.title + '》第' + entry.ep + '集 ' + fmt(entry.pos) + '（' + (SITE_NAME[entry.site] || entry.site) + '）' + (nearEnd ? '，已看完，继续第' + targetEp + '集？' : '');
-      var go = document.createElement('button');
-      go.type = 'button';
-      go.textContent = nearEnd ? '继续第' + targetEp + '集' : '继续观看';
-      go.style.cssText = 'flex:none;padding:6px 12px;border-radius:8px;border:0;background:#2dd4bf;color:#06231f;font:600 13px sans-serif;cursor:pointer;';
-      go.addEventListener('click', function () {
-        if (cur.kind === 'play' && sameSite && targetEp === cur.ep) {
-          var v = document.querySelector('video');
-          if (v && targetPos > 0) {
-            try { v.currentTime = targetPos; } catch (_) {}
-            try { v.play(); } catch (_) {}
-          }
-          dismissed = true; removeBanner();
-          return;
-        }
-        var url = epUrl(targetEp);
-        if (url) win.location.href = url;
-        else dismissed = true, removeBanner();
-      });
-      var x = document.createElement('button');
-      x.type = 'button';
-      x.textContent = '✕';
-      x.setAttribute('aria-label', '关闭续看提示');
-      x.style.cssText = 'flex:none;width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:transparent;color:#cfe8e3;cursor:pointer;';
-      x.addEventListener('click', function () { dismissed = true; removeBanner(); });
-      bar.appendChild(msg); bar.appendChild(go); bar.appendChild(x);
-      (document.body || document.documentElement).appendChild(bar);
+    function showBanner() { removeBanner(); } // 续看横幅已删除：不再在页面顶部弹出，只保留记录与选集高亮
+    function ensureEpCurCss() {
+      try {
+        if (document.getElementById('vtb-ep-cur-css')) return;
+        var st = document.createElement('style');
+        st.id = 'vtb-ep-cur-css';
+        st.textContent = '.vtb-ep-cur{background:#d61313!important;color:#fff!important;font-weight:700!important;outline:2px solid #ffb020!important;outline-offset:1px!important}';
+        (document.head || document.documentElement).appendChild(st);
+      } catch (_) {}
     }
     function highlightEp() {
       var cur = current();
-      if (!cur || cur.kind !== 'detail') return;
-      var entry = get(cur.key);
-      if (!entry) return;
-      var url = findEpUrl(entry.ep);
-      if (!url) return;
-      var links = document.querySelectorAll('a[href]');
+      if (!cur) return;
+      var targetEp = 0;
+      if (cur.kind === 'detail') {
+        var e0 = get(cur.key);
+        if (!e0) return;
+        targetEp = Number(e0.ep) || 0;
+      } else if (cur.kind === 'play') {
+        // 播放页高亮「当前看到」的那一集：地址栏集号经连播进位推算后的实际集号（回传桥同样驱动进位）。
+        targetEp = effectiveEp(cur);
+      } else return;
+      if (!targetEp) return;
+      ensureEpCurCss();
+      var prev = document.querySelectorAll('.vtb-ep-cur');
+      for (var p = 0; p < prev.length; p++) { try { prev[p].classList.remove('vtb-ep-cur'); } catch (_) {} }
+      var sel = VTB_SITE === 'gqc' ? 'a[href*="/bofang/"]' : VTB_SITE === 'dyrs' ? 'a[href*="/tv/"], a[href*="/movie/"]' : 'a[href*="/play/"]';
+      var links = document.querySelectorAll(sel);
       for (var i = 0; i < links.length; i++) {
-        if (links[i].href === url) {
-          try {
-            links[i].style.setProperty('outline', '2px solid #2dd4bf', 'important');
-            links[i].style.setProperty('outline-offset', '2px', 'important');
-          } catch (_) {}
-          break;
-        }
+        var pp = parsePlayHref(links[i].href);
+        if (pp && pp.ep === targetEp) { try { links[i].classList.add('vtb-ep-cur'); } catch (_) {} }
       }
     }
     /* ── 自动记录（不拦截离开）与手动补记 ── */
@@ -7174,7 +7145,6 @@ return IndexedLedger;
     // 靠「播完后播放源更换、或同源换流且时长变化」推断前进到下一集，让记录跟着走，
     // 不再一直记在首集。真实集号以地址栏为准（切换页面/地址变化时偏移清零）。
     var advBaseEp = 0, advOffset = 0, advSrc = '', advEnded = false, advEndDur = 0, advEndSrc = '';
-    var bannerShownEp = 0; // 横幅上次显示的集号；保存后集号变了就刷新横幅
     function effectiveEp(cur) {
       if (!advBaseEp) advBaseEp = cur.ep;
       if (cur.ep !== advBaseEp) { advBaseEp = cur.ep; advOffset = 0; }
@@ -7200,6 +7170,43 @@ return IndexedLedger;
       catch (_) { advEndDur = 0; advEndSrc = advSrc; }
     }
     function notePlaying(v) { notePlayback(v); markPlayed(); }
+    // 跨域播放器（共青春 play.gqc.ink）进度桥：播放器页回传秒数/时长/状态，
+    // 顶层用一个稳定的伪 video 对象接着记账（连播进位、只记集数兜底都复用同一套逻辑）。
+    var bridgeVideo = null, bridgeSeen = false;
+    function bridgeState() {
+      if (!bridgeVideo) {
+        bridgeVideo = {
+          duration: NaN, currentTime: 0, currentSrc: '', src: '', paused: true, ended: false, readyState: 0,
+          seekable: null,
+          addEventListener: function () {}, removeEventListener: function () {}
+        };
+      }
+      return bridgeVideo;
+    }
+    function onPlayerBridgeMessage(ev) {
+      try {
+        if (!ev || !ev.data || ev.data.vtb !== 'gqc-player-progress') return;
+        var originHost = '';
+        try { originHost = new URL(ev.origin).hostname || ''; } catch (_) { return; }
+        if (!/(^|\.)gqc\.ink$/i.test(originHost)) return;
+        var okSource = false;
+        var frames = document.querySelectorAll('iframe');
+        for (var i = 0; i < frames.length; i++) {
+          try { if (frames[i].contentWindow === ev.source) { okSource = true; break; } } catch (_) {}
+        }
+        if (!okSource) return;
+        var d = ev.data, v = bridgeState();
+        bridgeSeen = true;
+        if (typeof d.pos === 'number') v.currentTime = d.pos;
+        if (typeof d.dur === 'number') v.duration = d.dur;
+        if (typeof d.src === 'string') { v.currentSrc = d.src; v.src = d.src; }
+        if (d.type === 'playing') { v.paused = false; v.ended = false; v.readyState = Math.max(v.readyState, 2); notePlaying(v); }
+        else if (d.type === 'tick') { v.paused = false; notePlayback(v); saveCurrent(false); }
+        else if (d.type === 'pause') { v.paused = true; saveCurrent(true); }
+        else if (d.type === 'ended') { v.ended = true; v.paused = true; noteEnded(v); saveCurrent(true); }
+        else if (d.type === 'loadstart') { notePlayback(v); }
+      } catch (_) {}
+    }
     function findVideo() {
       try {
         var v = document.querySelector('video');
@@ -7214,6 +7221,8 @@ return IndexedLedger;
           } catch (_) {}
         }
       } catch (_) {}
+      // 跨域播放器进度已回传时用回传状态当伪 video；还没回传过就当作没有视频。
+      if (bridgeSeen && bridgeVideo) return bridgeVideo;
       return null;
     }
     function validVideoPosition(v) {
@@ -7256,7 +7265,7 @@ return IndexedLedger;
         var existing = get(cur.key);
         if (existing && Number(existing.ep) === ep && Number(existing.pos) > 0) return false;
         var episodeOnly = record({ ep: ep, pos: 0, dur: 0 });
-        if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; if (ep !== bannerShownEp && typeof showBanner === 'function') { bannerShownEp = ep; showBanner(); } }
+        if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; if (typeof highlightEp === 'function') highlightEp(); }
         return episodeOnly;
       }
       if (id === lastSavedId) {
@@ -7264,7 +7273,7 @@ return IndexedLedger;
         if (force && Math.abs(state.pos - lastSavedPos) < 5 && now - lastSavedAt < 60000) return false;
       }
       var ok = record({ ep: ep, pos: state.pos, dur: state.dur });
-      if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; if (ep !== bannerShownEp && typeof showBanner === 'function') { bannerShownEp = ep; showBanner(); } }
+      if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; if (typeof highlightEp === 'function') highlightEp(); }
       return ok;
     }
     function recordCurrent() {
@@ -7281,7 +7290,7 @@ return IndexedLedger;
         lastSavedAt = Date.now(); lastSavedPos = pos;
         lastSavedId = cur.key + ':' + cur.siteId + ':' + ep;
       }
-      if (ok && ep !== bannerShownEp && typeof showBanner === 'function') { bannerShownEp = ep; showBanner(); }
+      if (ok && typeof highlightEp === 'function') highlightEp();
       return { ok: ok, ep: ep, pos: pos, positionAvailable: !!state };
     }
     // 播放器默认 100% 音量：绑定到主视频时先设好；播放器若在首次播放前按自己记住的
@@ -7304,6 +7313,56 @@ return IndexedLedger;
       v.addEventListener('canplay', function () { applyDefaultVolume(v, false); });
       v.addEventListener('volumechange', function () { applyDefaultVolume(v, false); });
       v.addEventListener('playing', function () { applyDefaultVolume(v, true); });
+    }
+    // 播放器 iframe 发端：找到 <video> 后把状态回传顶层（顺带首次播放设满音量，与顶层同一套规则）。
+    function initPlayerBridge() {
+      var bound = null, volDone = false, lastTickPos = -999, lastTickAt = 0;
+      function send(type, v) {
+        try {
+          win.top.postMessage({
+            vtb: 'gqc-player-progress', type: type,
+            pos: Number(v.currentTime) || 0,
+            dur: typeof v.duration === 'number' ? v.duration : 0,
+            src: v.currentSrc || v.src || ''
+          }, '*');
+        } catch (_) {}
+      }
+      function fullVolume(v) {
+        volDone = true;
+        try { v.volume = 1; v.muted = false; } catch (_) {}
+      }
+      function bindBridge() {
+        var v = null;
+        try { v = document.querySelector('video'); } catch (_) {}
+        if (!v || v === bound) return;
+        bound = v;
+        try {
+          v.addEventListener('loadedmetadata', function () { if (!volDone) { try { v.volume = 1; } catch (_) {} } send('tick', v); });
+          v.addEventListener('playing', function () { if (!volDone) fullVolume(v); send('playing', v); });
+          v.addEventListener('timeupdate', function () {
+            var now = Date.now(), pos = Number(v.currentTime) || 0;
+            if (now - lastTickAt < 5000 && Math.abs(pos - lastTickPos) < 20) return;
+            lastTickAt = now; lastTickPos = pos; send('tick', v);
+          });
+          v.addEventListener('pause', function () { send('pause', v); });
+          v.addEventListener('ended', function () { send('ended', v); });
+          v.addEventListener('loadstart', function () { send('loadstart', v); });
+          try {
+            if (!v.paused && !v.ended && Number(v.readyState) >= 2) {
+              if (!volDone) fullVolume(v);
+              send('playing', v);
+            }
+          } catch (_) {}
+        } catch (_) {}
+      }
+      bindBridge();
+      win.setInterval(bindBridge, 2000);
+      try {
+        if (typeof MutationObserver !== 'undefined') {
+          var mo = new MutationObserver(bindBridge);
+          mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        }
+      } catch (_) {}
     }
     function bindVideo() {
       var cur = current();
@@ -7335,6 +7394,7 @@ return IndexedLedger;
         if (document.visibilityState === 'hidden') saveCurrent(true);
       });
       win.addEventListener('pagehide', function () { saveCurrent(true); });
+      try { win.addEventListener('message', onPlayerBridgeMessage); } catch (_) {}
     }
     /* ── 云端同步（复用已连接的 Drive 授权；未连接时只存本机） ── */
     var syncTimer = null, syncInflight = null, progressPoll = null;
