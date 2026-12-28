@@ -50,7 +50,7 @@ function extractFunction(name) {
   throw new Error('函数 ' + name + ' 大括号不配对');
 }
 
-const NAMES = ['findTheaterPlayer', 'applyTheater', 'findTheaterHeader', 'applyTheaterHeader', 'headerBarColor'];
+const NAMES = ['findTheaterPlayer', 'applyTheater', 'findTheaterHeader', 'applyTheaterHeader'];
 const parts = NAMES.map(extractFunction).join('\n');
 const api = new Function(parts + '; return {' + NAMES.map(function (n) { return n + ':' + n; }).join(',') + '};')();
 
@@ -202,29 +202,12 @@ function rect(w, h, top) {
   check(api.findTheaterHeader(doc, playerTop) === outer, 'D 优先认满幅宽的整条导览栏（穿过搜索框外壳与内层）');
   check(api.findTheaterHeader(doc, 10) === null, 'D 搜索表单在播放器下方时不认作导览栏');
   check(api.applyTheaterHeader(doc, outer) === true && outer.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
-  check(outer.style.props.width === '100%' && outer.style.props.background === 'rgb(46, 46, 46)',
-    'D 导览栏行内强制满幅同色（无取色时默认中间块颜色）');
-  const bgEl = doc.getElementById('vtb-th-hd-bg');
-  check(!!bgEl && bgEl.style.props.height === '96px' && bgEl.style.props.background === 'rgb(46, 46, 46)',
-    'D 满幅底衬已创建、高度一致且与顶栏同色（实际：' + (bgEl && bgEl.style.props.height) + ' / ' + (bgEl && bgEl.style.props.background) + '）');
+  check(outer.style.props.width === '100%' && outer.style.props.background === undefined,
+    'D 导览栏只强制几何不设定颜色（背景按网站原样）');
+  check(!doc.getElementById('vtb-th-hd-bg'), 'D 不再创建颜色底衬');
   const strip1 = doc.getElementById('vtb-th-hd-strip');
   api.applyTheaterHeader(doc, outer);
   check(!!strip1 && doc.getElementById('vtb-th-hd-strip') === strip1, 'D 感应条只创建一次，重复应用不报错');
-}
-
-// E. 取色：纯色背景优先，透明时取渐变首色，都没有时默认中间色
-{
-  const body = makeEl('body');
-  const el = makeEl('div', { rect: rect(1200, 70, 0) });
-  body.appendChild(el);
-  const doc = makeDoc(body);
-  const styles = new Map();
-  doc.defaultView.getComputedStyle = function (n) { return styles.get(n) || { backgroundColor: 'transparent', backgroundImage: 'none' }; };
-  check(api.headerBarColor(doc, el) === 'rgb(46, 46, 46)', 'E 无背景色时默认中间块颜色');
-  styles.set(el, { backgroundColor: 'rgb(43, 43, 43)', backgroundImage: 'none' });
-  check(api.headerBarColor(doc, el) === 'rgb(43, 43, 43)', 'E 取到纯色背景');
-  styles.set(el, { backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'linear-gradient(rgb(48, 48, 48), rgb(30, 30, 30))' });
-  check(api.headerBarColor(doc, el) === 'rgb(48, 48, 48)', 'E 透明时取渐变首色');
 }
 
 // ── 静态接线 ─────────────────────────────────────────────────────────────
@@ -235,7 +218,7 @@ check(src.indexOf('vtb-th-hd{position:fixed') >= 0 && src.indexOf('translateY(-1
 check(src.indexOf('vtb-th-hd-show') >= 0, '鼠标靠近顶部时导览栏滑出类已定义');
 check(src.indexOf('.vtb-th-hd{') >= 0 && src.indexOf('width:100%!important;max-width:none!important;margin-top:0!important;margin-left:0!important') >= 0, '导览栏固定时占满整行宽度、底色统一');
 check(src.indexOf('padding-top:0!important') >= 0, '播放器上方间距去掉，顶到窗口最上方');
-check(src.indexOf('#vtb-th-hd-bg{') >= 0 && src.indexOf('vtb-th-hd-show #vtb-th-hd-bg') >= 0, '导览栏满幅底衬随滑出同步显示');
+check(src.indexOf('vtb-th-hd-bg') < 0 && src.indexOf('headerBarColor') < 0, '导览栏颜色设定代码已全部移除');
 check(src.indexOf('overflow-x:clip') >= 0, '满幅不产生横向滚动');
 check(src.indexOf('overflow-y:auto') >= 0, '页面保持可向下滚动');
 
