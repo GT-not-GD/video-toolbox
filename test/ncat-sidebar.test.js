@@ -56,8 +56,8 @@ function extractVar(name) {
   return m[0];
 }
 
-const NAMES = ['ncatNormText', 'ncatRemoveNode', 'ncatSideAnchors', 'cleanNcatSidebar', 'cleanNcatChannelTabs', 'cleanNcatFilters', 'cleanNcatFixedGroup'];
-const parts = [extractVar('NCAT_SIDE_DELETE'), extractVar('NCAT_CHANNEL_LIBRARY'), extractVar('NCAT_FILTER_DELETE')]
+const NAMES = ['ncatNormText', 'ncatRemoveNode', 'ncatSideAnchors', 'cleanNcatSidebar', 'cleanNcatChannelTabs', 'cleanNcatFilters', 'cleanNcatFixedGroup', 'cleanNcatHeaderPromo'];
+const parts = [extractVar('NCAT_SIDE_DELETE'), extractVar('NCAT_CHANNEL_LIBRARY'), extractVar('NCAT_FILTER_DELETE'), extractVar('NCAT_HEADER_PROMO')]
   .concat(NAMES.map(extractFunction)).join('\n');
 const api = new Function(parts + '; return {' + NAMES.map(function (n) { return n + ':' + n; }).join(',') + '};')();
 const norm = api.ncatNormText;
@@ -225,6 +225,29 @@ function buildPage() {
   });
   body.appendChild(fixedGroup);
 
+  const headerPromo = makeEl('div', { className: 'header-actions' });
+  const dlBtn = makeEl('div', { className: 'download-app-button' });
+  dlBtn.appendChild(makeEl('a', { attrs: { href: 'https://dl.ncat1.app' }, className: 'label', text: '下载APP' }));
+  headerPromo.appendChild(dlBtn);
+  const historyBox = makeEl('div', { className: 'history-box' });
+  const historyBtn = makeEl('a', { attrs: { href: 'javascript:;' }, className: 'history-btn', text: '观看记录' });
+  historyBox.appendChild(historyBtn);
+  historyBox.appendChild(makeEl('div', { className: 'his-popup-box', text: '我的观影记录' }));
+  headerPromo.appendChild(historyBox);
+  const profileBox = makeEl('div', { className: 'profile-box' });
+  const avatarBtn = makeEl('a', { attrs: { href: 'javascript:;', id: 'user-avatar-btn' }, className: 'avatar' });
+  avatarBtn.appendChild(makeEl('img', { attrs: { src: '/avatar.png' }, className: 'user-avatar-img' }));
+  profileBox.appendChild(avatarBtn);
+  profileBox.appendChild(makeEl('div', { className: 'popup-box', text: '个人主页' }));
+  headerPromo.appendChild(profileBox);
+  body.appendChild(headerPromo);
+
+  const moreSide = makeEl('div', { className: 'side' });
+  moreSide.appendChild(makeEl('a', {
+    attrs: { href: 'https://dl.ncat1.app' }, className: 'more-download-link', text: '更多精彩内容，请安装APP'
+  }));
+  body.appendChild(moreSide);
+
   const content = makeEl('main', {});
   const contentLink = makeEl('a', { attrs: { href: '/channel/1.html' }, text: '电影' });
   content.appendChild(contentLink);
@@ -277,6 +300,11 @@ function buildPage() {
   check(api.cleanNcatFixedGroup(f.doc) === true && !f.doc.querySelector('.fixedGroup'),
     '右侧悬浮组（猫咪/下载APP/留言/回到顶部）整组删除');
   check(api.cleanNcatFixedGroup(f.doc) === true, '悬浮组删完后重复执行仍正常');
+  check(api.cleanNcatHeaderPromo(f.doc) === true &&
+    !f.doc.querySelector('.download-app-button') && !f.doc.querySelector('.history-box') &&
+    !f.doc.querySelector('.profile-box') && !f.doc.querySelector('.more-download-link'),
+    '顶栏下载APP/观看记录/头像与安装APP提示整块删除');
+  check(api.cleanNcatHeaderPromo(f.doc) === true, '顶栏清理重复执行仍正常');
   check(f.logo.getAttribute('href') === '/' && f.logo.isConnected, '侧栏 logo 链接不受影响');
   check(f.contentLink.getAttribute('href') === '/channel/1.html',
     '侧栏范围外的同名链接（正文「电影」）不被误改');
@@ -295,6 +323,7 @@ function buildPage() {
   check(api.cleanNcatChannelTabs(doc) === false, '找不到频道页签时报告未处理');
   check(api.cleanNcatFilters(doc) === true, '无筛选行时报告已处理完');
   check(api.cleanNcatFixedGroup(doc) === true, '无悬浮组时报告已处理完');
+  check(api.cleanNcatHeaderPromo(doc) === true, '无顶栏推广元素时报告已处理完');
   check(norm(body) === '详情页正文', '无侧栏页面正文不受影响');
 }
 

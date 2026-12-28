@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.25
+// @version      3.35.26
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1369,7 +1369,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.25';
+    : '3.35.26';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -8026,7 +8026,7 @@ return IndexedLedger;
     else init();
   })();
 
-  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」、删筛选行「类型/地区」、删右侧悬浮组═══════════ */
+  /* ═══════════ 网飞猫：侧栏精简、删频道「首页」页签、频道入口直达「库」、删筛选行「类型/地区」、删右侧悬浮组、删顶栏下载APP/观看记录/头像/安装提示═══════════ */
   (function () {
     'use strict';
     if (VTB_SITE !== 'ncat') return;
@@ -8111,6 +8111,14 @@ return IndexedLedger;
       doc.querySelectorAll('.fixedGroup').forEach(function (g) { ncatRemoveNode(g); });
       return !doc.querySelector('.fixedGroup');
     }
+    // 顶栏右上角的推广与个人入口整块删除：「下载APP」（含二维码悬浮卡）、
+    // 「观看记录」（含弹窗）、头像（个人菜单弹窗），以及频道页右上角的
+    // 「更多精彩内容，请安装APP」链接。返回 true 表示已无残留。
+    var NCAT_HEADER_PROMO = '.download-app-button, .history-box, .profile-box, .more-download-link';
+    function cleanNcatHeaderPromo(doc) {
+      doc.querySelectorAll(NCAT_HEADER_PROMO).forEach(function (el) { ncatRemoveNode(el); });
+      return !doc.querySelector(NCAT_HEADER_PROMO);
+    }
     var ncatCleanDone = false, ncatTries = 0;
     function tryCleanNcat() {
       if (ncatCleanDone) return;
@@ -8120,7 +8128,8 @@ return IndexedLedger;
         cleanNcatChannelTabs(document);
         var filtersOk = cleanNcatFilters(document);
         var fixedOk = cleanNcatFixedGroup(document);
-        if (sideOk && filtersOk && fixedOk) ncatCleanDone = true;
+        var headerOk = cleanNcatHeaderPromo(document);
+        if (sideOk && filtersOk && fixedOk && headerOk) ncatCleanDone = true;
       } catch (_) {}
       if (ncatTries >= 50) ncatCleanDone = true;
     }
