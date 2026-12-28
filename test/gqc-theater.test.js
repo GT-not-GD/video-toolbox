@@ -50,7 +50,7 @@ function extractFunction(name) {
   throw new Error('函数 ' + name + ' 大括号不配对');
 }
 
-const NAMES = ['findTheaterPlayer', 'applyTheater'];
+const NAMES = ['findTheaterPlayer', 'applyTheater', 'findTheaterHeader', 'applyTheaterHeader'];
 const parts = NAMES.map(extractFunction).join('\n');
 const api = new Function(parts + '; return {' + NAMES.map(function (n) { return n + ':' + n; }).join(',') + '};')();
 
@@ -72,6 +72,7 @@ function makeEl(tag, opts) {
     },
     classList: {
       add: function (c) { classes.add(c); },
+      remove: function (c) { classes.delete(c); },
       contains: function (c) { return classes.has(c); }
     }
   };
@@ -98,6 +99,16 @@ function makeDoc(body) {
     body: body,
     defaultView: { innerWidth: 1540 },
     documentElement: de,
+    createElement: function (tag) { return makeEl(tag); },
+    getElementById: function (id) {
+      var found = null;
+      (function walk(n) {
+        if (found) return;
+        if (n.id === id) { found = n; return; }
+        (n.children || []).forEach(walk);
+      })(body);
+      return found;
+    },
     querySelector: function (s) { return body.querySelector(s); },
     querySelectorAll: function (s) { return body.querySelectorAll(s); }
   };
@@ -139,6 +150,9 @@ function rect(w, h, top) {
   check(!page.classList.contains('vtb-th-wide') && !header.classList.contains('vtb-th-wide'),
     'A 含搜索表单的顶层停手，顶栏/搜索栏不受影响');
   check(api.applyTheater(doc) === true, 'A 重复应用不报错');
+  check(header.classList.contains('vtb-th-hd'), 'A 导览栏已标记为可隐藏（vtb-th-hd）');
+  check(page.classList.contains('vtb-th-fit'), 'A 导览栏父级去掉固定高/顶部间距，播放器顶到窗口最上方');
+  check(!!doc.getElementById('vtb-th-hd-strip'), 'A 顶部感应条已创建（跨域播放器上方也能唤出导览栏）');
 }
 
 // B. 页面直连 <video>：同样拉宽
@@ -165,10 +179,36 @@ function rect(w, h, top) {
   check(api.findTheaterPlayer(doc) === null && api.applyTheater(doc) === false, 'C 无播放器时不处理');
 }
 
+// D. 导览栏定位：往上找到包含搜索栏的整条顶栏，而不是搜索框本身
+{
+  const body = makeEl('body');
+  const page = makeEl('div', { rect: rect(1400, 2000, 0) });
+  const header = makeEl('header', { rect: rect(1400, 72, 0) });
+  const bar = makeEl('div', { rect: rect(1400, 72, 0) });
+  const form = makeEl('form', { rect: rect(420, 40, 16) });
+  const user = makeEl('div', { rect: rect(200, 40, 16) });
+  bar.appendChild(form);
+  bar.appendChild(user);
+  header.appendChild(bar);
+  page.appendChild(header);
+  body.appendChild(page);
+  const doc = makeDoc(body);
+  const playerTop = 80;
+  check(api.findTheaterHeader(doc, playerTop) === bar, 'D 往上找到整条导览栏（含搜索与登录）');
+  check(api.findTheaterHeader(doc, 10) === null, 'D 搜索表单在播放器下方时不认作导览栏');
+  check(api.applyTheaterHeader(doc, bar) === true && bar.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
+  const strip1 = doc.getElementById('vtb-th-hd-strip');
+  api.applyTheaterHeader(doc, bar);
+  check(!!strip1 && doc.getElementById('vtb-th-hd-strip') === strip1, 'D 感应条只创建一次，重复应用不报错');
+}
+
 // ── 静态接线 ─────────────────────────────────────────────────────────────
 check(src.indexOf("VTB_SITE !== 'gqc'") >= 0 && src.indexOf('/bofang/') >= 0, '只在共青春播放页生效');
 check(src.indexOf('width:calc(100vw - var(--vtb-sbw') >= 0, '播放器满幅宽并扣掉滚动条宽');
-check(src.indexOf('height:calc(100vh - 76px)') >= 0, '播放器高度填满第一屏（网页全屏）');
+check(src.indexOf('height:100vh!important') >= 0 && src.indexOf('height:100dvh!important') >= 0, '播放器高度填满第一屏（网页全屏整屏高）');
+check(src.indexOf('vtb-th-hd{position:fixed') >= 0 && src.indexOf('translateY(-105%)') >= 0, '导览栏默认藏到视口上方');
+check(src.indexOf('vtb-th-hd-show') >= 0, '鼠标靠近顶部时导览栏滑出类已定义');
+check(src.indexOf('padding-top:0!important') >= 0, '播放器上方间距去掉，顶到窗口最上方');
 check(src.indexOf('overflow-x:clip') >= 0, '满幅不产生横向滚动');
 check(src.indexOf('overflow-y:auto') >= 0, '页面保持可向下滚动');
 
@@ -176,4 +216,4 @@ if (failures) {
   console.error('\n共青春播放页影院模式测试失败：' + failures + ' 项');
   process.exit(1);
 }
-console.log('\n共青春播放页影院模式测试通过：满幅宽播放器 / 首屏高 / 滚动条宽扣除 / 搜索栏停手 / 下方可滚动');
+console.log('\n共青春播放页影院模式测试通过：满幅宽播放器 / 整屏高 / 导览栏自动隐藏 / 滚动条宽扣除 / 下方可滚动');

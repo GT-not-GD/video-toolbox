@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.33
+// @version      3.35.34
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.33';
+    : '3.35.34';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -8237,14 +8237,91 @@ return IndexedLedger;
         if (!doc.getElementById || !doc.getElementById('vtb-theater-css')) {
           var st = doc.createElement('style');
           st.id = 'vtb-theater-css';
-          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{height:auto!important;max-height:none!important}.vtb-th-fit{height:auto!important;max-height:none!important;overflow:visible!important}.vtb-th-frame,.vtb-th-video{display:block!important;border:0!important;background:#000!important;width:calc(100vw - var(--vtb-sbw,0px))!important;max-width:none!important;height:calc(100vh - 76px)!important;max-height:none!important;margin-left:calc(50% - (100vw - var(--vtb-sbw,0px))/2)!important;margin-right:0!important;position:relative!important;z-index:30}.vtb-th-video{object-fit:contain!important}html.vtb-th-on{overflow-x:clip!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
+          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{height:auto!important;max-height:none!important}.vtb-th-fit{height:auto!important;max-height:none!important;overflow:visible!important;margin-top:0!important;padding-top:0!important}.vtb-th-frame,.vtb-th-video{display:block!important;border:0!important;background:#000!important;width:calc(100vw - var(--vtb-sbw,0px))!important;max-width:none!important;height:100vh!important;height:100dvh!important;max-height:none!important;margin-left:calc(50% - (100vw - var(--vtb-sbw,0px))/2)!important;margin-right:0!important;position:relative!important;z-index:30}.vtb-th-video{object-fit:contain!important}.vtb-th-hd{position:fixed!important;top:0!important;left:0!important;right:0!important;z-index:9998!important;transform:translateY(-105%)!important;transition:transform .25s ease!important;background:rgba(18,18,18,.94)!important;box-shadow:0 6px 24px rgba(0,0,0,.35)!important}html.vtb-th-hd-show .vtb-th-hd{transform:translateY(0)!important}#vtb-th-hd-strip{position:fixed!important;top:0!important;left:0!important;right:0!important;height:24px!important;z-index:9999!important}html.vtb-th-on{overflow-x:clip!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
           (doc.head || doc.documentElement).appendChild(st);
         }
         if (doc.documentElement && doc.documentElement.classList) doc.documentElement.classList.add('vtb-th-on');
       } catch (_) {}
     }
-    // 把播放器及其祖先容器拉宽到整宽（上方含搜索表单的祖先停手，搜索栏不受影响），
-    // 播放器框按 16:9 并以可视高度为上限（像 YouTube 影院模式）；下方资讯仍可向下滚动。
+    // 顶栏（导览栏）：含搜索表单的那条。平时藏到视口上方，鼠标靠近窗口顶部时滑出。
+    function findTheaterHeader(doc, playerTop) {
+      try {
+        var forms = doc.querySelectorAll ? doc.querySelectorAll('form') : [];
+        var form = null, formW = 0;
+        for (var i = 0; i < forms.length; i++) {
+          var r = null;
+          try { r = forms[i].getBoundingClientRect(); } catch (_) {}
+          if (r && r.bottom <= playerTop + 4 && r.width > 80) { form = forms[i]; formW = r.width; break; }
+        }
+        if (!form) return null;
+        var el = form;
+        while (el && el !== doc.body && el !== doc.documentElement) {
+          var er = null;
+          try { er = el.getBoundingClientRect(); } catch (_) {}
+          if (er && er.height >= 24 && er.height <= 150 && er.width > formW * 1.5 && er.bottom <= playerTop + 4) return el;
+          el = el.parentElement;
+        }
+        return form.parentElement || null;
+      } catch (_) { return null; }
+    }
+    function applyTheaterHeader(doc, header) {
+      if (!header || !header.classList) return false;
+      header.classList.add('vtb-th-hd');
+      try { if (header.parentElement && header.parentElement.classList) header.parentElement.classList.add('vtb-th-fit'); } catch (_) {}
+      var strip = null;
+      try {
+        strip = (doc.getElementById && doc.getElementById('vtb-th-hd-strip')) || null;
+        if (!strip) {
+          strip = doc.createElement('div');
+          strip.id = 'vtb-th-hd-strip';
+          (doc.body || doc.documentElement).appendChild(strip);
+        }
+      } catch (_) {}
+      if (!header._vtbThHdBound && header.addEventListener && doc.addEventListener) {
+        header._vtbThHdBound = true;
+        var hideTimer = null;
+        var rootEl = doc.documentElement;
+        function showHd() {
+          if (hideTimer) { try { win.clearTimeout(hideTimer); } catch (_) {} hideTimer = null; }
+          try { rootEl.classList.add('vtb-th-hd-show'); } catch (_) {}
+        }
+        function scheduleHdHide() {
+          if (hideTimer) { try { win.clearTimeout(hideTimer); } catch (_) {} }
+          hideTimer = win.setTimeout(function () {
+            hideTimer = null;
+            try {
+              var ae = doc.activeElement;
+              if (ae && header.contains && header.contains(ae)) return; // 正在搜索框里输入，别藏
+              rootEl.classList.remove('vtb-th-hd-show');
+            } catch (_) {}
+          }, 450);
+        }
+        try { if (strip && strip.addEventListener) { strip.addEventListener('mouseenter', showHd); strip.addEventListener('mouseleave', scheduleHdHide); } } catch (_) {}
+        try { header.addEventListener('mouseenter', showHd); header.addEventListener('mouseleave', scheduleHdHide); } catch (_) {}
+        try {
+          header.addEventListener('focusin', showHd);
+          header.addEventListener('focusout', function (ev) {
+            try {
+              var rt = ev && ev.relatedTarget;
+              if (!(rt && header.contains && header.contains(rt))) scheduleHdHide();
+            } catch (_) { scheduleHdHide(); }
+          });
+        } catch (_) {}
+        try {
+          doc.addEventListener('mousemove', function (ev) {
+            if (!ev) return;
+            if (ev.clientY <= 24) { showHd(); return; }
+            try {
+              var hr = header.getBoundingClientRect();
+              if (hr && ev.clientY > hr.bottom + 30) scheduleHdHide();
+            } catch (_) {}
+          });
+        } catch (_) {}
+      }
+      return true;
+    }
+    // 把播放器及其祖先容器拉满幅（上方含搜索表单的祖先停手，搜索栏所在的顶栏改走自动隐藏）；
+    // 播放器本体满幅宽、整屏高贴在最上方；下方资讯仍可向下滚动。
     function applyTheater(doc) {
       var player = findTheaterPlayer(doc);
       if (!player || !player.getBoundingClientRect) return false;
@@ -8286,6 +8363,7 @@ return IndexedLedger;
           doc.documentElement.style.setProperty('--vtb-sbw', sbw + 'px');
         }
       } catch (_) {}
+      try { var hd = findTheaterHeader(doc, playerTop); if (hd) applyTheaterHeader(doc, hd); } catch (_) {}
       return true;
     }
     var lastPlayer = null, moTimer = null;
