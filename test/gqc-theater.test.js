@@ -185,20 +185,22 @@ function rect(w, h, top) {
   const page = makeEl('div', { rect: rect(1400, 2000, 0) });
   const header = makeEl('header', { rect: rect(1400, 72, 0) });
   const bar = makeEl('div', { rect: rect(1400, 72, 0) });
+  const wrap = makeEl('div', { rect: rect(500, 56, 8) });
   const form = makeEl('form', { rect: rect(420, 40, 16) });
   const user = makeEl('div', { rect: rect(200, 40, 16) });
-  bar.appendChild(form);
+  wrap.appendChild(form);
+  bar.appendChild(wrap);
   bar.appendChild(user);
   header.appendChild(bar);
   page.appendChild(header);
   body.appendChild(page);
   const doc = makeDoc(body);
   const playerTop = 80;
-  check(api.findTheaterHeader(doc, playerTop) === bar, 'D 往上找到整条导览栏（含搜索与登录）');
+  check(api.findTheaterHeader(doc, playerTop) === header, 'D 穿过搜索框外壳找到最外层整条导览栏（含搜索与登录）');
   check(api.findTheaterHeader(doc, 10) === null, 'D 搜索表单在播放器下方时不认作导览栏');
-  check(api.applyTheaterHeader(doc, bar) === true && bar.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
+  check(api.applyTheaterHeader(doc, header) === true && header.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
   const strip1 = doc.getElementById('vtb-th-hd-strip');
-  api.applyTheaterHeader(doc, bar);
+  api.applyTheaterHeader(doc, header);
   check(!!strip1 && doc.getElementById('vtb-th-hd-strip') === strip1, 'D 感应条只创建一次，重复应用不报错');
 }
 
