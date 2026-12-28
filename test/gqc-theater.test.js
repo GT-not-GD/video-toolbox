@@ -204,6 +204,8 @@ function rect(w, h, top) {
   check(api.applyTheaterHeader(doc, outer) === true && outer.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
   check(outer.style.props.width === '100%' && String(outer.style.props.background || '').indexOf('rgba(24,24,24') === 0,
     'D 导览栏行内强制满幅同色（不受站内限宽规则影响）');
+  const bgEl = doc.getElementById('vtb-th-hd-bg');
+  check(!!bgEl && bgEl.style.props.height === '96px', 'D 满幅同色底衬已创建且高度与顶栏一致（实际：' + (bgEl && bgEl.style.props.height) + '）');
   const strip1 = doc.getElementById('vtb-th-hd-strip');
   api.applyTheaterHeader(doc, outer);
   check(!!strip1 && doc.getElementById('vtb-th-hd-strip') === strip1, 'D 感应条只创建一次，重复应用不报错');
@@ -217,6 +219,7 @@ check(src.indexOf('vtb-th-hd{position:fixed') >= 0 && src.indexOf('translateY(-1
 check(src.indexOf('vtb-th-hd-show') >= 0, '鼠标靠近顶部时导览栏滑出类已定义');
 check(src.indexOf('.vtb-th-hd{') >= 0 && src.indexOf('width:100%!important;max-width:none!important;margin-top:0!important;margin-left:0!important') >= 0, '导览栏固定时占满整行宽度、底色统一');
 check(src.indexOf('padding-top:0!important') >= 0, '播放器上方间距去掉，顶到窗口最上方');
+check(src.indexOf('#vtb-th-hd-bg{') >= 0 && src.indexOf('vtb-th-hd-show #vtb-th-hd-bg') >= 0, '导览栏满幅底衬随滑出同步显示');
 check(src.indexOf('overflow-x:clip') >= 0, '满幅不产生横向滚动');
 check(src.indexOf('overflow-y:auto') >= 0, '页面保持可向下滚动');
 
