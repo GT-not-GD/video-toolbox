@@ -92,9 +92,12 @@ function makeEl(tag, opts) {
 }
 
 function makeDoc(body) {
+  var de = makeEl('html');
+  de.clientWidth = 1525;
   return {
     body: body,
-    documentElement: makeEl('html'),
+    defaultView: { innerWidth: 1540 },
+    documentElement: de,
     querySelector: function (s) { return body.querySelector(s); },
     querySelectorAll: function (s) { return body.querySelectorAll(s); }
   };
@@ -126,9 +129,12 @@ function rect(w, h, top) {
   check(api.findTheaterPlayer(doc) === frame, 'A 找到播放器 iframe');
   check(api.applyTheater(doc) === true, 'A 影院布局已应用');
   check(frame.classList.contains('vtb-th-frame'), 'A iframe 本体被拉满播放框');
-  check(playerBox.classList.contains('vtb-th-player'), 'A 播放框按 16:9');
-  check(String(playerBox.style.props.width || '').indexOf('calc((100vh') >= 0,
-    'A 播放框宽度受可视高度限制（实际：' + playerBox.style.props.width + '）');
+  check(playerBox.classList.contains('vtb-th-player'), 'A 播放框标记为影院播放区（不再按比例缩窄）');
+  check(container.classList.contains('vtb-th-fit') && playerBox.classList.contains('vtb-th-fit'),
+    'A 祖先容器去掉固定高度与裁切，满幅播放器不被切');
+  check(doc.documentElement.style.props['--vtb-sbw'] === '15px',
+    'A 记下滚动条宽 15px（实际：' + doc.documentElement.style.props['--vtb-sbw'] + '）');
+  check(!playerBox.style.props.width, 'A 不再把播放框缩窄在居中容器里（无左右灰边）');
   check(container.classList.contains('vtb-th-wide'), 'A 内容容器拉宽到整宽');
   check(!page.classList.contains('vtb-th-wide') && !header.classList.contains('vtb-th-wide'),
     'A 含搜索表单的顶层停手，顶栏/搜索栏不受影响');
@@ -148,7 +154,7 @@ function rect(w, h, top) {
 
   check(api.findTheaterPlayer(doc) === video, 'B 找到直连 video');
   check(api.applyTheater(doc) === true && video.classList.contains('vtb-th-video'), 'B video 拉满播放框');
-  check(wrap.classList.contains('vtb-th-wide'), 'B 外层容器拉宽');
+  check(wrap.classList.contains('vtb-th-wide') && wrap.classList.contains('vtb-th-fit'), 'B 外层容器拉宽并去固定高');
 }
 
 // C. 没有播放器：不处理
@@ -161,11 +167,13 @@ function rect(w, h, top) {
 
 // ── 静态接线 ─────────────────────────────────────────────────────────────
 check(src.indexOf("VTB_SITE !== 'gqc'") >= 0 && src.indexOf('/bofang/') >= 0, '只在共青春播放页生效');
-check(src.indexOf('vtb-th-player') >= 0 && src.indexOf('aspect-ratio:16/9') >= 0, '影院模式 CSS 已注入定义');
+check(src.indexOf('width:calc(100vw - var(--vtb-sbw') >= 0, '播放器满幅宽并扣掉滚动条宽');
+check(src.indexOf('height:calc(100vh - 76px)') >= 0, '播放器高度填满第一屏（网页全屏）');
+check(src.indexOf('overflow-x:clip') >= 0, '满幅不产生横向滚动');
 check(src.indexOf('overflow-y:auto') >= 0, '页面保持可向下滚动');
 
 if (failures) {
   console.error('\n共青春播放页影院模式测试失败：' + failures + ' 项');
   process.exit(1);
 }
-console.log('\n共青春播放页影院模式测试通过：整宽播放器 / 16:9 限高 / 搜索栏停手 / 下方可滚动');
+console.log('\n共青春播放页影院模式测试通过：满幅宽播放器 / 首屏高 / 滚动条宽扣除 / 搜索栏停手 / 下方可滚动');
