@@ -183,8 +183,8 @@ function rect(w, h, top) {
 {
   const body = makeEl('body');
   const page = makeEl('div', { rect: rect(1400, 2000, 0) });
-  const header = makeEl('header', { rect: rect(1400, 72, 0) });
-  const bar = makeEl('div', { rect: rect(1400, 72, 0) });
+  const header = makeEl('header', { rect: rect(1200, 72, 0) });
+  const bar = makeEl('div', { rect: rect(1200, 72, 0) });
   const wrap = makeEl('div', { rect: rect(500, 56, 8) });
   const form = makeEl('form', { rect: rect(420, 40, 16) });
   const user = makeEl('div', { rect: rect(200, 40, 16) });
@@ -194,13 +194,16 @@ function rect(w, h, top) {
   header.appendChild(bar);
   page.appendChild(header);
   body.appendChild(page);
+  const outer = makeEl('div', { rect: rect(1525, 96, 0) });
+  outer.appendChild(header);
+  page.appendChild(outer);
   const doc = makeDoc(body);
   const playerTop = 80;
-  check(api.findTheaterHeader(doc, playerTop) === header, 'D 穿过搜索框外壳找到最外层整条导览栏（含搜索与登录）');
+  check(api.findTheaterHeader(doc, playerTop) === outer, 'D 优先认满幅宽的整条导览栏（穿过搜索框外壳与内层）');
   check(api.findTheaterHeader(doc, 10) === null, 'D 搜索表单在播放器下方时不认作导览栏');
-  check(api.applyTheaterHeader(doc, header) === true && header.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
+  check(api.applyTheaterHeader(doc, outer) === true && outer.classList.contains('vtb-th-hd'), 'D 导览栏标记为自动隐藏');
   const strip1 = doc.getElementById('vtb-th-hd-strip');
-  api.applyTheaterHeader(doc, header);
+  api.applyTheaterHeader(doc, outer);
   check(!!strip1 && doc.getElementById('vtb-th-hd-strip') === strip1, 'D 感应条只创建一次，重复应用不报错');
 }
 
@@ -210,6 +213,7 @@ check(src.indexOf('width:calc(100vw - var(--vtb-sbw') >= 0, '播放器满幅宽�
 check(src.indexOf('height:100vh!important') >= 0 && src.indexOf('height:100dvh!important') >= 0, '播放器高度填满第一屏（网页全屏整屏高）');
 check(src.indexOf('vtb-th-hd{position:fixed') >= 0 && src.indexOf('translateY(-105%)') >= 0, '导览栏默认藏到视口上方');
 check(src.indexOf('vtb-th-hd-show') >= 0, '鼠标靠近顶部时导览栏滑出类已定义');
+check(src.indexOf('.vtb-th-hd{') >= 0 && src.indexOf('width:100%!important;max-width:none!important;margin-top:0!important;margin-left:0!important') >= 0, '导览栏固定时占满整行宽度、底色统一');
 check(src.indexOf('padding-top:0!important') >= 0, '播放器上方间距去掉，顶到窗口最上方');
 check(src.indexOf('overflow-x:clip') >= 0, '满幅不产生横向滚动');
 check(src.indexOf('overflow-y:auto') >= 0, '页面保持可向下滚动');
