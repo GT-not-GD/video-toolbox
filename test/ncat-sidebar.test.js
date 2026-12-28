@@ -283,6 +283,60 @@ function buildPage() {
   check(norm(body) === '详情页正文', '无侧栏页面正文不受影响');
 }
 
+// ── 卡片片名取自标题栏（跳过隐藏水印标题）────────────────────────────────
+// 模块G findTitle：真实网飞猫卡片第一个 .v-item-title 是 display:none 的水印，
+// 取错它会让片名变成「影片 #编号」，跨站观看记录（按片名键匹配）就显示不出来。
+{
+  function extractFrom(at) {
+    let i = src.indexOf('{', at);
+    let depth = 0, inStr = null, lc = false, bc = false;
+    for (let j = i; j < src.length; j++) {
+      const c = src[j], nx = src[j + 1];
+      if (lc) { if (c === '\n') lc = false; continue; }
+      if (bc) { if (c === '*' && nx === '/') { bc = false; j++; } continue; }
+      if (inStr) { if (c === '\\') { j++; continue; } if (c === inStr) inStr = null; continue; }
+      if (c === '/' && nx === '/') { lc = true; j++; continue; }
+      if (c === '/' && nx === '*') { bc = true; j++; continue; }
+      if (c === '"' || c === "'") { inStr = c; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') { depth--; if (!depth) return src.slice(at, j + 1); }
+    }
+    throw new Error('大括号不配对');
+  }
+  // 注意：源码里有两个 cleanTitle（PROG 内核与模块G），这里要模块G 的那份。
+  const gAt = src.indexOf('模块G');
+  const cleanSrc = extractFrom(src.indexOf('function cleanTitle(', gAt));
+  const findSrc = extractFrom(src.indexOf('function findTitle(', gAt));
+  const findTitle = new Function('VTB_SITE', 'idFromURL', cleanSrc + '\n' + findSrc + '; return findTitle;')(
+    'ncat',
+    function (href) { const m = String(href).match(/\/detail\/(\d+)\.html/); return m ? m[1] : null; }
+  );
+  function ncatCard(withDecoy, titleText) {
+    const a = makeEl('a', { attrs: { href: '/detail/352550.html' }, className: 'v-item' });
+    const img = makeEl('img', { attrs: { title: '可可影视 kekys.com' } });
+    a.appendChild(img);
+    const bottom = makeEl('div', { className: 'v-item-bottom' });
+    bottom.appendChild(makeEl('span', { text: '更新至30集' }));
+    a.appendChild(bottom);
+    const footer = makeEl('div', { className: 'v-item-footer' });
+    if (withDecoy) {
+      const decoy = makeEl('div', { className: 'v-item-title', text: '可可影视-kekys.com' });
+      decoy.style.display = 'none';
+      footer.appendChild(decoy);
+    }
+    footer.appendChild(makeEl('div', { className: 'v-item-title', text: titleText }));
+    a.appendChild(footer);
+    return a;
+  }
+  check(findTitle(ncatCard(true, '新聊斋'), '352550') === '新聊斋',
+    '隐藏水印标题被跳过，取到真正的片名「新聊斋」');
+  check(findTitle(ncatCard(false, '新聊斋'), '352550') === '新聊斋',
+    '没有水印标题时照样取到片名');
+  const onlyDecoy = ncatCard(true, '');
+  check(findTitle(onlyDecoy, '352550') === '影片 #352550',
+    '只剩水印标题时不拿水印当片名（实际：' + findTitle(onlyDecoy, '352550') + '）');
+}
+
 // ── 静态接线 ─────────────────────────────────────────────────────────────
 check(src.indexOf("VTB_SITE !== 'ncat'") >= 0, '模块只在网飞猫站点生效');
 check(src.indexOf("'/show/1------.html'") >= 0 && src.indexOf("'/show/6------.html'") >= 0,

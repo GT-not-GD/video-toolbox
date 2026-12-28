@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.22
+// @version      3.35.23
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1326,7 +1326,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.22';
+    : '3.35.23';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -6350,10 +6350,22 @@ return IndexedLedger;
     function findTitle(card, id) {
       var links = card.querySelectorAll('a[href]'), fallback = '';
       if (VTB_SITE === 'ncat') {
-        // 网飞猫卡片有专门的标题栏，优先取它。
-        var box = card.querySelector('.v-item-title');
-        var name = box && cleanTitle(box.textContent);
-        if (name) return name.slice(0, 200);
+        // 网飞猫卡片有专门的标题栏，优先取它；但卡片里第一个 .v-item-title 是隐藏水印
+        // （display:none 的「可可影视-kekys.com」），必须跳过隐藏的和清完为空的，取真正的片名，
+        // 否则卡片标题会变成兜底的「影片 #编号」，与详情页片名对不上、跨站记录显示不出来。
+        var boxes = card.querySelectorAll('.v-item-title');
+        for (var bi = 0; bi < boxes.length; bi++) {
+          var box = boxes[bi];
+          var hidden = false;
+          try {
+            if (box.style && box.style.display === 'none') hidden = true;
+            else if (typeof win !== 'undefined' && win && typeof win.getComputedStyle === 'function' &&
+              win.getComputedStyle(box).display === 'none') hidden = true;
+          } catch (_) {}
+          if (hidden) continue;
+          var name = cleanTitle(box.textContent);
+          if (name) return name.slice(0, 200);
+        }
       }
       for (var i = 0; i < links.length; i++) {
         var a = links[i];
