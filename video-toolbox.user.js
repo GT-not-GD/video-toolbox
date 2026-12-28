@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.32
+// @version      3.35.33
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.32';
+    : '3.35.33';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -8237,7 +8237,7 @@ return IndexedLedger;
         if (!doc.getElementById || !doc.getElementById('vtb-theater-css')) {
           var st = doc.createElement('style');
           st.id = 'vtb-theater-css';
-          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{aspect-ratio:16/9!important;height:auto!important;max-height:none!important}.vtb-th-frame,.vtb-th-video{width:100%!important;height:100%!important;display:block!important;border:0!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
+          st.textContent = '.vtb-th-wide{width:100%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;flex:1 1 100%!important;flex-wrap:wrap!important;float:none!important;box-sizing:border-box!important}.vtb-th-player{height:auto!important;max-height:none!important}.vtb-th-fit{height:auto!important;max-height:none!important;overflow:visible!important}.vtb-th-frame,.vtb-th-video{display:block!important;border:0!important;background:#000!important;width:calc(100vw - var(--vtb-sbw,0px))!important;max-width:none!important;height:calc(100vh - 76px)!important;max-height:none!important;margin-left:calc(50% - (100vw - var(--vtb-sbw,0px))/2)!important;margin-right:0!important;position:relative!important;z-index:30}.vtb-th-video{object-fit:contain!important}html.vtb-th-on{overflow-x:clip!important}html.vtb-th-on,html.vtb-th-on body{height:auto!important;overflow-y:auto!important}';
           (doc.head || doc.documentElement).appendChild(st);
         }
         if (doc.documentElement && doc.documentElement.classList) doc.documentElement.classList.add('vtb-th-on');
@@ -8265,6 +8265,7 @@ return IndexedLedger;
       var stopped = false;
       chain.forEach(function (el) {
         if (el === player) { if (el.classList) el.classList.add(el.tagName === 'IFRAME' ? 'vtb-th-frame' : 'vtb-th-video'); return; }
+        if (el.classList) el.classList.add('vtb-th-fit');
         if (!stopped) {
           try {
             var f = el.querySelector && el.querySelector('form');
@@ -8274,7 +8275,17 @@ return IndexedLedger;
         if (!stopped && el.classList) el.classList.add('vtb-th-wide');
       });
       if (playerBox.classList) playerBox.classList.add('vtb-th-player');
-      try { if (playerBox.style && playerBox.style.setProperty) playerBox.style.setProperty('width', 'min(100%, calc((100vh - 76px) * 16 / 9))', 'important'); } catch (_) {}
+      // 记下滚动条宽度：播放器满幅宽时扣掉它，右缘刚好贴到可视区边缘、不出横向滚动。
+      try {
+        var view = doc.defaultView || win;
+        var sbw = 0;
+        if (view && doc.documentElement && doc.documentElement.clientWidth) {
+          sbw = Math.max(0, Math.min(50, (view.innerWidth || 0) - doc.documentElement.clientWidth));
+        }
+        if (doc.documentElement && doc.documentElement.style && doc.documentElement.style.setProperty) {
+          doc.documentElement.style.setProperty('--vtb-sbw', sbw + 'px');
+        }
+      } catch (_) {}
       return true;
     }
     var lastPlayer = null, moTimer = null;
@@ -8290,6 +8301,7 @@ return IndexedLedger;
       ensureTheaterCss(document);
       tryTheater();
       win.setInterval(tryTheater, 1500);
+      try { win.addEventListener('resize', function () { lastPlayer = null; tryTheater(); }); } catch (_) {}
       try {
         if (typeof MutationObserver !== 'undefined') {
           var mo = new MutationObserver(function () {
