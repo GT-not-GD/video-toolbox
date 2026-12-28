@@ -31,7 +31,7 @@ check(panelSeg.indexOf('id="vtb-yth-members"') >= 0 && panelSeg.indexOf('data-vt
   '面板里有「显示会员专享」按钮');
 
 // 2. 面板说明已缩短为一句话，不再带旧的长串细节
-check(panelSeg.indexOf('首页自动隐藏看过的、会员专享、会员推广区和「游戏大本营」（专页除外）。') >= 0,
+check(panelSeg.indexOf('首页自动隐藏：看过的、会员专享/推广、「游戏大本营」（专页除外）。') >= 0,
   '面板说明为短句');
 check(panelSeg.indexOf('措辞随活动变化也能识别') < 0 && panelSeg.indexOf('列表上方两个按钮') < 0 &&
   panelSeg.indexOf('展开 / 迷你两种形态') < 0,

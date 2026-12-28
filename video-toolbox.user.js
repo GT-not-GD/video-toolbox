@@ -2,11 +2,11 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.27
+// @version      3.35.30
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  [同步测试版] 看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -1372,7 +1372,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.27';
+    : '3.35.30';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -7168,8 +7168,37 @@ return IndexedLedger;
     var playedOnceId = ''; // 本集真正播过（收到 playing 事件）的标识；没播过不记，防打开页面/慢网误记
     function markPlayed() {
       var cur = current();
-      if (cur && cur.kind === 'play') playedOnceId = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      if (cur && cur.kind === 'play') playedOnceId = cur.key + ':' + cur.siteId + ':' + effectiveEp(cur);
     }
+    // 站内自动连播不跳页面时（部分站点播放器内部换源、地址栏还停在第 1 集），
+    // 靠「播完后播放源更换、或同源换流且时长变化」推断前进到下一集，让记录跟着走，
+    // 不再一直记在首集。真实集号以地址栏为准（切换页面/地址变化时偏移清零）。
+    var advBaseEp = 0, advOffset = 0, advSrc = '', advEnded = false, advEndDur = 0, advEndSrc = '';
+    function effectiveEp(cur) {
+      if (!advBaseEp) advBaseEp = cur.ep;
+      if (cur.ep !== advBaseEp) { advBaseEp = cur.ep; advOffset = 0; }
+      return advBaseEp + advOffset;
+    }
+    function notePlayback(v) {
+      var src = '';
+      try { src = (v && (v.currentSrc || v.src)) || ''; } catch (_) {}
+      if (advEnded) {
+        var jumped = false;
+        if (src && advEndSrc && src !== advEndSrc) jumped = true;
+        else {
+          var dur = Number(v && v.duration) || 0, pos = Number(v && v.currentTime) || 0;
+          if (dur > 0 && pos < 10 && advEndDur > 0 && Math.abs(dur - advEndDur) > 2) jumped = true;
+        }
+        if (jumped) { advOffset += 1; advEnded = false; }
+      }
+      if (src) advSrc = src;
+    }
+    function noteEnded(v) {
+      advEnded = true;
+      try { advEndDur = Number(v.duration) || 0; advEndSrc = v.currentSrc || v.src || advSrc || ''; }
+      catch (_) { advEndDur = 0; advEndSrc = advSrc; }
+    }
+    function notePlaying(v) { notePlayback(v); markPlayed(); }
     function findVideo() {
       try {
         var v = document.querySelector('video');
@@ -7196,10 +7225,17 @@ return IndexedLedger;
       if (!enabled()) return false;
       var cur = current();
       if (!cur || cur.kind !== 'play') return false;
-      var id = cur.key + ':' + cur.siteId + ':' + cur.ep;
+      var ep = effectiveEp(cur);
+      var id = cur.key + ':' + cur.siteId + ':' + ep;
       // 只在影片实际播过之后才记录：打开播放页还没点播、或网速慢没播起来就离开，
       // 都不产生观看记录，避免误记成看过这一集（或错误的秒数）。
-      if (id !== playedOnceId) return false;
+      if (id !== playedOnceId) {
+        // playing 事件可能赶在绑定之前就发生了（视频建好时已在播）：正在播就当作已播过。
+        var nowVideo = findVideo(), playingNow = false;
+        try { playingNow = !!nowVideo && !nowVideo.paused && !nowVideo.ended && Number(nowVideo.readyState) >= 2; } catch (_) {}
+        if (!playingNow) return false;
+        playedOnceId = id;
+      }
       var state = validVideoPosition(findVideo());
       var now = Date.now();
       if (!state) {
@@ -7207,8 +7243,8 @@ return IndexedLedger;
         // 但已有秒数进度时，不拿 0 秒覆盖它。
         if (!force || (id === lastSavedId && lastSavedPos === 0 && now - lastSavedAt < 60000)) return false;
         var existing = get(cur.key);
-        if (existing && Number(existing.ep) === cur.ep && Number(existing.pos) > 0) return false;
-        var episodeOnly = record({ ep: cur.ep, pos: 0, dur: 0 });
+        if (existing && Number(existing.ep) === ep && Number(existing.pos) > 0) return false;
+        var episodeOnly = record({ ep: ep, pos: 0, dur: 0 });
         if (episodeOnly) { lastSavedAt = now; lastSavedPos = 0; lastSavedId = id; }
         return episodeOnly;
       }
@@ -7216,22 +7252,25 @@ return IndexedLedger;
         if (!force && now - lastSavedAt < 60000 && state.pos - lastSavedPos < 60) return false;
         if (force && Math.abs(state.pos - lastSavedPos) < 5 && now - lastSavedAt < 60000) return false;
       }
-      var ok = record({ ep: cur.ep, pos: state.pos, dur: state.dur });
+      var ok = record({ ep: ep, pos: state.pos, dur: state.dur });
       if (ok) { lastSavedAt = now; lastSavedPos = state.pos; lastSavedId = id; }
       return ok;
     }
     function recordCurrent() {
       var cur = current();
       if (!cur || cur.kind !== 'play') return { ok: false, reason: 'not-play-page' };
-      var state = validVideoPosition(findVideo());
+      var v = findVideo();
+      notePlayback(v);
+      var ep = effectiveEp(cur);
+      var state = validVideoPosition(v);
       var pos = state ? state.pos : 0;
       var dur = state ? state.dur : 0;
-      var ok = record({ ep: cur.ep, pos: pos, dur: dur });
+      var ok = record({ ep: ep, pos: pos, dur: dur });
       if (ok) {
         lastSavedAt = Date.now(); lastSavedPos = pos;
-        lastSavedId = cur.key + ':' + cur.siteId + ':' + cur.ep;
+        lastSavedId = cur.key + ':' + cur.siteId + ':' + ep;
       }
-      return { ok: ok, ep: cur.ep, pos: pos, positionAvailable: !!state };
+      return { ok: ok, ep: ep, pos: pos, positionAvailable: !!state };
     }
     // 播放器默认 100% 音量：绑定到主视频时先设好；播放器若在首次播放前按自己记住的
     // 音量回设（loadedmetadata/canplay/volumechange），在首次 playing 前都纠正回来，
@@ -7262,10 +7301,12 @@ return IndexedLedger;
       bindVolume(v);
       if (!enabled() || v === boundVideo) return;
       boundVideo = v;
-      v.addEventListener('playing', markPlayed);
-      v.addEventListener('timeupdate', function () { saveCurrent(false); });
+      v.addEventListener('playing', function () { notePlaying(v); });
+      v.addEventListener('timeupdate', function () { notePlayback(v); saveCurrent(false); });
       v.addEventListener('pause', function () { saveCurrent(true); });
-      v.addEventListener('ended', function () { saveCurrent(true); });
+      v.addEventListener('ended', function () { noteEnded(v); saveCurrent(true); });
+      v.addEventListener('loadstart', function () { notePlayback(v); });
+      try { if (!v.paused && !v.ended && Number(v.readyState) >= 2) notePlaying(v); } catch (_) {}
       v.addEventListener('loadedmetadata', function () { showBanner(); });
     }
     function initRecordingControls() {
@@ -10285,17 +10326,17 @@ return IndexedLedger;
     function pagerPanelHtml() {
       var api = pagerApi();
       if (!api || !api.supported) {
-        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅在 Google 搜索结果页或影片列表页（共青春影院 /vodshow/、网飞猫 /show/、嘀嗒影视 /type/ 与 /show/、电影人生频道页）生效。');
+        return unsupportedPanel('pager', '无限翻页', VTB_GOOGLE.active ? '仅适用于 Google 搜索结果页（/search）。' : '仅影片列表页或 Google 搜索页生效。');
       }
       var google = !!VTB_GPAGER;
       return '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-pager" data-vtb-panel="pager" aria-labelledby="vtb-app-pager" hidden>' +
         panelHead('⤓', '无限翻页', google ? 'Google 搜索结果' : (VTB_SITE === 'dyrs' ? '电影人生影片列表' : VTB_SITE === 'didahd' ? '嘀嗒影视影片列表' : VTB_SITE === 'ncat' ? '网飞猫影片列表' : '共青春影院影片列表'), '即时生效', 'blue') +
-        swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近结果底部时自动追加下一页' : '接近影片列表底部时自动追加') +
+        swRow(google ? 'vtb_g_pager_off' : 'vtb_gqc_pager_off', '自动加载下一页', google ? '接近底部自动加载下一页' : '接近底部自动加载下一页') +
         '<div class="vtb-tip vtb-status-line" id="vtb-pager-status">正在准备…</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" id="vtb-pager-load" data-vtb-act="pager-load">立即加载下一页</button></div>' +
         '<div class="vtb-tip vtb-bl-note">' + (google
-          ? '沿用 Google 的下一页链接，网页、图片、新闻和视频标签页都适用；页面底部原分页保留，加载失败时可重试或改用原分页。'
-          : '沿用网站的下一页链接与筛选条件，保留原分页；与影片黑名单联动。加载失败时可重试或使用原分页。') + '</div></section>';
+          ? '沿用 Google 下一页链接（网页/图片/新闻/视频），原分页保留，失败可重试。'
+          : '沿用网站下一页与筛选条件，原分页保留，与黑名单联动；失败可重试。') + '</div></section>';
     }
 
     function buildDrawer() {
@@ -10329,15 +10370,15 @@ return IndexedLedger;
 
         (isArena ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-arena" data-vtb-panel="arena" aria-labelledby="vtb-app-arena" hidden>' +
         panelHead('↻', 'Arena AI', '继续工作 · 文本附件', 'Arena 工具', 'purple') +
-        swRow('vtb_arena_continue_off', '自动点击「继续工作」', '反馈出现后自动继续；关闭后刷新页面生效') +
-        swRow('vtb_arena_txtjpg_off', 'txt.jpg 快捷按钮', '显示或隐藏 Chat / Agent 旁的按钮；即时生效') +
+        swRow('vtb_arena_continue_off', '自动点击「继续工作」', '自动继续，关闭后刷新生效') +
+        swRow('vtb_arena_txtjpg_off', 'txt.jpg 快捷按钮', 'Chat / Agent 旁按钮，即时生效') +
         '<div class="vtb-tip vtb-status-line" id="vtb-arena-status">正在检查状态…</div>' +
         '<div class="vtb-tip vtb-bl-note">识别可见的「继续工作」/ Keep working 按钮，也兼容「继续任务」/ Continue task 文案；不会点击「是」或「否」。适用于 arena.ai 及其子域名。</div>' +
         '</section>' : unsupportedPanel('arena', 'Arena AI 续作', '仅在 arena.ai 页面生效。')) +
 
         (isYouTubeDomain ? unsupportedPanel('fix', '破音修复', 'YouTube 使用原生流，无需此项。') : '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-fix" data-vtb-panel="fix" aria-labelledby="vtb-app-fix" hidden>' +
-        panelHead('◉', '破音修复', '旧版 HLS 修复与站点声音守护', '刷新生效', 'mint') +
-        swRow('hlsfix_off', '破音修复', '升级旧版 hls，并启用声音守护') +
+        panelHead('◉', '破音修复', 'HLS 修复与声音守护', '刷新生效', 'mint') +
+        swRow('hlsfix_off', '破音修复', '修复旧版 HLS 破音') +
         '<div class="vtb-group-label">声音守护</div>' +
         '<div class="vtb-row"><span class="vtb-name">本域名守护<small id="vtb-myhost"></small></span>' +
         '<button class="vtb-sw" id="vtb-wdsw" aria-label="本域名守护"></button></div>' +
@@ -10347,12 +10388,12 @@ return IndexedLedger;
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-awake" data-vtb-panel="awake" aria-labelledby="vtb-app-awake" hidden>' +
         panelHead('☼', '屏幕常亮', '播放时保持屏幕唤醒', '刷新生效', 'amber') +
-        swRow('hlsfix_nosleep_off', '屏幕常亮', '视频播放时保持屏幕常亮') +
+        swRow('hlsfix_nosleep_off', '屏幕常亮', '播放时屏幕常亮') +
         '</section>' +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-picture" data-vtb-panel="picture" aria-labelledby="vtb-app-picture" hidden>' +
         panelHead('▣', '画面调整', '缩放、旋转和位置', '即时操作', 'blue') +
-        swRow('vt_off', '画面调整', '功能开关更改后需刷新页面') +
+        swRow('vt_off', '画面调整', '更改后刷新生效') +
         '<div class="vtb-tip vtb-status-line" id="vtb-adjstat"></div>' +
         '<div class="vtb-group-label">缩放与镜像</div>' +
         '<div class="vtb-btnrow">' + adjBtn('zoom-in', '＋ 放大') + adjBtn('zoom-out', '－ 缩小') + adjBtn('reset', '还原') + '</div>' +
@@ -10365,25 +10406,25 @@ return IndexedLedger;
         '</section>' +
 
         (isYouTube ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-youtube" data-vtb-panel="youtube" aria-labelledby="vtb-app-youtube" hidden>' +
-        panelHead('▶', 'YouTube', '原声音轨与播放页面净化', '刷新生效', 'purple') +
+        panelHead('▶', 'YouTube', '原声与广告过滤', '刷新生效', 'purple') +
         swRow('ytorig_off', 'YT 原声', '过滤自动配音') +
-        swRow('ytad_off', 'YT 去广告', '播放与页面净化，含 SABR 恢复') +
-        swRow('vtb_yt_webfs_off', '影院模式 = 网页全屏', '播放器铺满浏览器窗口，顶栏自动隐藏，鼠标靠上才出现（Esc 退出）') +
+        swRow('ytad_off', 'YT 去广告', '播放与页面净化') +
+        swRow('vtb_yt_webfs_off', '影院模式（网页全屏）', '铺满窗口，顶栏自动隐藏（Esc 退出）') +
         '<div class="vtb-tip vtb-status-line" id="vtb-webfs-stat"></div>' +
-        '<div class="vtb-tip">首页自动隐藏看过的、会员专享、会员推广区和「游戏大本营」（专页除外）。</div>' +
+        '<div class="vtb-tip">首页自动隐藏：看过的、会员专享/推广、「游戏大本营」（专页除外）。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act" type="button" id="vtb-yth-watched" data-vtb-act="yth-watched">显示看过的</button>' +
         '<button class="vtb-act" type="button" id="vtb-yth-members" data-vtb-act="yth-members">显示会员专享</button></div>' +
         '<div class="vtb-tip vtb-status-line" id="vtb-yth-stat"></div>' +
-        '</section>' : unsupportedPanel('youtube', 'YouTube', '原声与去广告功能仅在 YouTube 生效（不包括 Studio 和账号页面）。')) +
+        '</section>' : unsupportedPanel('youtube', 'YouTube', '仅 YouTube 网页版生效。')) +
 
         '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-scroll" data-vtb-panel="scroll" aria-labelledby="vtb-app-scroll" hidden>' +
-        panelHead('↕', '自动滚屏', '让浏览随心而行', '即时生效', 'cyan') +
-        swRow('vtb_sc_off', '悬浮滚屏按钮', '页面可滚动时显示 ↑ / ↓（可按住自由拖拽）') +
-        swRow('vtb_sc_hover_off', '悬停自动滚动', '鼠标停留在 ↑ / ↓ 上连续平滑滚动') +
-        '<div class="vtb-row" style="padding-bottom:2px"><span class="vtb-name">悬停滚动速度<small>无级调节（2 ~ 100 像素/帧）</small></span>' +
+        panelHead('↕', '自动滚屏', '悬浮按钮与悬停滚动', '即时生效', 'cyan') +
+        swRow('vtb_sc_off', '悬浮滚屏按钮', '显示 ↑ / ↓，可拖拽') +
+        swRow('vtb_sc_hover_off', '悬停自动滚动', '停在按钮上连续滚动') +
+        '<div class="vtb-row" style="padding-bottom:2px"><span class="vtb-name">悬停滚动速度<small>2 ~ 100 像素/帧</small></span>' +
         '<span class="vtb-badge" id="vtb-sc-speed-val">' + esc(lsGet('vtb_sc_speed', '20')) + ' px</span></div>' +
         '<div class="vtb-slider"><input type="range" class="vtb-range" id="vtb-sc-speed" aria-label="悬停滚动速度" min="2" max="100" step="1" value="' + esc(lsGet('vtb_sc_speed', '20')) + '"></div>' +
-        '<div class="vtb-tip" id="vtb-sc-pos-tip" style="margin-top:4px">按钮位置（支持直接按住按钮拖拽）</div>' +
+        '<div class="vtb-tip" id="vtb-sc-pos-tip" style="margin-top:4px">按钮位置</div>' +
         '<div class="vtb-btnrow">' +
         '<button class="vtb-act" data-vtb-act="sc-pos:bottom-right">右下角</button>' +
         '<button class="vtb-act" data-vtb-act="sc-pos:right-center">右侧居中</button>' +
@@ -10393,29 +10434,28 @@ return IndexedLedger;
         (VTB_BLACKLIST ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-blacklist" data-vtb-panel="blacklist" aria-labelledby="vtb-app-blacklist" hidden>' +
         panelHead('⊘', '影片黑名单', '只屏蔽自己标记的影片', '即时生效', 'rose') +
         swRow('vtb_gqc_blacklist_off', '启用黑名单', '关闭后显示所有影片，不删除名单') +
-        '<div class="vtb-tip vtb-bl-note">在影片列表卡片点击「屏蔽」，或在详情、播放页标记当前影片。按影片编号隐藏整部作品，不阻止直接访问。加入屏蔽时也会同时删除这部片的观看记录（点「解除」恢复时不删）。</div>' +
+        '<div class="vtb-tip vtb-bl-note">列表卡片点「屏蔽」，或在详情/播放页标记当前影片；按编号隐藏整部，不阻止直接访问。加入屏蔽时也会同时删除这部片的观看记录（点「解除」恢复时不删）。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="bl-current" id="vtb-bl-current">标记当前影片</button></div>' +
         '<div class="vtb-row"><div class="vtb-name">暂时显示已屏蔽影片<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
         '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示已屏蔽影片" data-vtb-act="bl-preview" id="vtb-bl-preview"></button></div>' +
         '<div class="vtb-group-label">已屏蔽 <span id="vtb-bl-count">0</span> 部影片</div>' +
-        '<div class="vtb-tip vtb-bl-note" id="vtb-bl-info">名单不在工具箱中展开显示。</div>' +
-        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢失本地名单，可先导出副本。</div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出本地名单副本</button>' +
+        '<div class="vtb-tip vtb-bl-note" id="vtb-bl-info">名单不在此展开。</div>' +
+        '<div class="vtb-tip vtb-bl-note">清除网站数据会丢名单，先导出副本。</div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="bl-export">导出副本</button>' +
         '<input type="file" id="vtb-bl-import" accept="application/json,.json" hidden>' +
-        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅在共青春影院、网飞猫、嘀嗒影视与电影人生生效。')) +
+        '<button class="vtb-act" type="button" data-vtb-act="bl-import">导入副本</button></div></section>' : unsupportedPanel('blacklist', '影片黑名单', '仅影片站点生效。')) +
 
         (VTB_PROGRESS ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-progress" data-vtb-panel="progress" aria-labelledby="vtb-app-progress" hidden>' +
-        panelHead('◐', '观看进度', '跨站续看：换个网站接着看', '即时生效', 'mint') +
-        swRow('vtb_progress_off', '启用观看进度', '播放中自动保存；暂停、结束或离开页面时补存') +
-        '<div class="vtb-tip vtb-bl-note">进度会在播放中定时自动保存，并在暂停、结束或离开页面时补存；不会弹窗拦截离开。跨域播放器读不到时间时仍会记录集数，播放时间仅作参考。也可在这里手动记录。换站后按归一化片名提示续看；同名不同片可能误匹配，可在下方清除。</div>' +
+        panelHead('◐', '观看进度', '换站接着看', '即时生效', 'mint') +
+        swRow('vtb_progress_off', '启用观看进度', '自动保存，暂停/离开补存') +
+        '<div class="vtb-tip vtb-bl-note">播放时自动保存，暂停或离开页面时补存，不拦截离开。跨域播放器读不到时间时只记集数。换站按片名提示续看，同名不同片可在下方清除。云同步统一在「云端备份」。</div>' +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="prog-record-current">记录当前进度</button></div>' +
         '<div class="vtb-group-label">在看 <span id="vtb-prog-count">0</span> 部</div>' +
         '<div id="vtb-prog-list"></div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="prog-sync">同步到云端</button>' +
-        '<button class="vtb-act" type="button" data-vtb-act="prog-export">导出副本</button>' +
+        '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="prog-export">导出副本</button>' +
         '<input type="file" id="vtb-prog-import" accept="application/json,.json" hidden>' +
         '<button class="vtb-act" type="button" data-vtb-act="prog-import">导入副本</button></div>' +
-        '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="prog-clear-all">清除全部进度</button></div></section>' : unsupportedPanel('progress', '观看进度', '仅在共青春影院、网飞猫、嘀嗒影视与电影人生生效。')) +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="prog-clear-all">清除全部进度</button></div></section>' : unsupportedPanel('progress', '观看进度', '仅影片站点生效。')) +
 
         (VTB_UBL ? '<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-ubl" data-vtb-panel="ubl" aria-labelledby="vtb-app-ubl" hidden>' +
         panelHead('⛔', '搜索屏蔽', '兼容 uBlacklist 规则', '即时生效', 'rose') +
@@ -10424,21 +10464,18 @@ return IndexedLedger;
         '<div class="vtb-tip vtb-status-line" id="vtb-ubl-status">正在读取规则…</div>' +
         '<div class="vtb-row"><div class="vtb-name">暂时显示被屏蔽的结果<small>仅这次浏览，刷新后恢复隐藏</small></div>' +
         '<button class="vtb-sw vtb-pv" type="button" role="switch" aria-checked="false" aria-label="暂时显示被屏蔽的结果" data-vtb-act="ubl-preview" id="vtb-ubl-preview"></button></div>' +
-        '<div class="vtb-tip vtb-bl-note">规则直接在搜索结果上维护：悬停点「⊘ 屏蔽本站」。被屏蔽的条目平时整条隐藏，想解除时先打开上面的预览，被屏蔽条目的右上角会出现「解除」按钮。规则内容与备份统一放在「云端备份」里。</div>' +
+        '<div class="vtb-tip vtb-bl-note">悬停结果点「⊘ 屏蔽本站」；打开预览后，条目右上角有「解除」。备份在「云端备份」。</div>' +
         '</section>' : unsupportedPanel('ubl', '搜索屏蔽', '仅在 Google 搜索结果页生效。')) +
 
         ('<section class="vtb-sec vtb-main-sec vtb-app-panel" id="vtb-panel-drive" data-vtb-panel="drive" aria-labelledby="vtb-app-drive" hidden>' +
-        panelHead('☁', 'Google Drive', '连接一次，整个浏览器复用', '同步测试版', 'blue') +
+        panelHead('☁', '云端备份', '一次连接，全浏览器共用', '', 'blue') +
         '<div class="vtb-tip vtb-status-line" id="vtb-drive-status">' + esc(VTB_CLOUD ? VTB_CLOUD.text() : driveStatus) + '</div>' +
-        (VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync">还没有同步动作</div>' : '') +
+        (VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS ? '<div class="vtb-tip vtb-status-line" id="vtb-drive-sync" style="display:none"></div>' : '') +
         '<div class="vtb-btnrow"><button class="vtb-act vtb-primary" type="button" data-vtb-act="drive-connect">连接 Google</button><button class="vtb-act" type="button" data-vtb-act="drive-renew">检查续期</button></div>' +
         ((VTB_BLACKLIST || VTB_UBL || VTB_PROGRESS) ? '<div class="vtb-btnrow"><button class="vtb-act" type="button" data-vtb-act="drive-sync-all">同步所有数据</button></div>' : '') +
-        '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="drive-disconnect">断开本次连接</button></div>' +
+        '<div class="vtb-btnrow"><button class="vtb-act vtb-danger" type="button" data-vtb-act="drive-disconnect">断开连接</button></div>' +
 
-        '<div class="vtb-tip vtb-bl-note">连接只做一次：同一浏览器里的所有网页共用这次授权，令牌到期前工具箱会自动向 Google 静默续期，不用逐页重连。' +
-        (VTB_BLACKLIST || VTB_UBL ? '本页有可同步的数据时，也可以在这里手动同步。' : '本页没有可同步的数据时，这里只负责连接与续期，数据仍完整保存在本机。') +
-        '</div>' +
-        '<div class="vtb-tip vtb-bl-note">合并规则：屏蔽与解除都带时间戳，按时间决定去留。解除记录上传成功后本地不再保留，云端保留 7 天；本机超过 7 天没同步、且云端更新时，直接以云端为准，旧规则不会被带回来。影片黑名单按网站分开备份（各站影片编号不同，不会互相串号）。</div>' +
+        '<div class="vtb-tip vtb-bl-note">一次连接全站共用，到期自动静默续期。黑名单按站分开备份；屏蔽/解除按时间戳合并，解除记录云端保留 7 天，超期未同步以云端为准。</div>' +
         '</section>') +
 
         pagerPanel +
@@ -10520,10 +10557,10 @@ return IndexedLedger;
       var box = drawer.querySelector('#vtb-drive-status');
       if (box) box.textContent = VTB_CLOUD ? VTB_CLOUD.text() : driveStatus;
       var syncBox = drawer.querySelector('#vtb-drive-sync');
-      if (syncBox) syncBox.textContent = driveSync || '还没有同步动作';
+      if (syncBox) { syncBox.textContent = driveSync || ''; syncBox.style.display = driveSync ? '' : 'none'; }
     }
     function driveDisconnected() {
-      driveSync = '已断开本次连接；未撤销 Google 授权，本地数据保留';
+      driveSync = '已断开连接（未撤销授权，本地数据保留）';
       if (VTB_CLOUD) VTB_CLOUD.disconnect();
       else win.dispatchEvent(new CustomEvent('vtb-google-bridge-cancel'));
       refreshDriveUI();
@@ -10548,7 +10585,7 @@ return IndexedLedger;
         else if (d.status === 'sync-conflict') { driveSync = '同步中有 ' + String(d.reason || '') + ' 项状态不同，已按本机名单保留'; }
         else if (d.status === 'sync-error') driveSync = '同步暂停：' + String(d.reason || '请重试');
         else if (d.status === 'error') driveSync = '操作未完成：' + String(d.reason || '请重试');
-        else if (d.status === 'cancelled') driveSync = '已断开本次连接；未撤销 Google 授权，本地数据保留';
+        else if (d.status === 'cancelled') driveSync = '已断开连接（未撤销授权，本地数据保留）';
         else return;
         refreshDriveUI();
       } catch (_) {}
@@ -10885,13 +10922,6 @@ return IndexedLedger;
           if (saved && saved.ok) vtbToast('已记录第 ' + saved.ep + ' 集' + (saved.positionAvailable ? ' · ' + VTB_PROGRESS.fmt(saved.pos) : '（未读取播放时间）'));
           else vtbToast('请在支持的影片播放页记录进度');
           refreshProgressUI();
-        }
-        else if (a === 'prog-sync' && VTB_PROGRESS) {
-          vtbToast('正在同步观看进度…');
-          VTB_PROGRESS.syncNow().then(function (r) {
-            vtbToast('已同步，共 ' + (r && r.count || 0) + ' 部');
-            refreshProgressUI();
-          }).catch(function (e) { vtbToast('同步失败：' + ((e && e.message) || '请重试')); });
         }
         else if (a === 'prog-export' && VTB_PROGRESS) {
           try {

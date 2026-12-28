@@ -26,6 +26,8 @@ check(start >= 0 && end > start, '自动记录段可抽取');
 const SLICE = src.slice(start, end);
 check(SLICE.indexOf('function markPlayed(') >= 0, 'markPlayed 在记录段内');
 check(SLICE.indexOf('function saveCurrent(') >= 0, 'saveCurrent 在记录段内');
+check(SLICE.indexOf('function effectiveEp(') >= 0 && SLICE.indexOf('function notePlayback(') >= 0,
+  '连播进位辅助（effectiveEp/notePlayback）在记录段内');
 
 function makeCtx(opts) {
   opts = opts || {};
@@ -46,7 +48,7 @@ function makeCtx(opts) {
     querySelectorAll: function () { return []; }
   };
   const fn = new Function('enabled', 'current', 'record', 'get', 'document',
-    SLICE + '\n; return { saveCurrent: saveCurrent, markPlayed: markPlayed, validVideoPosition: validVideoPosition };');
+    SLICE + '\n; return { saveCurrent: saveCurrent, markPlayed: markPlayed, validVideoPosition: validVideoPosition, notePlaying: notePlaying, noteEnded: noteEnded, notePlayback: notePlayback, recordCurrent: recordCurrent };');
   ctx.api = fn(enabled, current, record, get, documentStub);
   return ctx;
 }
@@ -110,9 +112,79 @@ console.log('观看记录「播过才记」测试');
   check(ctx.api.saveCurrent(true) === false && ctx.calls.length === 0, '详情页不记录');
 }
 
+// 8. 站内连播换源：播完切到下一集源后，记录集号跟着进位（地址栏仍是第 1 集）
+{
+  const ctx = makeCtx({ video: { currentSrc: 'http://x/ep1.mp4', duration: 2400, currentTime: 2300, paused: false, readyState: 4 } });
+  ctx.api.notePlaying(ctx.video);
+  ctx.api.saveCurrent(false);
+  ctx.video.currentTime = 2399;
+  ctx.api.noteEnded(ctx.video);
+  ctx.api.saveCurrent(true);
+  ctx.video.currentSrc = 'http://x/ep2.mp4';
+  ctx.video.currentTime = 3;
+  ctx.api.notePlaying(ctx.video);
+  ctx.api.saveCurrent(true);
+  const last = ctx.calls[ctx.calls.length - 1];
+  check(ctx.calls.some(function (c) { return c.ep === 3; }) && last.ep === 4,
+    '连播换源后记录进位到第 4 集（地址栏第 3 集，实际尾数：' + ctx.calls.map(function (c) { return c.ep; }).join(',') + '）');
+}
+
+// 9. 同源换流（MSE blob 地址不变、时长变化）：同样进位
+{
+  const ctx = makeCtx({ video: { currentSrc: 'blob:x', duration: 2400, currentTime: 2300, paused: false, readyState: 4 } });
+  ctx.api.notePlaying(ctx.video);
+  ctx.api.saveCurrent(false);
+  ctx.video.currentTime = 2399;
+  ctx.api.noteEnded(ctx.video);
+  ctx.api.saveCurrent(true);
+  ctx.video.duration = 2510;
+  ctx.video.currentTime = 2;
+  ctx.api.notePlaying(ctx.video);
+  ctx.api.saveCurrent(true);
+  const last = ctx.calls[ctx.calls.length - 1];
+  check(last.ep === 4, '同源换流时长变化也进位（尾数：' + ctx.calls.map(function (c) { return c.ep; }).join(',') + '）');
+}
+
+// 10. 播完重播同一集：不进位
+{
+  const ctx = makeCtx({ video: { currentSrc: 'blob:x', duration: 2400, currentTime: 2300, paused: false, readyState: 4 } });
+  ctx.api.notePlaying(ctx.video);
+  ctx.api.saveCurrent(false);
+  ctx.video.currentTime = 2399;
+  ctx.api.noteEnded(ctx.video);
+  ctx.api.saveCurrent(true);
+  ctx.video.currentTime = 1;
+  ctx.api.notePlaying(ctx.video);
+  ctx.api.saveCurrent(true);
+  const last = ctx.calls[ctx.calls.length - 1];
+  check(last.ep === 3, '重播同一集不进位（尾数：' + ctx.calls.map(function (c) { return c.ep; }).join(',') + '）');
+}
+
+// 11. playing 事件赶在绑定前：视频已在播时保存放行；暂停未播时仍拦截
+{
+  const ctx = makeCtx({ video: { duration: 2400, currentTime: 120, paused: false, readyState: 4 } });
+  check(ctx.api.saveCurrent(false) === true && ctx.calls.length === 1, '已在播时补上播放标记并记录');
+  const ctx2 = makeCtx({ video: { duration: 2400, currentTime: 120, paused: true, readyState: 4 } });
+  check(ctx2.api.saveCurrent(true) === false && ctx2.calls.length === 0, '暂停未播时仍不记录');
+}
+
+// 12. 手动记录当前进度用的是进位后的实际集号
+{
+  const ctx = makeCtx({ video: { currentSrc: 'http://x/a.mp4', duration: 2400, currentTime: 2300, paused: false, readyState: 4 } });
+  ctx.api.notePlaying(ctx.video);
+  ctx.video.currentTime = 2399;
+  ctx.api.noteEnded(ctx.video);
+  ctx.video.currentSrc = 'http://x/b.mp4';
+  ctx.video.currentTime = 300;
+  ctx.api.notePlaying(ctx.video);
+  const r = ctx.api.recordCurrent();
+  check(r.ok === true && r.ep === 4, '手动记录为连播后的实际集号（实际：' + r.ep + '）');
+}
+
 // ── 静态接线 ─────────────────────────────────────────────────────────────
-check(src.indexOf("addEventListener('playing', markPlayed)") >= 0, 'playing 事件接到 markPlayed');
-check(src.indexOf('if (id !== playedOnceId) return false;') >= 0, 'saveCurrent 有「播过才记」闸门');
+check(src.indexOf("addEventListener('playing', function () { notePlaying(v); })") >= 0, 'playing 事件接到连播感知再记已播');
+check(src.indexOf("addEventListener('ended', function () { noteEnded(v); saveCurrent(true); })") >= 0, 'ended 先记播完再补存');
+check(src.indexOf('if (id !== playedOnceId) {') >= 0, 'saveCurrent 有「播过才记」闸门');
 
 if (failures) {
   console.error('\n观看记录「播过才记」测试失败：' + failures + ' 项');
