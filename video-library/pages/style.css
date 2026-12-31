@@ -94,7 +94,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .stream-list button { text-align: left; font-size: 12px; word-break: break-all; }
 .player-body { padding: 0; background: #000; }
 #video { width: 100%; max-height: 76vh; background: #000; display: block; }
-.player-status { padding: 8px 14px; font-size: 12px; color: var(--dim); background: var(--surface); }
+/* 播放器下方不再放常驻详情行；短提示浮在画面上方且不吃鼠标事件，不遮挡原生控制条 */
+.player-hint { position: absolute; top: 60px; left: 18px; z-index: 3; pointer-events: none; max-width: min(520px, 70%); padding: 6px 11px; font-size: 12px; color: var(--text); background: rgba(0,0,0,.72); border: 1px solid var(--line); border-radius: 6px; }
+.player-episodes { position: absolute; top: 56px; right: 12px; bottom: 12px; z-index: 3; width: min(300px, 62%); overflow-y: auto; background: rgba(14,18,26,.95); border: 1px solid var(--line); border-radius: 9px; padding: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; align-content: start; }
+.player-episodes .pe-head { grid-column: 1 / -1; font-size: 12px; color: var(--dim); }
+.player-episodes button { font-size: 12px; padding: 5px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-episodes button.on { border-color: var(--accent); color: var(--accent); }
+#btn-next-ep.ready { border-color: #2f6b4c; color: #6fcf97; }
+.player-body { position: relative; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 60; background: #232c3b; border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
 @media (max-width: 620px) {
   .topbar, .toolbar, .grid { padding-left: 14px; padding-right: 14px; }
@@ -142,4 +149,5 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
 #modal-player.cinema .panel-head { position: absolute; inset: 0 0 auto 0; z-index: 2; border-bottom: 0; background: linear-gradient(180deg, rgba(0,0,0,.82), transparent); }
 #modal-player.cinema .player-body { flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 0; gap: 0; }
 #modal-player.cinema #video { flex: 1 1 auto; height: 100%; max-height: none; object-fit: contain; }
-#modal-player.cinema .player-status { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,.6); }
+#modal-player.cinema .player-hint { top: 68px; }
+#modal-player.cinema .player-episodes { top: 64px; }

@@ -30,7 +30,6 @@
 <div id="library-bar" class="toolbar hidden">
   <input id="search" type="search" placeholder="搜片名 / 简介 / 标签…" autocomplete="off">
   <select id="filter-site"><option value="">全部站点</option></select>
-  <select id="filter-status"><option value="">全部状态</option><option value="watching">在看</option><option value="planned">待看</option><option value="done">看完</option></select>
   <select id="sort"><option value="updated">最近更新</option><option value="added">最近添加</option><option value="title">片名</option></select>
   <span id="count" class="count"></span>
 </div>
@@ -71,9 +70,6 @@
     <div class="panel-head"><h2 id="detail-title">影片</h2><button class="close" data-close>×</button></div>
     <div class="panel-body detail-body">
       <div class="detail-main"><img id="detail-cover" alt=""><div id="detail-info"></div></div>
-      <div class="field-row lib-only">
-        <label>状态 <select id="detail-status"><option value="planned">待看</option><option value="watching">在看</option><option value="done">看完</option></select></label>
-      </div>
       <label class="lib-only">标签（逗号分隔）<input id="detail-tags" placeholder="悬疑, 高分"></label>
       <div class="ep-head"><h3>选集 <span id="ep-count"></span></h3><button id="btn-fetch-ep">重新解析选集</button></div>
       <div id="ep-sources" class="ep-sources"></div>
@@ -92,10 +88,16 @@
 
 <div id="modal-player" class="modal hidden">
   <div class="panel player-panel">
-    <div class="panel-head"><h2 id="player-title">播放</h2><div class="head-actions"><button id="btn-fullscreen">网页全屏</button><button class="close" data-close>×</button></div></div>
+    <div class="panel-head"><h2 id="player-title">播放</h2><div class="head-actions">
+      <button id="btn-player-episodes" title="在播放器里直接换集">选集</button>
+      <button id="btn-next-ep" title="自动解析、自动选线路并播放下一集">下一集</button>
+      <button id="btn-fullscreen" title="网页内铺满 + 浏览器真全屏，一起进入/退出">网页全屏</button>
+      <button class="close" data-close>×</button>
+    </div></div>
     <div class="panel-body player-body">
       <video id="video" controls playsinline></video>
-      <div id="player-status" class="player-status"></div>
+      <div id="player-hint" class="player-hint hidden"></div>
+      <div id="player-episodes" class="player-episodes hidden"></div>
     </div>
   </div>
 </div>

@@ -31,7 +31,9 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   assert.equal('favorite' in item, false);
   assert.equal('rating' in item, false);
   assert.equal('notes' in item, false);
-  assert.equal(store.patch(item.id, { status: 'watching', tags: ['玄幻'], favorite: true, rating: 5, notes: '不该存在' }).status, 'watching');
+  assert.equal('status' in item, false, '状态字段已删除');
+  store.patch(item.id, { status: 'watching', tags: ['玄幻'], favorite: true, rating: 5, notes: '不该存在' });
+  assert.equal('status' in store.get(item.id), false);
   assert.deepEqual(store.get(item.id).tags, ['玄幻']);
   assert.equal('notes' in store.get(item.id), false);
 
@@ -41,7 +43,6 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   assert.deepEqual(Object.keys(entry).sort(), ['dur', 'ep', 'key', 'pos', 'site', 'siteId', 'title', 'updatedAt']);
   assert.equal(entry.ep, 3);
   assert.equal(entry.siteId, '102611');
-  assert.equal(store.get(item.id).status, 'watching');
 
   assert.equal(store.blacklistAdd('仙逆', '237278'), true);
   assert.ok(store.data.blacklist.includes('仙逆'));
@@ -117,6 +118,21 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   assert.match(app, /async function probeStream/);
   assert.match(app, /PROBE_CONCURRENCY/);
   assert.match(app, /function toggleCinema/);
+  // 第九轮：状态删除、下一集自动播放/预取、播放器内选集与全屏按钮合并。
+  assert.doesNotMatch(html, /id="filter-status"|id="detail-status"|id="player-status"/);
+  assert.doesNotMatch(app, /#detail-status|#filter-status|#player-status/);
+  assert.match(html, /id="btn-next-ep"/);
+  assert.match(html, /id="btn-player-episodes"/);
+  assert.match(html, /id="player-episodes"/);
+  assert.match(html, /id="player-hint"/);
+  assert.match(app, /async function playNext/);
+  assert.match(app, /async function prefetchNext/);
+  assert.match(app, /function findEpisode/);
+  assert.match(app, /function episodeSequence/);
+  assert.match(app, /function onPlaybackError/);
+  assert.match(app, /NEXT_LEAD/);
+  assert.match(app, /function togglePlayerEpisodes/);
+  assert.match(app, /fullscreenchange/);
   assert.match(app, /syncMessage\('block'/);
   assert.match(app, /syncMessage\('progress'/);
   assert.match(app, /async function commitBlock/);
