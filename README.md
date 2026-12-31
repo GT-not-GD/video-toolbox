@@ -208,4 +208,5 @@ txt.jpg 工具默认收起，只在 Arena 原输入框下方的 Chat / Agent 模
 
 - `video-toolbox.user.js`：视频工具箱用户脚本，通过 Tampermonkey 安装；包含 Google 无限翻页与搜索屏蔽（兼容 uBlacklist 规则），以及共青春影院、网飞猫、嘀嗒影视与电影人生的影片黑名单和影片列表自动翻页。
 - `callback.html`：Google OAuth 回调页面，负责把授权结果写进脚本管理器存储并倒数关闭；旧数据兼容时的隐藏后台握手也复用它。请保持该文件可通过上面的重定向 URI 访问。
+- `test/`：开发者回归测试（Node.js 脚本，不随用户脚本分发）。每个文件从 `video-toolbox.user.js` 源码中抽取对应函数或内核做断言，用来验证改动没有破坏既有功能；用 `node test/*.test.js` 运行（其中 `oplog-diff.test.js` 需要完整 git 历史来读取基线提交）。
 - `README.md`：本说明文件。
