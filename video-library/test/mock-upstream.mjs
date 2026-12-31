@@ -1,6 +1,6 @@
 import http from 'node:http';
 
-// 本地假上游：形状照四站的模板搭，用来端到端验证导入→解析→代理→进度整条链路。
+// 本地假上游：形状照两站的模板搭，用来端到端验证导入→解析→代理→进度整条链路。
 export function startMockUpstream() {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');

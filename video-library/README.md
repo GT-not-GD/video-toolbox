@@ -1,10 +1,10 @@
 # 我的影片整理库
 
-把共青春影院、网飞猫、嘀嗒影视、电影人生的片单与播放地址抓到本机，合到一个片库里整理和观看。不用再逐个网站翻页。只在本机监听，数据落本地 JSON，抓取到的播放地址不上传、不共享。
+把共青春影院、网飞猫的片单与播放地址抓到本机，合到一个片库里整理和观看。不用再逐个网站翻页。只在本机监听，数据落本地 JSON，抓取到的播放地址不上传、不共享。
 
-另有 **[pages/](pages/README.md)** 静态版，可发到 GitHub Pages（`https://gt-not-gd.github.io/video-toolbox/video-library/pages/`）：打开即内置的共青春影院频道目录（无需粘链接），抓取优先走视频工具箱 v3.35.44+ 的用户脚本桥（浏览器出口 + 站点 cookie），播放由 Service Worker 改写 m3u8、CDN 域名走代理模板；数据存 localStorage，并由同一条桥把影片黑名单（共青春影院 v1 池操作日志，两端一份数据）、观看进度与整理库双向同步到 Google Drive（不再有导出 / 恢复）；播放地址逐条探活、播放器支持网页全屏，「继续观看」只在本页起播。共青春影院的 WAF 挡机房 IP，云代理取不到它的 HTML；`pages/worker.js` 只用于播放链路。改过 `lib/*.mjs` 后跑 `node tools/build-pages.mjs` 同步静态版的共享模块。
+另有 **[pages/](pages/README.md)** 静态版，可发到 GitHub Pages（`https://gt-not-gd.github.io/video-toolbox/video-library/pages/`）：打开即内置的共青春影院频道目录（无需粘链接），抓取优先走视频工具箱 v3.35.45+ 的用户脚本桥（浏览器出口 + 站点 cookie），播放由 Service Worker 改写 m3u8、CDN 域名走代理模板；数据存 localStorage，并由同一条桥把影片黑名单（共青春影院 v1 池操作日志，两端一份数据）、观看进度与整理库双向同步到 Google Drive（不再有导出 / 恢复）；播放地址按真实分片字节严格探活、播放器一点进去就是网页全屏，「继续观看」只落在下方卡片且只在本页起播，发现/片库都有无限翻页与「暂时恢复屏蔽」。共青春影院的 WAF 挡机房 IP，云代理取不到它的 HTML；`pages/worker.js` 只用于播放链路。改过 `lib/*.mjs` 后跑 `node tools/build-pages.mjs` 同步静态版的共享模块。
 
-**组成**：`server.mjs`（Node HTTP 服务 + 抓取/代理）、`lib/sites.mjs`（四站 URL 规则）、`lib/extract.mjs`（页面解析）、`lib/importer.mjs`（导入流程）、`lib/store.mjs`（片库与进度）、`lib/playlist.mjs`（HLS 改写）、`lib/fetch.mjs`（带边界的 HTTP 客户端）、`public/`（单页界面）、`test/run.mjs`（9 组测试）。
+**组成**：`server.mjs`（Node HTTP 服务 + 抓取/代理）、`lib/sites.mjs`（两站 URL 规则）、`lib/extract.mjs`（页面解析）、`lib/importer.mjs`（导入流程）、`lib/store.mjs`（片库与进度）、`lib/playlist.mjs`（HLS 改写）、`lib/fetch.mjs`（带边界的 HTTP 客户端）、`public/`（单页界面）、`test/run.mjs`（9 组测试）。
 
 ## 1. 启动
 
@@ -12,12 +12,12 @@
 
 1. 进目录：`cd video-library`
 2. 装依赖：`npm install`
-3. 跑测试：`npm test` → 检查输出 `# pass 10`、`# fail 0`，以及 `端到端通过：详情导入 → 选集解析 → m3u8 改写 → 分片转发 → 封面 → 进度 → 列表翻页 → 导出恢复`。`test/integration.mjs` 会起一个本地假上游（形状照四站模板），把整条链路真跑一遍。
+3. 跑测试：`npm test` → 检查输出 `# pass 10`、`# fail 0`，以及 `端到端通过：详情导入 → 选集解析 → m3u8 改写 → 分片转发 → 封面 → 进度 → 列表翻页 → 导出恢复`。`test/integration.mjs` 会起一个本地假上游（形状照两站模板），把整条链路真跑一遍。
 4. 启动：`npm start` → 检查终端打印 `影片整理库已启动：http://127.0.0.1:8787`。
 5. 浏览器开 `http://127.0.0.1:8787` → 检查页面出现「我的影片整理库」、顶部「导入链接」按钮、空库提示。
 6. 局域网/容器预览时用 `HOST=0.0.0.0 PORT=8787 npm start`，浏览器指向宿主机的 8787 端口。若环境用中间人代理做 TLS，Node 自带 CA 不认时加 `NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt`，否则抓取会报 `unable to verify the first certificate`。
 
-**环境变量**：`PORT`（默认 8787）、`HOST`（默认 127.0.0.1）、`VTB_DATA_DIR`（默认 `./data`）。域名轮换时可用 `VTB_HOST_GQC`、`VTB_HOST_NCAT`、`VTB_HOST_DIDAHD`、`VTB_HOST_DYRS` 覆盖识别规则，例如 `VTB_HOST_DYRS=dyrs.mov npm start`。`VTB_ALLOW_PRIVATE=1` 关闭内网目标校验，只给本地假上游端到端测试用；开着它时 `/api/stream` 能访问本机与网段内的其他服务，别在正常使用时开。
+**环境变量**：`PORT`（默认 8787）、`HOST`（默认 127.0.0.1）、`VTB_DATA_DIR`（默认 `./data`）。域名轮换时可用 `VTB_HOST_GQC`、`VTB_HOST_NCAT` 覆盖识别规则。`VTB_ALLOW_PRIVATE=1` 关闭内网目标校验，只给本地假上游端到端测试用；开着它时 `/api/stream` 能访问本机与网段内的其他服务，别在正常使用时开。
 
 ## 2. 导入
 
@@ -32,10 +32,8 @@
 | --- | --- | --- | --- | --- |
 | 共青春影院 | `gqc2.top` | `/neirong/{id}.html` | `/bofang/{id}-{线路}-{集}.html` | `/vodshow/` |
 | 网飞猫 | `ncat\d*.(com\|app)` | `/detail/{id}.html` | `/play/{id}-{线路}-{集}.html` | `/show/` |
-| 嘀嗒影视 | `didahd.{tld}` | `/detail/{id}.html` | `/play/{id}-{线路}-{集}.html` | `/type/`、`/show/` |
-| 电影人生 | `godyrs.cc`、`kingtv.vip`、`dyrs.me`、`dyrs.mov` | `/(tv\|movie)/{24位hex}-{id}.html` | `/(tv\|movie)/{24位hex}/{集}.html?p=` | `/dianying.html` 等五个频道页 |
 
-链接不匹配时接口返回 `链接不属于已适配的四个站点，或不是列表/详情页`。域名又换了就按上文用 `VTB_HOST_*` 覆盖；若 URL 结构也改了，改 `lib/sites.mjs` 里的 `detail`/`play`/`list` 正则，然后 `npm test`。
+链接不匹配时接口返回 `链接不属于已适配的两个站点，或不是列表/详情页`。域名又换了就按上文用 `VTB_HOST_*` 覆盖；若 URL 结构也改了，改 `lib/sites.mjs` 里的 `detail`/`play`/`list` 正则，然后 `npm test`。
 
 ## 3. 整理
 

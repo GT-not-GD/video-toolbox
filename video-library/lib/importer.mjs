@@ -62,7 +62,7 @@ async function mapLimit(items, limit, fn) {
 
 export async function importDetail(store, url) {
   const parsed = parseSiteUrl(url);
-  if (!parsed || parsed.kind !== 'detail') throw new ImportError('链接不是四站之一的影片详情页', 'parse');
+  if (!parsed || parsed.kind !== 'detail') throw new ImportError('链接不是两站之一的影片详情页', 'parse');
   const cfg = SITES[parsed.site];
   let res;
   try {
@@ -93,7 +93,7 @@ export async function importDetail(store, url) {
 
 export async function importList(store, url, maxPages = MAX_PAGES, onProgress = () => {}) {
   const parsed = parseSiteUrl(url);
-  if (!parsed || parsed.kind !== 'list') throw new ImportError('链接不是四站之一的影片列表页', 'parse');
+  if (!parsed || parsed.kind !== 'list') throw new ImportError('链接不是两站之一的影片列表页', 'parse');
   const cfg = SITES[parsed.site];
   const pages = Math.max(1, Math.min(MAX_PAGES, Number(maxPages) || 1));
   const links = new Map();

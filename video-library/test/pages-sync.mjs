@@ -121,6 +121,13 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   assert.match(app, /syncMessage\('progress'/);
   assert.match(app, /async function commitBlock/);
   assert.match(app, /card-block/);
+  // 第八轮：两站代码与 Drive 池标签一并移除，网页不再有顶部继续观看横条。
+  assert.doesNotMatch(source, /didahd|dyrs|嘀嗒影视|电影人生|godyrs|kingtv/);
+  assert.doesNotMatch(app, /didahd|dyrs/);
+  assert.doesNotMatch(html, /id="continue"/);
+  assert.match(app, /syncMessage\('unblock'/);
+  assert.match(app, /function renderSyncInfo/);
+  assert.match(app, /initInfiniteScroll\(\)/);
   assert.match(await fs.readFile(path.join(ROOT, 'style.css'), 'utf8'), /#modal-player\.cinema/);
   assert.match(await fs.readFile(path.join(ROOT, 'store.js'), 'utf8'), /setBlocklist\(list\)/);
 }

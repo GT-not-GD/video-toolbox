@@ -11,8 +11,8 @@ import { rewritePlaylist, proxyUrl } from '../lib/playlist.mjs';
 test('站点识别与链接解析', () => {
   assert.equal(detectSite('https://gqc2.top/neirong/123.html'), 'gqc');
   assert.equal(detectSite('ncat9.app'), 'ncat');
-  assert.equal(detectSite('didahd.cc'), 'didahd');
-  assert.equal(detectSite('kingtv.vip'), 'dyrs');
+  assert.equal(detectSite('didahd.cc'), null);
+  assert.equal(detectSite('kingtv.vip'), null);
   assert.equal(detectSite('example.com'), null);
   assert.deepEqual(
     { site: parseSiteUrl('https://ncat.com/detail/42.html').site, id: parseSiteUrl('https://ncat.com/detail/42.html').id },
@@ -21,11 +21,7 @@ test('站点识别与链接解析', () => {
   assert.equal(gqc.kind, 'play');
   assert.equal(gqc.ep, 13);
   assert.equal(gqc.sid, '2');
-  const dyrs = parseSiteUrl('https://dyrs.me/tv/65b1c2d3e4f5a6b7c8d9e0f1-88.html');
-  assert.equal(dyrs.hex, '65b1c2d3e4f5a6b7c8d9e0f1');
-  assert.equal(dyrs.prefix, 'tv');
-  assert.equal(dyrs.id, '88');
-  assert.equal(parseSiteUrl('https://dyrs.me/dianying.html?page=2').kind, 'list');
+  assert.equal(parseSiteUrl('https://dyrs.me/tv/65b1c2d3e4f5a6b7c8d9e0f1-88.html'), null);
   assert.equal(parseSiteUrl('javascript:alert(1)'), null);
   assert.equal(parseSiteUrl('https://gqc2.top/'), null);
 });
@@ -33,19 +29,15 @@ test('站点识别与链接解析', () => {
 test('播放/详情链接拼装', () => {
   assert.equal(buildPlayUrl('gqc', 'https://gqc2.top', '7', 3, '2'), 'https://gqc2.top/bofang/7-2-3.html');
   assert.equal(buildPlayUrl('ncat', 'https://ncat.com', '42', 5), 'https://ncat.com/play/42-1-5.html');
-  assert.equal(buildPlayUrl('dyrs', 'https://dyrs.me', '88', 3, '', { hex: 'a'.repeat(24), prefix: 'movie' }),
-    `https://dyrs.me/movie/${'a'.repeat(24)}/3.html?p=2`);
-  assert.equal(buildDetailUrl('didahd', 'https://didahd.cc', '9'), 'https://didahd.cc/detail/9.html');
-  assert.equal(buildPlayUrl('dyrs', 'https://dyrs.me', '88', 1), null);
+  assert.equal(buildDetailUrl('ncat', 'https://ncat.com', '9'), 'https://ncat.com/detail/9.html');
 });
 
 test('片名归一化与去重键', () => {
-  assert.equal(cleanTitle('光阴的故事 - 合集 - 嘀嗒影视'), '光阴的故事');
+  assert.equal(cleanTitle('光阴的故事 - 合集 - 共青春影院'), '光阴的故事');
   assert.equal(cleanTitle('𝐍𝐂𝐀𝐓 可可影视-kekys.com 深海'), '深海');
-  assert.equal(cleanTitle('非法英雄-动漫全集-未删减高清在线免费观看-电影人生'), '非法英雄');
   assert.equal(makeKey('ＡＢＣ 第一季！'), 'abc第一季');
   assert.equal(makeKey('深海'), makeKey('深海 第1集'));
-  assert.equal(Object.keys(SITES).length, 4);
+  assert.equal(Object.keys(SITES).length, 2);
 });
 
 test('HTML 实体与标签清理', () => {

@@ -136,7 +136,7 @@ const ROUTES = [
     if (!parsed) return json(res, 400, { error: '缺少 url' });
     const url = new URL(parsed.includes('://') ? parsed : `https://${parsed}`);
     const p = parseSiteUrl(url.href);
-    if (!p) return json(res, 400, { error: '链接不属于已适配的四个站点，或不是列表/详情页' });
+    if (!p) return json(res, 400, { error: '链接不属于已适配的两个站点，或不是列表/详情页' });
     const out = p.kind === 'list'
       ? await importList(store, p.canonical, Math.max(1, Math.min(20, Number(body.maxPages) || 1)))
       : await importDetail(store, p.canonical);
