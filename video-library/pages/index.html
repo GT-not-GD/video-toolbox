@@ -23,6 +23,7 @@
   <select id="cat-region" title="地区"></select>
   <select id="cat-year" title="年代"></select>
   <button id="cat-reload">刷新</button>
+  <button id="btn-block-preview" title="暂时显示被屏蔽的影片，刷新后恢复隐藏">暂时恢复屏蔽</button>
   <span id="cat-meta" class="count"></span>
 </div>
 
@@ -34,8 +35,8 @@
   <span id="count" class="count"></span>
 </div>
 
-<section id="continue" class="continue hidden"><h2>继续观看</h2><div id="continue-list" class="continue-list"></div></section>
 <main id="grid" class="grid"></main>
+<div id="scroll-sentinel" class="scroll-sentinel" aria-hidden="true"></div>
 <div id="empty" class="empty hidden"><p id="empty-text"></p><p class="dim" id="empty-hint"></p></div>
 <div id="pager" class="pager hidden">
   <button id="page-prev">上一页</button>
@@ -57,6 +58,8 @@
       <label class="check"><input id="set-playproxy" type="checkbox" checked> 播放与封面也走代理（Service Worker 改写 m3u8）</label>
       <div class="row"><button id="set-test">测试代理</button><button id="set-reset">恢复默认</button></div>
       <pre id="set-result" class="result hidden"></pre>
+      <label>同步信息</label>
+      <pre id="sync-info" class="result"></pre>
       <div class="site-hints" id="site-hints"></div>
     </div>
     <div class="panel-foot"><button id="set-save" class="primary">保存</button><button data-close>关闭</button></div>

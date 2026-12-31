@@ -229,13 +229,19 @@ export class Store {
     return JSON.stringify(this.data.overlays.progress) !== before;
   }
 
-  // 云端同步用的规范文档：键顺序固定，摘要按 JSON.stringify 的 UTF-8 字节算。
+  // 云端同步用的规范文档：键顺序固定，数组顺序也固定，摘要按 JSON.stringify 的 UTF-8 字节算。
+  // 排序是必要的：pull 回来的物化名单按编号排序、进度按 key 排序，applySync 又会按时间重排，
+  // 不归一化就会每轮算出不同摘要 → 反复写 Drive 新快照，看起来像「同步失败」。
   syncDoc() {
-    return {
-      schema: SYNC_SCHEMA, version: 1,
-      items: this.data.items, blacklist: this.data.blacklist,
-      overlays: normalizeOverlays(this.data.overlays),
-    };
+    const items = normalizeItems(this.data.items).slice()
+      .sort((a, b) => stamp(b) - stamp(a) || String(a.id).localeCompare(String(b.id)));
+    const blacklist = [...new Set(this.data.blacklist)].sort();
+    const overlays = normalizeOverlays({
+      blacklist: this.data.overlays.blacklist.slice().sort((a, b) => a.id.localeCompare(b.id)),
+      progress: this.data.overlays.progress.slice().sort((a, b) =>
+        (b.updatedAt || 0) - (a.updatedAt || 0) || a.key.localeCompare(b.key)),
+    });
+    return { schema: SYNC_SCHEMA, version: 1, items, blacklist, overlays };
   }
 
   // 双向合并：条目按 updatedAt 后写胜，黑名单取并集，观看记录按 updatedAt 与墓碑合并。

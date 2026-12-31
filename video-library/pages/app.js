@@ -21,8 +21,6 @@ const PROBE_TIMEOUT = 6000, PROBE_CONCURRENCY = 3, PROGRESS_SYNC_GAP = 30000;
 const BRIDGE_HOSTS = [
   /^(?:www\.)?gqc2\.top$/i,
   /^(?:www\.)?ncat\d*\.(?:com|app)$/i,
-  /^(?:www\.)?didahd\.[a-z]{2,}$/i,
-  /^(?:www\.)?(?:godyrs\.cc|kingtv\.vip|dyrs\.me|dyrs\.mov)$/i,
 ];
 
 const store = new Store();
@@ -33,6 +31,7 @@ const state = {
   cat: loadFilter(),
   cards: [], pager: null, filters: null, busy: false, error: '',
   detail: null, detailIsLib: false, source: '', limit: 120,
+  catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
 };
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
 let probeRun = 0, lastProgressSyncAt = 0;
@@ -42,7 +41,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.44+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.45+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -99,8 +98,35 @@ function syncMessage(action, payload = {}) {
 function loadSyncMeta() {
   try {
     const raw = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null');
-    return raw && typeof raw.digest === 'string' ? { digest: raw.digest, at: Number(raw.at) || 0 } : { digest: '', at: 0 };
-  } catch { return { digest: '', at: 0 }; }
+    if (!raw || typeof raw !== 'object') return { digest: '', at: 0, status: '未运行', error: '', pushed: false };
+    return {
+      digest: typeof raw.digest === 'string' ? raw.digest : '',
+      at: Number(raw.at) || 0,
+      status: typeof raw.status === 'string' ? raw.status : '未运行',
+      error: typeof raw.error === 'string' ? raw.error.slice(0, 300) : '',
+      pushed: raw.pushed === true,
+    };
+  } catch { return { digest: '', at: 0, status: '未运行', error: '', pushed: false }; }
+}
+
+// 同步信息写进 localStorage：代理设置里能直接看到上次结果、摘要、写入 Drive 与否和失败原因。
+function setSyncStatus(status, error = '', pushed = false, digest = syncMeta.digest) {
+  syncMeta = { digest, at: Date.now(), status, error: String(error || '').slice(0, 300), pushed };
+  try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta)); } catch { /* 配额满不影响同步 */ }
+  renderSyncInfo();
+}
+
+function renderSyncInfo() {
+  const el = $('#sync-info');
+  if (!el) return;
+  const when = syncMeta.at ? new Date(syncMeta.at).toLocaleString('zh-CN') : '尚未运行';
+  const lines = [
+    `状态：${syncMeta.status || '未运行'}`,
+    `上次同步：${when}`,
+    `摘要：${syncMeta.digest ? syncMeta.digest.slice(0, 16) + '…' : '无'} · ${syncMeta.pushed ? '已写入 Drive' : '本次未写入'}`,
+  ];
+  if (syncMeta.error) lines.push(`失败原因：${syncMeta.error}`);
+  el.textContent = lines.join('\n');
 }
 
 async function sha256hex(text) {
@@ -122,7 +148,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    if (manual) toast('未检测到视频工具箱 v3.35.44+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.45+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.45+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -138,13 +165,14 @@ async function cloudSync(manual = false) {
     if (JSON.stringify(store.syncDoc()) !== before) { store.write(); render(); }
     const text = JSON.stringify(store.syncDoc());
     const digest = await sha256hex(text);
-    if (digest !== (pulled.library?.digest || '')) await syncMessage('push', { snapshot: text, digest });
-    syncMeta = { digest, at: Date.now() };
-    try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta)); } catch { /* 配额满不影响同步 */ }
+    const pushed = digest !== (pulled.library?.digest || '');
+    if (pushed) await syncMessage('push', { snapshot: text, digest });
+    setSyncStatus(pushed ? '完成 · 已写入 Drive' : '完成 · 两端一致', '', pushed, digest);
     if (manual) toast(`云端同步完成：${merged.items} 部 · 屏蔽 ${merged.blacklist} 项 · 记录 ${merged.progress} 条`);
   } catch (err) {
     const msg = String(err?.message || err);
     syncNeedsConnect = /尚未连接 Google|授权|authorization/i.test(msg);
+    setSyncStatus('失败', msg);
     if (manual) toast(`云端同步失败：${msg}`);
     else console.warn('云端同步失败：', msg);
   } finally {
@@ -321,26 +349,47 @@ function populateFilters(filters) {
   }
 }
 
-async function loadCatalog() {
-  if (state.busy) return;
+async function loadCatalog(append = false) {
+  if (state.busy || (append && (state.catEnd || !state.pager?.next))) return;
   state.busy = true;
-  const url = buildListUrl(state.cat);
-  $('#cat-meta').textContent = '正在取共青春影院列表…';
+  const page = append ? (state.pager?.current || state.cat.page || 1) + 1 : state.cat.page;
+  const url = buildListUrl({ ...state.cat, page });
+  $('#cat-meta').textContent = append ? `正在追加第 ${page} 页…` : '正在取共青春影院列表…';
   try {
     const html = await fetchViaProxy(url, `${GQC_ORIGIN}/`);
     const out = parseCatalog(html, url);
-    state.filters = out.filters;
-    state.pager = out.pager;
-    state.cards = out.cards;
-    state.error = '';
     const fromUrl = parseListPath(url);
-    state.cat.page = out.pager.current || fromUrl?.page || 1;
-    populateFilters(out.filters);
-    saveFilter();
-    if (!out.cards.length) state.error = '页面取到了，但没认出影片卡片（网站模板可能改了或代理返回了验证页）';
+    if (!append) {
+      state.filters = out.filters;
+      state.pager = out.pager;
+      state.cards = out.cards.slice();
+      state.catSeen = new Set(out.cards.map((c) => String(c.siteId)));
+      state.error = '';
+      state.cat.page = out.pager.current || fromUrl?.page || 1;
+      state.catEnd = !out.pager?.next;
+      state.catMisses = 0;
+      populateFilters(out.filters);
+      saveFilter();
+      if (!out.cards.length) state.error = '页面取到了，但没认出影片卡片（网站模板可能改了或代理返回了验证页）';
+    } else {
+      let added = 0;
+      for (const card of out.cards) {
+        const id = String(card.siteId);
+        if (state.catSeen.has(id)) continue;
+        state.catSeen.add(id);
+        state.cards.push(card);
+        added++;
+      }
+      state.pager = out.pager;
+      state.cat.page = out.pager?.current || fromUrl?.page || page;
+      // 连续 3 页没有新卡片就停，避免站点反复吐同一页时无限追加。
+      state.catMisses = added ? 0 : state.catMisses + 1;
+      state.catEnd = !out.pager?.next || state.catMisses >= 3;
+      if (!added && !state.catEnd) $('#cat-meta').textContent = `第 ${page} 页没有新影片，继续向下滚动`;
+    }
   } catch (err) {
-    state.cards = [];
-    state.error = err.message;
+    if (append) { state.catEnd = true; console.warn('追加下一页失败：', err.message); }
+    else { state.cards = []; state.error = err.message; }
   } finally {
     state.busy = false;
     render();
@@ -359,9 +408,9 @@ function renderCatalog() {
   grid.replaceChildren();
   const pager = state.pager;
   const hidden = store.hiddenIds();
-  const cards = state.cards.filter((c) => !hidden.has(String(c.siteId)));
+  const cards = state.cards.filter((c) => state.blockPreview || !hidden.has(String(c.siteId)));
   $('#cat-meta').textContent = pager
-    ? `第 ${pager.current} / ${pager.totalPages || '?'} 页 · 共 ${pager.totalItems || '?'} 个影片 · 本页 ${cards.length} 部`
+    ? `已追加到第 ${pager.current} / ${pager.totalPages || '?'} 页 · 共 ${pager.totalItems || '?'} 个影片 · 已加载 ${state.cards.length} 部`
     : '';
   $('#pager').classList.remove('hidden');
   $('#page-info').textContent = `第 ${pager?.current || state.cat.page} 页`;
@@ -378,6 +427,8 @@ function renderCatalog() {
   for (const card of cards) {
     const el = document.createElement('div');
     el.className = 'card catalog-card';
+    const previewBlocked = state.blockPreview && hidden.has(String(card.siteId));
+    if (previewBlocked) el.classList.add('blocked-preview');
     let cover;
     if (card.cover) {
       cover = document.createElement('img');
@@ -398,9 +449,15 @@ function renderCatalog() {
       <span class="card-badge" title="${esc(card.badge)}">${esc(card.badge || '共青春影院')}</span>
       <span class="card-note" title="${esc(card.note)}">${esc(card.note || '')}</span>
       ${inLibrary(card) ? '<span class="in-lib">✓ 已在片库</span>' : ''}
-      <button class="card-block" title="屏蔽这部片，并同步到共青春影院">屏蔽</button>`;
+      ${previewBlocked
+        ? '<button class="card-unblock" title="从共青春影院与本站的同一份名单里解除">解除屏蔽</button>'
+        : '<button class="card-block" title="屏蔽这部片，并同步到共青春影院">屏蔽</button>'}`;
     el.append(cover, body);
-    body.querySelector('.card-block').addEventListener('click', (e) => { e.stopPropagation(); blockCard(card); });
+    if (previewBlocked) {
+      body.querySelector('.card-unblock').addEventListener('click', (e) => { e.stopPropagation(); commitUnblock(String(card.siteId)); });
+    } else {
+      body.querySelector('.card-block').addEventListener('click', (e) => { e.stopPropagation(); blockCard(card); });
+    }
     el.addEventListener('click', () => openCatalogCard(card));
     grid.appendChild(el);
   }
@@ -422,17 +479,20 @@ function filtered() {
 
 function renderLibrary() {
   const list = filtered();
+  const cont = new Map(store.continueEntries().map((x) => [x.key, x]));
   $('#count').textContent = `共 ${store.data.items.length} 部 · 显示 ${Math.min(list.length, state.limit)} 部`;
   const grid = $('#grid');
   grid.replaceChildren();
   $('#pager').classList.add('hidden');
-  if (!store.data.items.length) {
+  if (!store.data.items.length && !cont.size) {
     setEmpty('片库还是空的', '到「发现」里点开一部片，按「加入片库」；状态和标签会同步到 Drive。');
   } else hideEmpty();
   for (const item of list.slice(0, state.limit)) {
     const el = document.createElement('div');
     el.className = 'card';
-    const pct = item.progress?.dur > 0 ? Math.min(100, item.progress.pos / item.progress.dur * 100) : 0;
+    const c = cont.get(item.key || makeKey(item.title));
+    const pct = c?.dur > 0 ? Math.min(100, c.pos / c.dur * 100)
+      : (item.progress?.dur > 0 ? Math.min(100, item.progress.pos / item.progress.dur * 100) : 0);
     const bar = document.createElement('div');
     bar.className = 'progress-bar';
     const fill = document.createElement('i');
@@ -456,41 +516,47 @@ function renderLibrary() {
     body.className = 'card-body';
     body.innerHTML = `<div class="card-title" title="${esc(item.title)}">${esc(item.title)}</div>
       <div class="card-meta"><span class="badge">${esc(siteName(item.site))}</span>
-      <span>${episodeStats(item).episodes} 集 · ${episodeStats(item).sources} 线路</span></div>`;
+      <span>${episodeStats(item).episodes} 集</span></div>
+      ${c ? `<button class="card-continue" title="从上次的位置继续看">▶ 继续观看 第 ${c.ep} 集 · ${fmtTime(c.pos)}</button>` : ''}`;
     el.append(cover, bar, body);
+    if (c) body.querySelector('.card-continue').addEventListener('click', (e) => { e.stopPropagation(); resumeEntry(c, item); });
     el.addEventListener('click', () => openDetail(item.id));
     grid.appendChild(el);
   }
-  if (list.length > state.limit) {
-    const more = document.createElement('button');
-    more.textContent = `显示更多（还有 ${list.length - state.limit} 部）`;
-    more.style.gridColumn = '1/-1';
-    more.addEventListener('click', () => { state.limit += 120; render(); });
-    grid.appendChild(more);
+  // 脚本同步来的观看记录里，不在片库的也用下方卡片展示，不再占用顶部横条。
+  for (const x of cont.values()) {
+    if (x.item || list.slice(0, state.limit).some((i) => (i.key || makeKey(i.title)) === x.key)) continue;
+    const el = document.createElement('div');
+    el.className = 'card continue-card';
+    const bar = document.createElement('div');
+    bar.className = 'progress-bar';
+    const fill = document.createElement('i');
+    fill.style.width = `${x.dur > 0 ? Math.min(100, x.pos / x.dur * 100) : 0}%`;
+    bar.appendChild(fill);
+    const cover = Object.assign(document.createElement('div'), { className: 'cover cover-fallback', textContent: '继续观看' });
+    const body = document.createElement('div');
+    body.className = 'card-body';
+    body.innerHTML = `<div class="card-title" title="${esc(x.title)}">${esc(x.title)}</div>
+      <div class="card-meta"><span class="badge">${esc(siteName(x.site))}</span><span>第 ${x.ep} 集</span></div>
+      <button class="card-continue" title="在本页起播">▶ 继续观看 ${fmtTime(x.pos)} / ${fmtTime(x.dur)}</button>`;
+    el.append(cover, bar, body);
+    const fn = () => resumeEntry(x);
+    body.querySelector('.card-continue').addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+    el.addEventListener('click', fn);
+    grid.appendChild(el);
   }
-  renderContinue();
 }
 
-function renderContinue() {
-  const list = store.continueEntries();
-  $('#continue').classList.toggle('hidden', state.view !== 'library' || !list.length);
-  const box = $('#continue-list');
-  box.replaceChildren();
-  for (const x of list) {
-    const el = document.createElement('div');
-    el.className = 'continue-item';
-    el.innerHTML = `<b>${esc(x.title)}</b><span>第 ${x.ep} 集 · ${fmtTime(x.pos)} / ${fmtTime(x.dur)}</span>`;
-    el.addEventListener('click', () => {
-      if (x.item) {
-        openDetail(x.item.id);
-        const ep = x.item.episodes.find((e) => e.ep === x.ep) || x.item.episodes[0];
-        if (ep) setTimeout(() => loadEpisode(ep.href), 60);
-      } else if (/^\d{1,32}$/.test(String(x.siteId || ''))) {
-        openContinue(x);
-      }
-    });
-    box.appendChild(el);
-  }
+// 继续观看只落在卡片上：片库条目走站内选集，纯观看记录按站点编号在站内起播。
+function resumeEntry(x, item) {
+  const it = item || x.item;
+  if (it) {
+    openDetail(it.id);
+    const ep = it.episodes.find((e) => e.ep === x.ep) || it.episodes[0];
+    if (ep) setTimeout(() => loadEpisode(ep.href), 60);
+  } else if (/^\d{1,32}$/.test(String(x.siteId || ''))) {
+    openContinue(x);
+  } else toast('这条观看记录没有站点编号，无法续播');
 }
 
 /* 未在片库的观看记录也只在自己的网站上看：按记录里的集号取详情/选集，
@@ -522,7 +588,29 @@ async function openContinue(x) {
 function render() {
   if (state.view === 'catalog') renderCatalog();
   else renderLibrary();
-  if (state.view === 'catalog') $('#continue').classList.add('hidden');
+}
+
+// 无限翻页：发现视图到底追加下一页，我的片库到底多渲染一批卡片。
+function onSentinel(entries) {
+  if (!entries.some((e) => e.isIntersecting) || state.moreTimer) return;
+  state.moreTimer = setTimeout(() => {
+    state.moreTimer = null;
+    if (state.view === 'catalog') {
+      if (!state.busy && !state.catEnd && state.pager?.next) loadCatalog(true);
+    } else if (state.limit < filtered().length) {
+      state.limit += 120;
+      render();
+    }
+  }, 120);
+}
+function initInfiniteScroll() {
+  const sentinel = $('#scroll-sentinel');
+  if (typeof IntersectionObserver === 'function') {
+    new IntersectionObserver(onSentinel, { rootMargin: '800px 0px' }).observe(sentinel);
+  } else {
+    window.addEventListener('scroll', () => onSentinel([{ isIntersecting:
+      window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 800 }]), { passive: true });
+  }
 }
 
 function switchView(view) {
@@ -633,32 +721,18 @@ function renderEpisodes() {
   if (!eps.length) box.innerHTML = '<span class="dim">暂无选集链接，点「重新解析选集」从原站重抓。</span>';
 }
 
-// 逐条探活：先带 Range 取一小段（Worker 会透传 Range），m3u8 再探第一片分片。
-// 清单能取、分片 403 是这类站「地址解析出来了却播不了」最常见的原因。
+// 逐条探活：走与播放完全相同的 __vtb__/asset 通道，m3u8 再探第一片分片。
+// HTTP 206 只能说明清单能取；坏线路常返回 200 的假清单或 200 的错误页，
+// 所以分片必须返回真视频字节（TS 同步字节 / fMP4 ftyp / 嵌套清单），否则不算可用。
 async function probeStream(stream, href) {
   if (!settings.playProxy) return { cls: 'untested', label: '直连（不探活）' };
-  const tpl = settings.tpl;
-  const target = settings.playProxy ? proxyHref(stream.url, tpl, stream.referer || href) : stream.url;
+  const target = assetUrl(stream.url, stream.referer || href);
   const started = Date.now();
   const opts = { headers: { Range: 'bytes=0-8191' }, signal: AbortSignal.timeout(PROBE_TIMEOUT) };
-  async function head(res) {
-    let text = '';
-    try {
-      const reader = res.body && res.body.getReader ? res.body.getReader() : null;
-      if (reader) {
-        const chunk = await reader.read();
-        text = new TextDecoder().decode(chunk.value || new Uint8Array()).slice(0, 2048);
-        await reader.cancel().catch(() => {});
-      } else text = await res.text();
-    } catch (err) {
-      if (!text) throw err;
-    }
-    return text;
-  }
-  let res, text;
+  let res, bytes;
   try {
     res = await fetch(target, opts);
-    text = await head(res);
+    bytes = await readHead(res);
   } catch (err) {
     const timeout = /timeout|abort/i.test(`${err.name} ${err.message}`);
     return { cls: 'bad', label: timeout ? '超时' : '连接失败', detail: err.message };
@@ -666,26 +740,77 @@ async function probeStream(stream, href) {
   const ms = Date.now() - started;
   const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (!res.ok) return { cls: 'bad', label: res.status === 403 ? '防盗链 403' : `HTTP ${res.status}` };
-  if (/text\/html/i.test(ctype) || /^\s*(?:<!doctype|<html)/i.test(text)) {
-    return { cls: 'bad', label: '返回网页（不是视频）' };
-  }
-  if (stream.type === 'm3u8') {
-    if (!/#EXTM3U/i.test(text)) return { cls: 'bad', label: '不是 m3u8 清单' };
-    const line = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-    if (!line) return { cls: 'warn', label: '清单无分片' };
-    let seg;
-    try { seg = new URL(line, stream.url).href; } catch { return { cls: 'bad', label: '分片地址无效' }; }
-    const segTarget = settings.playProxy ? proxyHref(seg, tpl, stream.referer || href) : seg;
+  if (textLike(ctype, bytes)) return { cls: 'bad', label: '返回网页（不是视频）' };
+  if (stream.type !== 'm3u8') return { cls: 'ok', label: '可用', detail: `${res.status} · ${ms}ms` };
+  const text = new TextDecoder().decode(bytes);
+  if (!/#EXTM3U/i.test(text)) return { cls: 'bad', label: '不是 m3u8 清单' };
+  const line = firstMediaLine(text);
+  if (!line) return { cls: 'warn', label: '清单无分片' };
+  let seg;
+  try { seg = new URL(line, target).href; } catch { return { cls: 'bad', label: '分片地址无效' }; }
+  // 主清单先落到 variant：最多跟一跳，避免无限递归。
+  for (let hop = 0; hop < 2; hop++) {
+    let r2, chunk;
     try {
-      const r2 = await fetch(segTarget, { headers: { Range: 'bytes=0-1023' }, signal: AbortSignal.timeout(PROBE_TIMEOUT) });
-      if (r2.body && r2.body.cancel) await r2.body.cancel().catch(() => {});
-      if (!r2.ok) return { cls: 'warn', label: `清单可用 · 分片 ${r2.status}`, detail: `${ms}ms` };
-      return { cls: 'ok', label: '可用', detail: `${res.status} · ${Date.now() - started}ms` };
+      r2 = await fetch(seg, { headers: { Range: 'bytes=0-1023' }, signal: AbortSignal.timeout(PROBE_TIMEOUT) });
+      chunk = await readHead(r2);
     } catch (err) {
-      return { cls: 'warn', label: '清单可用 · 分片不可达', detail: err.message };
+      return { cls: 'bad', label: '分片不可达', detail: err.message };
     }
+    const segType = (r2.headers.get('content-type') || '').toLowerCase();
+    if (!r2.ok) return { cls: 'bad', label: `分片 ${r2.status}`, detail: `${ms}ms` };
+    if (textLike(segType, chunk)) return { cls: 'bad', label: '分片返回错误页' };
+    if (!mediaBytes(chunk)) return { cls: 'bad', label: '分片不是视频数据', detail: `${chunk.length}B` };
+    if (nestedPlaylist(chunk)) {
+      const next = firstMediaLine(new TextDecoder().decode(chunk));
+      if (!next || hop === 1) return { cls: 'warn', label: '嵌套清单无分片' };
+      try { seg = new URL(next, seg).href; } catch { return { cls: 'bad', label: '嵌套分片地址无效' }; }
+      continue;
+    }
+    return { cls: 'ok', label: '可用', detail: `${res.status} · ${Date.now() - started}ms` };
   }
-  return { cls: 'ok', label: '可用', detail: `${res.status} · ${ms}ms` };
+  return { cls: 'bad', label: '分片探测未收敛' };
+}
+
+async function readHead(res) {
+  const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+  if (!reader) return new Uint8Array();
+  try {
+    const { value } = await reader.read();
+    return value ? value.slice(0, 4096) : new Uint8Array();
+  } finally {
+    try { await reader.cancel(); } catch (_) { /* 已读完 */ }
+  }
+}
+
+function firstMediaLine(text) {
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line && !line.startsWith('#')) return line;
+  }
+  return '';
+}
+
+function textLike(ctype, bytes) {
+  if (/text\/html|application\/json|text\/plain|text\/xml|application\/xml/i.test(ctype || '')) return true;
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 64));
+  return /^\s*(?:<!doctype|<html|\{|上游|代理|error|access denied|forbidden)/i.test(head);
+}
+
+function nestedPlaylist(bytes) {
+  return bytes.length >= 7 && new TextDecoder('latin1').decode(bytes.subarray(0, 7)) === '#EXTM3U';
+}
+
+// 只认真视频开头：MPEG-TS 同步字节、ISO-BMFF ftyp、WebM、ID3，或嵌套 m3u8 清单。
+function mediaBytes(bytes) {
+  const b = bytes;
+  if (!b || b.length < 8) return false;
+  if (b[0] === 0x47 && (b.length < 189 || b[188] === 0x47)) return true;
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return true;
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return true;
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return true;
+  return nestedPlaylist(b);
 }
 
 async function resolvePlayPage(url, depth = 0) {
@@ -764,6 +889,7 @@ async function play(item, href, stream) {
   $('#player-title').textContent = `${item.title} · ${ep?.label || ''}`;
   $('#player-status').textContent = `线路：${ep?.source || '默认'} · ${stream.type.toUpperCase()} · ${settings.playProxy ? '经 Pages 代理' : '直连'}`;
   modal('#modal-player', true);
+  enterCinema();
   const video = $('#video');
   const src = settings.playProxy ? assetUrl(stream.url, stream.referer || href) : stream.url;
   const saved = item.progress?.ep === playCtx.ep && item.progress?.dur > 0 ? item.progress.pos : 0;
@@ -841,6 +967,14 @@ for (const key of ['channel', 'sort', 'type', 'region', 'year']) {
   $(`#cat-${key}`).addEventListener('change', (e) => changeFilter(key, e.target.value));
 }
 $('#cat-reload').addEventListener('click', () => loadCatalog());
+$('#btn-block-preview').addEventListener('click', () => {
+  state.blockPreview = !state.blockPreview;
+  const btn = $('#btn-block-preview');
+  btn.classList.toggle('on', state.blockPreview);
+  btn.textContent = state.blockPreview ? '退出屏蔽预览' : '暂时恢复屏蔽';
+  render();
+  toast(state.blockPreview ? '已暂时显示被屏蔽的影片，点卡片上的「解除屏蔽」可撤销；刷新后恢复隐藏' : '已退出预览，屏蔽影片重新隐藏');
+});
 $('#page-prev').addEventListener('click', () => {
   if (state.pager?.prev || (state.pager?.current || 1) > 1) changeFilter('page', Math.max(1, (state.pager.current || 1) - 1));
 });
@@ -858,6 +992,7 @@ $('#btn-settings').addEventListener('click', () => {
   $('#set-tpls').value = settings.fallbacks.join('\n');
   $('#set-playproxy').checked = settings.playProxy;
   $('#set-result').classList.add('hidden');
+  renderSyncInfo();
   modal('#modal-settings', true);
 });
 $('#set-test').addEventListener('click', async () => {
@@ -875,7 +1010,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.44+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.45+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }
@@ -912,6 +1047,7 @@ $('#btn-sync').addEventListener('click', async () => {
     try {
       await syncMessage('connect');
       toast('已打开 Google 授权标签页，完成后再点一次「云端同步」');
+      setSyncStatus('等待 Google 授权');
       syncNeedsConnect = false;
       $('#btn-sync').textContent = '云端同步';
     } catch (err) { toast(`连接失败：${err.message}`); }
@@ -980,6 +1116,21 @@ async function blockCard(card) {
   if (!/^\d{1,32}$/.test(String(card.siteId || ''))) return toast('这部片没有站点编号，无法同步屏蔽');
   return commitBlock(String(card.siteId), card.title);
 }
+// 暂时恢复屏蔽：预览态里点卡片上的「解除屏蔽」，本地先放行，再写回同一份 v1 池操作日志。
+async function commitUnblock(siteId) {
+  if (!/^\d{1,32}$/.test(String(siteId || ''))) return toast('这部片没有站点编号，无法解除');
+  const local = store.data.overlays.blacklist.filter((x) => x.id !== String(siteId));
+  store.setBlocklist(local);
+  persist(); render();
+  toast('已暂时恢复，正在同步到共青春影院…');
+  try {
+    const res = await syncMessage('unblock', { siteId: String(siteId) });
+    if (Array.isArray(res.blacklist)) { store.setBlocklist(res.blacklist); store.write(); render(); }
+    toast('已解除屏蔽，两端用的是同一份名单');
+  } catch (err) {
+    toast(`本地已恢复，云端解除失败：${err.message}`);
+  }
+}
 $('#btn-blacklist').addEventListener('click', () => {
   const item = state.detail;
   if (!item || item.preview || !/^\d{1,32}$/.test(String(item.siteId || ''))) return;
@@ -995,7 +1146,8 @@ $('#btn-delete').addEventListener('click', () => {
   toast('已删除');
 });
 
-// 网页全屏：页面内铺满 + 真全屏；Esc 先交给浏览器退出全屏，别把播放器一起关掉。
+// 网页全屏：一点进播放器就铺满网页，并尝试升级成浏览器真全屏。
+// 自动触发时浏览器可能不给 requestFullscreen 用户手势，失败就保留 CSS 铺满态（错误当值处理，不弹错）。
 function leaveFullscreen() {
   try {
     if (!document.fullscreenElement) return;
@@ -1003,24 +1155,34 @@ function leaveFullscreen() {
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch (_) {}
 }
+function enterCinema() {
+  const m = $('#modal-player');
+  m.classList.add('cinema');
+  $('#btn-fullscreen').textContent = '退出全屏';
+  try {
+    const p = m.requestFullscreen?.();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        $('#btn-fullscreen').textContent = '网页全屏';
+        $('#player-status').textContent += ' · 浏览器未允许真全屏，已铺满网页';
+      });
+    }
+  } catch (_) {
+    $('#btn-fullscreen').textContent = '网页全屏';
+  }
+}
 function exitCinema() {
   $('#modal-player').classList.remove('cinema');
   $('#btn-fullscreen').textContent = '网页全屏';
   leaveFullscreen();
 }
 function toggleCinema() {
-  const m = $('#modal-player');
-  const on = m.classList.toggle('cinema');
-  $('#btn-fullscreen').textContent = on ? '退出全屏' : '网页全屏';
-  if (!on) return leaveFullscreen();
-  try {
-    const p = m.requestFullscreen?.();
-    if (p && typeof p.catch === 'function') p.catch(() => {});
-  } catch (_) {}
+  if ($('#modal-player').classList.contains('cinema')) exitCinema();
+  else enterCinema();
 }
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
 document.addEventListener('fullscreenchange', () => {
-  if (!document.fullscreenElement) exitCinema();
+  $('#btn-fullscreen').textContent = document.fullscreenElement ? '退出全屏' : '网页全屏';
 });
 
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => {
@@ -1036,6 +1198,8 @@ document.querySelectorAll('.modal').forEach((m) => m.addEventListener('click', (
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (document.fullscreenElement) return;
+  // 影院态下第一次 Esc 先退回普通面板，第二次才关播放器，避免误关。
+  if ($('#modal-player').classList.contains('cinema')) { exitCinema(); return; }
   if (!$('#modal-player').classList.contains('hidden')) closePlayer();
   document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
 });
@@ -1048,6 +1212,8 @@ sel.innerHTML = '<option value="">全部站点</option>' + Object.entries(SITES)
 $('#site-hints').innerHTML = `<div><b>内置频道</b> · <code>${GQC_ORIGIN}/vodshow/</code> · 共青春影院</div>`;
 
 ensureSW();
+initInfiniteScroll();
+renderSyncInfo();
 window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
 setTimeout(() => bridgeReadyResolve(), 1200);
 await bridgeReady;

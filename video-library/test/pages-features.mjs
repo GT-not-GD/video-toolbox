@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'pages');
 const app = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
+const html = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
+const css = await fs.readFile(path.join(ROOT, 'style.css'), 'utf8');
+const storeSource = await fs.readFile(path.join(ROOT, 'store.js'), 'utf8');
 
 // 抽取 app.js 里真正发出去的辅助函数源码来跑，不复制一份逻辑到测试里。
 const start = app.indexOf('// 并发上限固定的有界映射');
@@ -17,11 +21,16 @@ assert.ok(start > 0 && mid > start && probeStart > mid && end > probeStart, '未
 const helpers = app.slice(start, mid) + app.slice(probeStart, end);
 
 const TPL = 'https://proxy.example.net/proxy?url={url}&referer={referer}';
+// 与线上 assetUrl() 等价：探活走 __vtb__/asset（Service Worker 会把清单里的分片改写成同域地址）。
+const assetUrl = (target, referer = '') =>
+  'https://pages.example/__vtb__/asset?url=' + encodeURIComponent(target) +
+  (referer ? '&referer=' + encodeURIComponent(referer) : '');
 let calls = [];
 let rules = [];
 const ctx = {
-  console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number,
+  console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
   PROBE_TIMEOUT: 6000,
+  assetUrl,
   settings: { tpl: TPL, playProxy: true },
   fetch: async (url, opts) => {
     calls.push({ url, opts });
@@ -36,8 +45,10 @@ vm.runInContext(helpers, ctx, { filename: 'pages-app-helpers.js' });
 const episodeStats = vm.runInContext('episodeStats', ctx);
 const probeStream = vm.runInContext('probeStream', ctx);
 const mapLimit = vm.runInContext('mapLimit', ctx);
+const mediaBytes = vm.runInContext('mediaBytes', ctx);
+const firstMediaLine = vm.runInContext('firstMediaLine', ctx);
 
-// 5. 26 集 × 6 条线路 = 156 个链接，但集数是 26
+// 5. 26 集 × 6 条线路 = 156 个链接，但集数是 26；卡片上不再显示线路数。
 {
   const links = [];
   for (let ep = 1; ep <= 26; ep++) {
@@ -52,7 +63,7 @@ const mapLimit = vm.runInContext('mapLimit', ctx);
   assert.deepEqual(plain(episodeStats({})), { episodes: 0, sources: 0, links: 0 });
 }
 
-// 6. 逐条探活：并发上限、Range 请求、分类与 m3u8 分片探测
+// 6. 逐条探活：并发上限、真实分片字节、错误页与假 206 一律不算可用。
 {
   let active = 0, peak = 0;
   const out = await mapLimit(Array.from({ length: 9 }, (_, i) => i), 3, async (x) => {
@@ -67,37 +78,104 @@ const mapLimit = vm.runInContext('mapLimit', ctx);
 }
 {
   const href = 'https://gqc2.top/bofang/7-1-1.html';
-  const stream = (url, type = 'mp4') => ({ url, type, source: '线路1', referer: href });
+  const stream = (url, type = 'mp4') => ({ url, type, source: '页面脚本', referer: href });
+  // TS 分片：0 与 188 字节都是 0x47 同步字节；其余是典型「清单能取但播不了」的响应。
+  const ts = new Uint8Array(376); ts[0] = 0x47; ts[188] = 0x47;
+  const fmp4 = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+  const list = (seg) => `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n${assetUrl(seg)}\n`;
   const cases = [
     { match: 'good.mp4', body: 'video-bytes', type: 'video/mp4', status: 206 },
     { match: 'blocked.mp4', body: 'no', status: 403 },
     { match: 'page.mp4', body: '<!doctype html><html>验证页</html>', type: 'text/html' },
     { match: 'slow.mp4', throw: 'The operation was aborted due to timeout' },
-    { match: 'list.m3u8', body: '#EXTM3U\n#EXT-X-VERSION:3\nhttps://cdn.example.net/seg1.ts\n', type: 'application/vnd.apple.mpegurl' },
-    { match: 'seg1.ts', body: 'ts-bytes' },
+    { match: 'good.m3u8', body: list('https://cdn.example.net/good.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'good.ts', body: ts },
+    { match: 'html.m3u8', body: list('https://cdn.example.net/html.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'html.ts', body: '<!doctype html><html>错误页</html>', type: 'text/html' },
+    { match: 'fake.m3u8', body: list('https://cdn.example.net/fake.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'fake.ts', body: 'not-video-bytes-at-all' },
+    { match: 'denied.m3u8', body: list('https://cdn.example.net/denied.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'denied.ts', body: 'no', status: 403 },
+    { match: 'master.m3u8', body: '#EXTM3U\n' + assetUrl('https://cdn.example.net/variant.m3u8'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'variant.m3u8', body: list('https://cdn.example.net/good.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'fmp4.m3u8', body: list('https://cdn.example.net/init.mp4'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'init.mp4', body: fmp4 },
   ];
   rules = cases; calls = [];
   const good = await probeStream(stream('https://cdn.example.net/good.mp4'), href);
   assert.equal(good.cls, 'ok');
   assert.match(good.label, /可用/);
   assert.equal(calls[0].opts.headers.Range, 'bytes=0-8191');
-  assert.match(calls[0].url, /proxy\.example\.net/);
-
+  assert.match(calls[0].url, /__vtb__\/asset/, '探活必须复用播放通道');
   assert.equal((await probeStream(stream('https://cdn.example.net/blocked.mp4'), href)).label, '防盗链 403');
   assert.equal((await probeStream(stream('https://cdn.example.net/page.mp4'), href)).label, '返回网页（不是视频）');
   assert.equal((await probeStream(stream('https://cdn.example.net/slow.mp4'), href)).label, '超时');
 
-  const list = await probeStream(stream('https://cdn.example.net/list.m3u8', 'm3u8'), href);
-  assert.equal(list.cls, 'ok', JSON.stringify(list));
-  assert.ok(calls.some((c) => c.url.includes('seg1.ts')), 'm3u8 应探第一片分片');
+  const okList = await probeStream(stream('https://cdn.example.net/good.m3u8', 'm3u8'), href);
+  assert.equal(okList.cls, 'ok', JSON.stringify(okList));
+  assert.ok(calls.some((c) => c.url.includes('good.ts')), 'm3u8 应探第一片分片');
+  assert.equal((await probeStream(stream('https://cdn.example.net/html.m3u8', 'm3u8'), href)).label, '分片返回错误页');
+  assert.equal((await probeStream(stream('https://cdn.example.net/fake.m3u8', 'm3u8'), href)).label, '分片不是视频数据');
+  assert.equal((await probeStream(stream('https://cdn.example.net/denied.m3u8', 'm3u8'), href)).label, '分片 403');
+  assert.equal((await probeStream(stream('https://cdn.example.net/master.m3u8', 'm3u8'), href)).cls, 'ok', '主清单跟一跳到 variant');
+  assert.equal((await probeStream(stream('https://cdn.example.net/fmp4.m3u8', 'm3u8'), href)).cls, 'ok', 'fMP4 分片');
+  assert.equal(mediaBytes(new Uint8Array([0x47])), false, '不足 8 字节不算视频');
+  assert.equal(firstMediaLine('#EXTM3U\n#EXT-X-VERSION:3\n/a.ts\n'), '/a.ts');
 
-  rules = [
-    { match: 'list.m3u8', body: '#EXTM3U\nhttps://cdn.example.net/seg1.ts\n', type: 'application/vnd.apple.mpegurl' },
-    { match: 'seg1.ts', body: 'no', status: 403 },
-  ];
-  const segFail = await probeStream(stream('https://cdn.example.net/list.m3u8', 'm3u8'), href);
-  assert.equal(segFail.cls, 'warn');
-  assert.match(segFail.label, /分片 403/);
+  ctx.settings.playProxy = false;
+  assert.equal((await probeStream(stream('https://cdn.example.net/good.m3u8', 'm3u8'), href)).cls, 'untested');
+  ctx.settings.playProxy = true;
 }
 
-console.log('Pages 新功能通过：26 集与线路链接分开计数、地址探活状态/分片探测/并发上限、网页全屏与站内续看接线');
+// 7. 界面接线：继续观看上卡片、无限翻页、暂时恢复屏蔽、同步诊断、进场即网页全屏。
+{
+  assert.doesNotMatch(html, /id="continue"/, '顶部继续观看横条已删除');
+  assert.match(html, /id="scroll-sentinel"/);
+  assert.match(html, /id="btn-block-preview"/);
+  assert.match(html, /id="sync-info"/);
+  assert.match(css, /\.card-continue/);
+  assert.match(css, /\.blocked-preview/);
+  assert.match(app, /function renderLibrary\(\)/);
+  assert.doesNotMatch(app, /function renderContinue/);
+  assert.match(app, /class="card-continue"/);
+  assert.match(app, /function resumeEntry/);
+  assert.doesNotMatch(app, /\$\{episodeStats\(item\)\.sources\} 线路/);
+  assert.match(app, /episodeStats\(item\)\.episodes\} 集/);
+  assert.match(app, /async function loadCatalog\(append = false\)/);
+  assert.match(app, /loadCatalog\(true\)/);
+  assert.match(app, /function initInfiniteScroll/);
+  assert.match(app, /syncMessage\('unblock'/);
+  assert.match(app, /function commitUnblock/);
+  assert.match(app, /function renderSyncInfo/);
+  assert.match(app, /完成 · 已写入 Drive/);
+  assert.match(app, /function enterCinema/);
+  assert.match(app, /\n  enterCinema\(\);/);
+  assert.match(storeSource, /数组顺序也固定/);
+}
+
+// 8. 同步信息：规范摘要在 pull→applySync 反复跑后不抖动，避免每分钟重写一份 Drive 快照。
+{
+  const { Store } = await import('../pages/store.js');
+  const dom = (await import('jsdom')).JSDOM;
+  globalThis.localStorage = new dom('', { url: 'https://pages.example/' }).window.localStorage;
+  const { webcrypto } = await import('node:crypto');
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const store = new Store();
+  store.load();
+  const { item } = store.upsert({ site: 'gqc', siteId: '102611', title: '凡人修仙传', detailUrl: 'https://gqc2.top/neirong/102611.html', episodes: [] });
+  store.progress(item.id, { ep: 1, pos: 10, dur: 100 });
+  store.setBlocklist([{ id: '9002', title: '屏蔽片' }, { id: '102611', title: '凡人修仙传' }]);
+  const first = sha(JSON.stringify(store.syncDoc()));
+  const doc = JSON.parse(JSON.stringify(store.syncDoc()));
+  const pulled = {
+    library: { doc, digest: first },
+    blacklist: doc.overlays.blacklist.map(({ id, title }) => ({ id, title })),
+    progress: { entries: doc.overlays.progress, cleared: [] },
+  };
+  for (let i = 0; i < 3; i++) store.applySync(doc, pulled);
+  const second = sha(JSON.stringify(store.syncDoc()));
+  assert.equal(second, first, '反复 pull+applySync 后摘要必须稳定');
+}
+
+console.log('Pages 新功能通过：继续观看上卡片/去掉线路数、无限翻页与暂时恢复屏蔽、同步摘要稳定与诊断、严格分片探活、进场网页全屏');

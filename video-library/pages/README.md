@@ -1,29 +1,29 @@
 # 影片整理库 · GitHub Pages 静态版
 
-部署在 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`。打开就是**内置的共青春影院频道目录**，不用粘任何链接：选频道、排序、类型、地区、年代，翻页，点卡片看详情和选集，点集数直接播。想留的按「加入片库」，之后在「我的片库」里记状态、标签和续播进度。
+部署在 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`。打开就是**内置的共青春影院频道目录**，不用粘任何链接：选频道、排序、类型、地区、年代，向下滚动自动追加下一页（无限翻页），点卡片看详情和选集，点集数直接播。想留的按「加入片库」，之后在「我的片库」里记状态、标签和续播进度；继续观看只显示在下方的卡片上，卡片不再写「N 线路」。发现栏的「暂时恢复屏蔽」可临时显示被屏蔽的影片并逐条解除，刷新后恢复隐藏。
 
 GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后端三件事搬到浏览器：
 
 | 服务端版做的事 | Pages 版怎么做的 |
 | --- | --- |
-| 抓四站 HTML | **用户脚本桥**（工具箱 v3.35.44+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取；403 时让同站标签页回传已渲染 DOM 或用它自己的 `fetch` 接力，都没有就后台开一个真实标签页完成浏览器验证；最后才回落 CORS 代理模板 |
+| 抓两站 HTML | **用户脚本桥**（工具箱 v3.35.45+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取；403 时让同站标签页回传已渲染 DOM 或用它自己的 `fetch` 接力，都没有就后台开一个真实标签页完成浏览器验证；最后才回落 CORS 代理模板 |
 | HLS 代理 + m3u8 改写 + Referer | `sw.js`（Service Worker）拦截 `__vtb__/asset`，取上游并把分片/子列表/`#EXT-X-KEY URI` 改写成同域地址；hls.js 1.7.4 从 `vendor/hls.min.js` 本地加载 |
 | `data/library.json` 与导出恢复 | `localStorage` 的 `vtb_library_v1` + **Google Drive 自动同步**（同一条用户脚本桥，复用工具箱已有的 `drive.file` 授权） |
 
-共青春影院的 WAF 挡云厂商机房 IP 的 HTML 请求：`/robots.txt` 放行，`/vodshow/…`、`/neirong/…`、`/rss.xml` 经 Cloudflare Worker 一律 403。所以抓取必须走浏览器出口；云代理只用于 CDN/跨域播放器那些不受该 WAF 管的域名。用户脚本桥只允许四个影片站的域名，不会把浏览器当任意代理使。
+共青春影院的 WAF 挡云厂商机房 IP 的 HTML 请求：`/robots.txt` 放行，`/vodshow/…`、`/neirong/…`、`/rss.xml` 经 Cloudflare Worker 一律 403。所以抓取必须走浏览器出口；云代理只用于 CDN/跨域播放器那些不受该 WAF 管的域名。用户脚本桥只允许两个影片站的域名，不会把浏览器当任意代理使。
 
 `catalog.js` 负责内置目录：拼 URL、认卡片（含懒加载封面）、读分页与筛选链接。`lib/sites.js`、`lib/extract.js`、`lib/playlist.js` 由 `../tools/build-pages.mjs` 从 `../lib/*.mjs` 生成，与本地版共用站点规则和解析逻辑。改了 `lib/` 后跑 `node tools/build-pages.mjs` 再提交。
 
 ## 启动与验证
 
 1. 打开 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`（Pages 从 `main` 根目录发布，推上去后约 1 分钟生效），检查默认停在「发现」页。浏览器需 Chrome / Edge 等支持 Service Worker 的 HTTPS 环境；页面不再显示状态栏文案。
-2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.44+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。
+2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.45+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。
 3. 点「代理设置」→「测试代理」。检查第一行是 `✓ 用户脚本桥 → 共青春影院列表 N 字节，含影片链接`；后面 `✓ 主机名 → HTTP 200, N 字节` 是代理模板的探针（本仓库 README）。第一行不通时按下面「抓取通道与代理模板」排查。
-4. 回「发现」页，等列表出现。检查 `第 1 / 762 页 · 共 36569 个影片 · 本页 N 部` 这类计数，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则页面会写明失败原因。列表页用懒加载属性放封面，`catalog.js` 的 `pickCover()` 会读 `data-original`、`data-src`、背景图 `url(...)`；点开详情时用 `og:image` 回填卡片封面。
-5. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，或点「下一页」，检查卡片跟着换。
-6. 点一张卡片 → 检查详情抽屉出现简介、封面和选集按钮 → 点「第1集」→ 检查每条播放地址右边出现「可用 / 防盗链 403 / 超时 / 分片不可达」状态，第一条可用地址自动起播 → 点播放器右上角「网页全屏」检查铺满视口，Esc 只退出全屏不关播放器。
-7. 在详情抽屉点「加入片库」→ 检查该卡片出现 `✓ 已在片库`；切到「我的片库」→ 检查能改状态/标签，集数按不同集号统计（线路只算链接数）。「继续观看」里未在片库的记录点开也只在本页起播，不会跳原站。「发现」页每张卡片右下角有「屏蔽」，点一下卡片立刻消失，站点标签页同步后共青春影院也会隐藏它。
-8. 点顶部「云端同步」→ 检查 `云端同步完成：N 部 · 屏蔽 M 项 · 记录 K 条`；再去 Drive 的 `视频工具箱` 文件夹核对 `视频工具箱-影片整理库-全局-<摘要>.json`。首次没连接 Google 时按钮会变成「连接 Google」，点它完成授权后再点一次同步。
+4. 回「发现」页，等列表出现。检查 `已追加到第 1 / 762 页 · 共 36569 个影片 · 已加载 N 部` 这类计数；向下滚动到底会自动追加下一页，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则页面会写明失败原因。列表页用懒加载属性放封面，`catalog.js` 的 `pickCover()` 会读 `data-original`、`data-src`、背景图 `url(...)`；点开详情时用 `og:image` 回填卡片封面。
+5. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，检查卡片跟着换并从第 1 页重新无限追加；点「暂时恢复屏蔽」检查被屏蔽的影片带琥珀描边回来，点卡片上的「解除屏蔽」撤销，刷新后恢复隐藏。
+6. 点一张卡片 → 检查详情抽屉出现简介、封面和选集按钮 → 点「第1集」→ 检查每条播放地址右边出现「可用 / 分片 403 / 分片不是视频数据 / 超时」等状态，只有清单和分片都是真视频字节才算可用，第一条可用地址自动起播 → 播放器一点进去就铺满网页并尝试真全屏；Esc 第一次退回普通面板、第二次才关播放器。
+7. 在详情抽屉点「加入片库」→ 检查该卡片出现 `✓ 已在片库`；切到「我的片库」→ 检查能改状态/标签，卡片只写「N 集」，继续观看以卡片上的「▶ 继续观看 第 N 集」按钮出现（未在片库的观看记录也排成下方卡片），向下滚动继续加载更多卡片。点续看只在本页起播，不会跳原站。「发现」页每张卡片右下角有「屏蔽」，点一下卡片立刻消失，站点标签页同步后共青春影院也会隐藏它。
+8. 点顶部「云端同步」→ 检查 `云端同步完成：N 部 · 屏蔽 M 项 · 记录 K 条`；「代理设置」底部的「同步信息」会显示状态、上次同步时间、摘要前 16 位、本次是否写入 Drive 以及失败原因。两端一致时状态是「完成 · 两端一致」，Drive 不会每分钟被重写；再去 Drive 的 `视频工具箱` 文件夹核对 `视频工具箱-影片整理库-全局-<摘要前12位>.json`。首次没连接 Google 时按钮会变成「连接 Google」，点它完成授权后再点一次同步。
 
 内置目录是**只看不入库**：浏览和播放不写片库，只有「加入片库」才落 localStorage。
 
@@ -32,11 +32,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 复用工具箱设置抽屉「云端备份」里那次 Google 授权：`callback.html` 回调、`drive.file` 权限、令牌缓存与静默续期都在脚本里，Pages 页拿不到令牌；授权回调页连接成功后立即关闭，不再倒数 5 秒。模块 Q 在本页接受 `kind:'sync'` 消息，动作只有 `pull`、`push`、`block`、`unblock`、`progress`、`connect`；`PRIVATE_SYNC.ensureSession()` 返回的 `send()` 只能调 WORKER 里白名单命令，令牌从不进入网页 DOM。
 
 - `pull` 读三类云端快照，合并后回传：共青春影院 v1 池的**影片黑名单**（`vtb-sync-snapshot-v1` 操作日志，物化成 `{id,title}`）、全局**观看进度**（`vtb-progress-snapshot-v1`，与本机 `vtb_progress_v1` 按 `updatedAt`/墓碑合并）、以及最新的**整理库快照**（`vtb-library-snapshot-v1`，`appProperties.vtbLibrary=v1`，带 SHA-256 摘要校验）。
-- `push` 把 `store.syncDoc()` 的规范 JSON 文本发过去，页面按 UTF-8 字节算摘要，WORKER 重算并校验形状、摘要与规范顺序后才写盘，文件名 `视频工具箱-影片整理库-全局-<摘要前12位>.json`，随后清理同类型的旧快照（只留最新一份）。
+- `push` 把 `store.syncDoc()` 的规范 JSON 文本发过去，页面按 UTF-8 字节算摘要，WORKER 重算并校验形状、摘要与规范顺序后才写盘，文件名 `视频工具箱-影片整理库-全局-<摘要前12位>.json`，随后清理同类型的旧快照（只留最新一份）。`syncDoc()` 把条目、黑名单、叠加层的数组顺序也归一化：pull 回来的物化名单按编号排序、进度按 key 排序、`applySync()` 又会按时间重排，不做归一化会每轮算出不同摘要，于是每分钟重写一份新快照（看着就像同步失败）。只有本地摘要与 `pulled.library.digest` 不同才 push。
 - **屏蔽名单只有一份数据**：共青春影院 v1 池的 `vtb-sync-snapshot-v1` 操作日志（`actor/clock/id/kind/title`）。本页点「加入黑名单」发 `block`，模块 Q 追加一条 `add` op 写回 v1 池并唤醒站点标签页同步；站点上点屏蔽走同一个池，本页 `pull` 拿到的物化名单是权威值，整体替换本地缓存（站点解除屏蔽后本页也会恢复显示）。整理库快照里的 `overlays.blacklist` 只是缓存。
 - **观看记录也只有一份**：网页起播的进度发 `progress`，写回 `vtb_progress_v1` 与全局进度快照，站点标签页同步后「播放记录」立刻能见到；`overlays.progress` 让脚本的记录出现在「继续观看」，点开在站内起播。
 - 客户端把合并结果写进 `vtb_library_v1` 的 `overlays`：`blacklist` 按数字 `siteId` 隐藏「发现」卡片并挡住入库，`progress` 用于「继续观看」。条目按 `updatedAt` 后写胜，观看记录按 `updatedAt` 与墓碑合并。
-- 时机：启动时、本地改动落盘后 4 秒（去抖）、每 60 秒，以及手动点「云端同步」；自动同步至少间隔 30 秒，避免播放中反复读云端快照。同步失败保留本地库，只把错误写成 toast 或控制台警告，不会用脏数据覆盖。
+- 时机：启动时、本地改动落盘后 4 秒（去抖）、每 60 秒，以及手动点「云端同步」；自动同步至少间隔 30 秒，避免播放中反复读云端快照。同步失败保留本地库，把失败原因写进 `vtb_sync_v1` 的同步信息并显示 toast 或控制台警告，不会用脏数据覆盖。
 
 ## URL 规则（`catalog.js`）
 
@@ -52,11 +52,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 ## 抓取通道与代理模板
 
-`fetchViaProxy()` 的顺序：目标域名在四站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由同站标签页先试着回传当前页面 DOM，再用 `win.fetch(..., {credentials:'include'})` 与 GM 出口接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，12 秒超时）。全都不行时 `GM_openInTab` 后台开一个真实标签页，让浏览器自己完成 Cloudflare 验证，脚本等心跳后取现成 DOM，不去解挑战；同一域名 60 秒内只开一次。所以桥不通时先确认：工具箱已更新到 v3.35.44+、本页刷新过。
+`fetchViaProxy()` 的顺序：目标域名在两站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由同站标签页先试着回传当前页面 DOM，再用 `win.fetch(..., {credentials:'include'})` 与 GM 出口接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，12 秒超时）。全都不行时 `GM_openInTab` 后台开一个真实标签页，让浏览器自己完成 Cloudflare 验证，脚本等心跳后取现成 DOM，不去解挑战；同一域名 60 秒内只开一次。所以桥不通时先确认：工具箱已更新到 v3.35.45+、本页刷新过。
 
 模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。默认 `https://api.allorigins.win/raw?url={url}`，备用 `https://corsproxy.io/?url={url}` 与 `https://api.codetabs.com/v1/proxy?quest={url}`。公共代理不转发 Referer、会限流、常被目标站或代理自身拦截；2026-12-31 实测三个公共代理对共青春影院的 HTML 全不通，所以别指望它们做主通道。
 
-播放地址、m3u8、图片这些不在四站白名单内的 CDN 域名仍走代理模板，`sw.js` 会把 m3u8 改写成本域地址、hls.js 只与本站通信。要让这些稳定，部署 `worker.js`：
+播放地址、m3u8、图片这些不在两站白名单内的 CDN 域名仍走代理模板，`sw.js` 会把 m3u8 改写成本域地址、hls.js 只与本站通信。要让这些稳定，部署 `worker.js`：
 
 1. 在 Cloudflare Workers 新建 Worker，把 `worker.js` 全文粘进去，部署，记下 `https://xxx.yyy.workers.dev`。
 2. 在「代理设置」把第一个模板填成 `https://xxx.yyy.workers.dev/proxy?url={url}&referer={referer}`，备用模板清空。
@@ -68,7 +68,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 ## 数据与隐私
 
-库、黑名单、观看记录、代理设置、目录筛选状态和同步摘要都在本浏览器 localStorage；云端副本只写你自己的 Google Drive `视频工具箱` 文件夹（`drive.file` 权限，脚本只能读写自己创建的文件），由工具箱的 Google 授权控制，令牌存在脚本管理器存储里、不传给网页。清浏览器数据会从 Drive 快照重新拉回来。四站页面与视频流由浏览器经你配置的代理取回，代理运营方能看到请求。
+库、黑名单、观看记录、代理设置、目录筛选状态和同步摘要都在本浏览器 localStorage；云端副本只写你自己的 Google Drive `视频工具箱` 文件夹（`drive.file` 权限，脚本只能读写自己创建的文件），由工具箱的 Google 授权控制，令牌存在脚本管理器存储里、不传给网页。清浏览器数据会从 Drive 快照重新拉回来。两站页面与视频流由浏览器经你配置的代理取回，代理运营方能看到请求。
 
 ## 本地开发与测试
 
@@ -86,8 +86,8 @@ python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox
 
 ## 播放地址探活与集数口径
 
-`loadEpisode()` 解析出地址后并发上限 3、单条 6 秒超时逐条探活：带 `Range: bytes=0-8191` 取一小段（自建 Worker 会透传 Range），`m3u8` 额外探第一片分片。状态分「可用 / 防盗链 403 / 超时 / 返回网页 / 不是 m3u8 / 清单可用·分片不可达」，坏地址置灰但仍可手动点，自动播放只挑第一条「可用」。公共代理不处理带 `Range` 的预检请求时会显示「连接失败」，用 `worker.js` 作模板才准。
+`loadEpisode()` 解析出地址后并发上限 3、单条 6 秒超时逐条探活：请求走与播放完全相同的 `__vtb__/asset` 通道（`sw.js` 会把清单里的分片改写成同域地址），带 `Range: bytes=0-8191` 取一小段；`m3u8` 额外探第一片分片，主清单最多跟一跳到 variant。**HTTP 206 只说明清单能取**：分片还必须返回真视频字节（MPEG-TS 同步字节 `0x47`、fMP4 `ftyp`、WebM、ID3 或嵌套清单），网页/JSON 错误页、普通文本和假分片一律标成坏地址。状态分「可用 / 分片 403 / 分片返回错误页 / 分片不是视频数据 / 分片不可达 / 超时 / 防盗链 403」，坏地址置灰但仍可手动点，自动播放只挑第一条「可用」。
 
-集数与链接数分开：`episodeStats()` 按 `new Set(episodes.map(e => e.ep)).size` 算集数，按 `source` 算线路数，`episodes.length` 只是链接总数。一部 26 集、6 条线路的片在卡片上显示「26 集 · 6 线路」，详情里显示「26 集 / 156 个链接」，不再把 156 当集数。
+集数与链接数分开：`episodeStats()` 按 `new Set(episodes.map(e => e.ep)).size` 算集数，按 `source` 算线路数，`episodes.length` 只是链接总数。一部 26 集、6 条线路的片在卡片上只显示「26 集」，详情里显示「26 集 / 156 个链接」，不再把 156 当集数，也不在卡片上写线路数。
 
-「网页全屏」按钮给播放器加 `.cinema` 并 `requestFullscreen()`：面板铺满视口、控制条浮在画面上、video 用 `object-fit: contain` 铺满；`fullscreenchange` 同步按钮状态，关播放器时先退出全屏，Esc 先交给浏览器退出全屏而不关播放器。
+`play()` 一打开播放器就调 `enterCinema()`：加 `.cinema` 铺满视口（控制条浮在画面上、video 用 `object-fit: contain`），同时尝试 `requestFullscreen()`；自动起播时浏览器可能不给真全屏的手势，失败就保留 CSS 铺满态并在状态行注明。`fullscreenchange` 只同步按钮文字，不撤掉铺满态；「网页全屏」按钮可手动切换，关播放器时先退出全屏，影院态 Esc 第一次退回普通面板、第二次才关播放器，真全屏时 Esc 先交给浏览器。
