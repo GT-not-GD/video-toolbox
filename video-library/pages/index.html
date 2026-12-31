@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的影片整理库 · Pages 版</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="dot"></span><h1>我的影片整理库</h1><span class="sub">Pages 静态版 · 数据存本浏览器</span></div>
+  <div class="top-actions">
+    <button id="btn-import" class="primary">导入链接</button>
+    <button id="btn-settings">代理设置</button>
+    <button id="btn-export">导出</button>
+    <button id="btn-restore">恢复</button>
+  </div>
+</header>
+
+<div class="toolbar">
+  <input id="search" type="search" placeholder="搜片名 / 简介 / 标签…" autocomplete="off">
+  <select id="filter-site"><option value="">全部站点</option></select>
+  <select id="filter-status"><option value="">全部状态</option><option value="watching">在看</option><option value="planned">待看</option><option value="done">看完</option></select>
+  <select id="sort"><option value="updated">最近更新</option><option value="added">最近添加</option><option value="title">片名</option><option value="rating">评分</option></select>
+  <label class="check"><input id="only-fav" type="checkbox"> 只看收藏</label>
+  <span id="count" class="count"></span>
+</div>
+
+<div class="statusbar"><span id="sw-status">检查代理状态…</span><span id="proxy-status"></span></div>
+
+<section id="continue" class="continue hidden"><h2>继续观看</h2><div id="continue-list" class="continue-list"></div></section>
+<main id="grid" class="grid"></main>
+<div id="empty" class="empty hidden">
+  <p>库里还没有影片。</p>
+  <p class="dim">先在「代理设置」里测通抓取代理，再点「导入链接」粘贴四站影片详情/列表页地址。</p>
+</div>
+
+<div id="modal-settings" class="modal hidden">
+  <div class="panel">
+    <div class="panel-head"><h2>代理设置</h2><button class="close" data-close>×</button></div>
+    <div class="panel-body">
+      <p class="dim small">GitHub Pages 是静态托管，浏览器不能直接抓跨域页面。抓取和播放都经代理：模板里的 <code>{url}</code> 会被替换成目标地址，<code>{referer}</code> 是原站地址。自建 Worker 的源码在 <code>worker.js</code>。</p>
+      <label>抓取代理模板（第一个）</label>
+      <input id="set-tpl" spellcheck="false" placeholder="https://…/proxy?url={url}&amp;referer={referer}">
+      <label>备用模板（每行一个，按顺序重试）</label>
+      <textarea id="set-tpls" rows="3" spellcheck="false"></textarea>
+      <label class="check"><input id="set-playproxy" type="checkbox" checked> 播放与封面也走代理（Service Worker 改写 m3u8）</label>
+      <div class="row"><button id="set-test">测试代理</button><button id="set-reset">恢复默认</button></div>
+      <pre id="set-result" class="result hidden"></pre>
+      <div class="site-hints" id="site-hints"></div>
+    </div>
+    <div class="panel-foot"><button id="set-save" class="primary">保存</button><button data-close>关闭</button></div>
+  </div>
+</div>
+
+<div id="modal-import" class="modal hidden">
+  <div class="panel">
+    <div class="panel-head"><h2>导入链接</h2><button class="close" data-close>×</button></div>
+    <div class="panel-body">
+      <label>影片详情页地址（导入一部），或频道/列表页地址（批量导入）</label>
+      <input id="import-url" type="url" placeholder="https://…/detail/12345.html" spellcheck="false">
+      <label class="inline">列表页最多翻<input id="import-pages" type="number" min="1" max="20" value="1">页（每页最多 200 部）</label>
+      <pre id="import-result" class="result hidden"></pre>
+    </div>
+    <div class="panel-foot"><button id="import-run" class="primary">开始导入</button><button data-close>关闭</button></div>
+  </div>
+</div>
+
+<div id="modal-detail" class="modal hidden">
+  <div class="panel wide">
+    <div class="panel-head"><h2 id="detail-title">影片</h2><button class="close" data-close>×</button></div>
+    <div class="panel-body detail-body">
+      <div class="detail-main"><img id="detail-cover" alt=""><div id="detail-info"></div></div>
+      <div class="field-row">
+        <label>状态 <select id="detail-status"><option value="planned">待看</option><option value="watching">在看</option><option value="done">看完</option></select></label>
+        <label>评分 <select id="detail-rating"><option value="0">未评</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+        <label class="check"><input id="detail-fav" type="checkbox"> 收藏</label>
+      </div>
+      <label>标签（逗号分隔）<input id="detail-tags" placeholder="悬疑, 高分"></label>
+      <label>备注<textarea id="detail-notes" rows="3"></textarea></label>
+      <div class="ep-head"><h3>选集 <span id="ep-count"></span></h3><button id="btn-fetch-ep">重新解析选集</button></div>
+      <div id="ep-sources" class="ep-sources"></div>
+      <div id="ep-list" class="ep-list"></div>
+      <div id="stream-list" class="stream-list hidden"></div>
+    </div>
+    <div class="panel-foot">
+      <button id="btn-save-detail" class="primary">保存</button>
+      <button id="btn-blacklist">加入黑名单</button>
+      <button id="btn-delete" class="danger">删除</button>
+      <button data-close>关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-player" class="modal hidden">
+  <div class="panel player-panel">
+    <div class="panel-head"><h2 id="player-title">播放</h2><button class="close" data-close>×</button></div>
+    <div class="panel-body player-body">
+      <video id="video" controls playsinline></video>
+      <div id="player-status" class="player-status"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="vendor/hls.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

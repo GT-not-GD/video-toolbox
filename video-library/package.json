@@ -1,0 +1,17 @@
+{
+  "name": "video-library",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "个人影片整理库：从共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生导入片单与播放地址，本地统一观看",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test/run.mjs && node test/integration.mjs && node test/sw.mjs"
+  },
+  "dependencies": {
+    "hls.js": "1.7.4"
+  }
+}
