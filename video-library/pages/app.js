@@ -18,6 +18,7 @@ const SYNC_INTERVAL = 60000;
 const SYNC_DEBOUNCE = 4000;
 const SYNC_MIN_GAP = 30000;
 const PROBE_TIMEOUT = 6000, PROBE_CONCURRENCY = 3, PROGRESS_SYNC_GAP = 30000;
+const NEXT_LEAD = 60; // 距片尾 60 秒就开始在后台解析并预缓冲下一集
 const BRIDGE_HOSTS = [
   /^(?:www\.)?gqc2\.top$/i,
   /^(?:www\.)?ncat\d*\.(?:com|app)$/i,
@@ -30,10 +31,12 @@ const state = {
   view: 'catalog',
   cat: loadFilter(),
   cards: [], pager: null, filters: null, busy: false, error: '',
-  detail: null, detailIsLib: false, source: '', limit: 120,
+  detail: null, detailIsLib: false, source: '', episode: null, limit: 120,
   catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
+  nextPlan: null, prefetching: false, nextFailed: 0,
 };
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
+let playGen = 0, hintTimer = null;
 let probeRun = 0, lastProgressSyncAt = 0;
 let bridgeVersion = 0, syncing = false, syncNeedsConnect = false, syncTimer = null, lastSyncAt = 0;
 let syncMeta = loadSyncMeta();
@@ -467,10 +470,9 @@ function renderCatalog() {
 
 function filtered() {
   const q = $('#search').value.trim().toLowerCase();
-  const site = $('#filter-site').value, status = $('#filter-status').value;
+  const site = $('#filter-site').value;
   const hay = (x) => `${x.title} ${x.description || ''} ${(x.tags || []).join(' ')}`.toLowerCase();
-  const list = store.list().filter((x) =>
-    (!q || hay(x).includes(q)) && (!site || x.site === site) && (!status || x.status === status));
+  const list = store.list().filter((x) => (!q || hay(x).includes(q)) && (!site || x.site === site));
   const sort = $('#sort').value;
   list.sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'zh')
     : sort === 'added' ? b.addedAt - a.addedAt : b.updatedAt - a.updatedAt);
@@ -553,7 +555,7 @@ function resumeEntry(x, item) {
   if (it) {
     openDetail(it.id);
     const ep = it.episodes.find((e) => e.ep === x.ep) || it.episodes[0];
-    if (ep) setTimeout(() => loadEpisode(ep.href), 60);
+    if (ep) setTimeout(() => loadEpisode(ep), 60);
   } else if (/^\d{1,32}$/.test(String(x.siteId || ''))) {
     openContinue(x);
   } else toast('这条观看记录没有站点编号，无法续播');
@@ -579,7 +581,7 @@ async function openContinue(x) {
     const href = ep.href;
     item.progress = { ep: ep.ep || x.ep, pos: x.pos, dur: x.dur, updatedAt: x.updatedAt || 0 };
     openDetailItem(item, false);
-    await loadEpisode(href);
+    await loadEpisode(ep);
   } catch (err) {
     toast(`继续观看失败：${err.message}`);
   }
@@ -644,7 +646,7 @@ function previewItem(card, meta, parsed) {
     description: meta.description || card.note, meta: meta.meta || {},
     origin: parsed.origin, detailUrl: parsed.canonical,
     hex: '', prefix: '', episodes: meta.episodes || [], streams: {},
-    status: 'planned', tags: [],
+    tags: [],
     progress: { ep: 1, pos: 0, dur: 0, updatedAt: 0 },
     addedAt: now, updatedAt: now, preview: true,
   };
@@ -672,8 +674,10 @@ function openDetail(id) {
 
 function openDetailItem(item, isLib) {
   probeRun++;
+  const sameItem = state.detail?.id === item.id;
   state.detail = item;
   state.detailIsLib = isLib;
+  state.episode = sameItem ? state.episode : null;
   document.querySelectorAll('.lib-only').forEach((n) => { n.hidden = !isLib; });
   $('#btn-add-library').classList.toggle('hidden', isLib);
   $('#detail-title').textContent = item.title;
@@ -687,11 +691,11 @@ function openDetailItem(item, isLib) {
     <div class="kv">${esc(siteName(item.site))} · ${esc(item.meta?.year || '')} ${esc(item.meta?.category || '')} ${esc(item.meta?.region || '')} · ${episodeStats(item).episodes} 集 / ${episodeStats(item).links} 个链接</div>
     <div class="kv"><a href="${esc(item.detailUrl)}" target="_blank" rel="noopener noreferrer">原站详情页 ↗</a> · ${isLib ? `加入 ${new Date(item.addedAt).toLocaleString('zh-CN')}` : '尚未加入片库'}</div>
     <div class="desc">${esc(item.description || '暂无简介')}</div>`;
-  $('#detail-status').value = item.status;
   $('#detail-tags').value = (item.tags || []).join(', ');
   $('#stream-list').classList.add('hidden');
-  state.source = '';
+  if (!sameItem) state.source = '';
   renderEpisodes();
+  renderPlayerEpisodes();
   modal('#modal-detail', true);
 }
 
@@ -711,14 +715,71 @@ function renderEpisodes() {
   box.replaceChildren();
   for (const ep of eps) {
     const btn = document.createElement('button');
-    btn.textContent = ep.label;
+    btn.textContent = ep.label || `第${ep.ep}集`;
     btn.title = ep.href;
     if (ep.ep < (item.progress?.ep || 1)) btn.classList.add('watched');
-    if (ep.ep === (item.progress?.ep || 1)) btn.classList.add('current');
-    btn.addEventListener('click', () => loadEpisode(ep.href));
+    if (ep.href === state.episode?.href || (!state.episode && ep.ep === (item.progress?.ep || 1))) btn.classList.add('current');
+    btn.addEventListener('click', () => loadEpisode(ep));
     box.appendChild(btn);
   }
   if (!eps.length) box.innerHTML = '<span class="dim">暂无选集链接，点「重新解析选集」从原站重抓。</span>';
+}
+
+// 选集一律以「选中的那一集」对象为准：播放地址反查曾把不同线路/相对地址错配到第 1 集。
+function findEpisode(item, ref) {
+  if (!item) return null;
+  const eps = item.episodes || [];
+  if (ref && typeof ref === 'object') {
+    if (eps.includes(ref)) return ref;
+    if (ref.href) { const hit = eps.find((e) => e.href === ref.href); if (hit) return hit; }
+    if (ref.ep) return eps.find((e) => e.ep === ref.ep && (!ref.source || (e.source || '默认') === ref.source))
+      || eps.find((e) => e.ep === ref.ep) || null;
+    return null;
+  }
+  const href = String(ref || '');
+  let hit = eps.find((e) => e.href === href);
+  if (hit) return hit;
+  try {
+    const parsed = parseSiteUrl(href);
+    if (parsed?.kind === 'play') hit = eps.find((e) => e.ep === parsed.ep && (e.sid || '') === (parsed.sid || ''))
+      || eps.find((e) => e.ep === parsed.ep);
+  } catch (_) { /* 不是站内播放地址 */ }
+  return hit || null;
+}
+
+function episodeSequence(item, ep) {
+  const source = ep?.source || state.source || '默认';
+  const list = (item?.episodes || []).filter((e) => (e.source || '默认') === source);
+  const base = list.length ? list : (item?.episodes || []);
+  const byEp = new Map();
+  for (const e of base) if (!byEp.has(e.ep)) byEp.set(e.ep, e);
+  return [...byEp.values()].sort((a, b) => a.ep - b.ep);
+}
+function nextEpisode(item, ep) {
+  if (!item || !ep) return null;
+  return episodeSequence(item, ep).find((e) => e.ep > ep.ep) || null;
+}
+function renderPlayerEpisodes() {
+  const box = $('#player-episodes');
+  if (!box) return;
+  const item = playCtx?.item || state.detail;
+  const ep = playCtx?.ep || state.episode;
+  const seq = episodeSequence(item, ep);
+  const head = document.createElement('div');
+  head.className = 'pe-head';
+  head.textContent = `选集 · 本线路 ${seq.length} 集`;
+  box.replaceChildren(head);
+  for (const e of seq) {
+    const b = document.createElement('button');
+    b.textContent = e.label || `第${e.ep}集`;
+    b.title = e.href;
+    if (e.href === ep?.href || e.ep === ep?.ep) b.classList.add('on');
+    b.addEventListener('click', () => {
+      box.classList.add('hidden');
+      loadEpisode(e);
+    });
+    box.appendChild(b);
+  }
 }
 
 // 逐条探活：走与播放完全相同的 __vtb__/asset 通道，m3u8 再探第一片分片。
@@ -840,81 +901,281 @@ async function resolveEpisode(item, href) {
   return out.streams;
 }
 
-async function loadEpisode(href) {
-  const item = state.detail;
-  if (!item) return;
-  const box = $('#stream-list'), run = ++probeRun;
+// 解析 + 探活一次搞定：返回选好的线路，供「点集即播」与「后台预取下一集」共用。
+async function resolveAndProbe(ep, item = state.detail) {
+  if (!item || !ep) return null;
+  const streams = await resolveEpisode(item, ep.href);
+  const results = await mapLimit(streams, PROBE_CONCURRENCY, (s) => probeStream(s, ep.href));
+  const first = results.findIndex((r) => r.cls === 'ok' || r.cls === 'untested');
+  return { item, ep, streams, results, best: first >= 0 ? streams[first] : null, at: Date.now() };
+}
+
+function renderStreamList(plan) {
+  const box = $('#stream-list');
   box.classList.remove('hidden');
-  box.innerHTML = '<span class="dim">正在解析播放地址…</span>';
+  box.replaceChildren();
+  const info = document.createElement('div');
+  info.className = 'dim';
+  info.textContent = plan.streams.length
+    ? `${plan.ep.label || `第${plan.ep.ep}集`}：找到 ${plan.streams.length} 条播放地址，可用 ${plan.results.filter((r) => r.cls === 'ok').length} 条`
+    : '没解析出播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
+  box.appendChild(info);
+  plan.streams.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.className = 'stream-row';
+    const r = plan.results[i] || { cls: 'warn', label: '未知' };
+    b.append(`[${s.type.toUpperCase()}] ${s.source} · ${s.url}`,
+      Object.assign(document.createElement('span'), {
+        className: `probe ${r.cls}`,
+        textContent: `${r.cls === 'ok' || r.cls === 'untested' ? '✓' : '✗'} ${r.label}${r.detail ? ` · ${r.detail}` : ''}`,
+      }));
+    if (r.cls !== 'ok' && r.cls !== 'untested') b.classList.add('probe-bad');
+    b.addEventListener('click', () => play(plan.item, plan.ep, s, plan));
+    box.appendChild(b);
+  });
+}
+
+async function loadEpisode(ref, { autoPlay = true } = {}) {
+  const item = state.detail;
+  const ep = findEpisode(item, ref);
+  if (!ep) {
+    toast('选集失败：这一集没有对应的播放链接，可点「重新解析选集」');
+    return null;
+  }
+  state.episode = ep;
+  state.source = ep.source || state.source;
+  renderEpisodes(); renderPlayerEpisodes();
+  const run = ++probeRun;
+  const box = $('#stream-list');
+  box.classList.remove('hidden');
+  box.innerHTML = `<span class="dim">正在解析${esc(ep.label || `第 ${ep.ep} 集`)}的播放地址…</span>`;
   try {
-    const streams = await resolveEpisode(item, href);
-    if (run !== probeRun) return;
-    box.replaceChildren();
-    const info = document.createElement('div');
-    info.className = 'dim';
-    info.textContent = streams.length ? `找到 ${streams.length} 条播放地址，正在逐条测试…` : '没解析出播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
-    box.appendChild(info);
-    const rows = streams.map((s) => {
-      const b = document.createElement('button');
-      b.className = 'stream-row';
-      b.append(`[${s.type.toUpperCase()}] ${s.source} · ${s.url}`,
-        Object.assign(document.createElement('span'), { className: 'probe testing', textContent: '测试中…' }));
-      b.addEventListener('click', () => play(item, href, s));
-      box.appendChild(b);
-      return { s, b };
-    });
-    if (!rows.length) return;
-    const results = await mapLimit(rows, PROBE_CONCURRENCY, async ({ s, b }) => {
-      const r = await probeStream(s, href);
-      if (run !== probeRun) return r;
-      const tag = b.querySelector('.probe');
-      tag.className = `probe ${r.cls}`;
-      tag.textContent = `${r.cls === 'ok' ? '✓' : '✗'} ${r.label}${r.detail ? ` · ${r.detail}` : ''}`;
-      if (r.cls !== 'ok' && r.cls !== 'untested') b.classList.add('probe-bad');
-      return r;
-    });
-    if (run !== probeRun) return;
-    info.textContent = `找到 ${streams.length} 条播放地址，可用 ${results.filter((r) => r.cls === 'ok').length} 条`;
-    const first = results.findIndex((r) => r.cls === 'ok' || r.cls === 'untested');
-    if (first >= 0) play(item, href, rows[first].s);
+    const plan = await resolveAndProbe(ep);
+    if (run !== probeRun) return null;
+    renderStreamList(plan);
+    if (!plan.best) {
+      playerHint(`${ep.label || `第${ep.ep}集`} 没有可用线路，可在「选集」里换一集或换线路`);
+      return plan;
+    }
+    if (autoPlay) play(plan.item, plan.ep, plan.best, plan);
+    return plan;
   } catch (err) {
-    box.innerHTML = `<span class="dim">解析失败：${esc(err.message)}</span>`;
+    if (run !== probeRun) return null;
+    box.replaceChildren();
+    const msg = document.createElement('div');
+    msg.className = 'dim';
+    msg.textContent = `${ep.label || `第${ep.ep}集`} 解析失败：${err.message}`;
+    const retry = document.createElement('button');
+    retry.textContent = '重试这一集';
+    retry.addEventListener('click', () => loadEpisode(ep));
+    box.append(msg, retry);
+    playerHint(`解析失败：${err.message}（可点「选集」换集）`);
+    return null;
   }
 }
 
-async function play(item, href, stream) {
-  closePlayer();
-  const ep = item.episodes.find((e) => e.href === href);
-  playCtx = { item, href, ep: ep?.ep || 1, stream };
-  $('#player-title').textContent = `${item.title} · ${ep?.label || ''}`;
-  $('#player-status').textContent = `线路：${ep?.source || '默认'} · ${stream.type.toUpperCase()} · ${settings.playProxy ? '经 Pages 代理' : '直连'}`;
-  modal('#modal-player', true);
-  enterCinema();
-  const video = $('#video');
-  const src = settings.playProxy ? assetUrl(stream.url, stream.referer || href) : stream.url;
-  const saved = item.progress?.ep === playCtx.ep && item.progress?.dur > 0 ? item.progress.pos : 0;
-  video.addEventListener('loadedmetadata', () => {
-    if (saved > 5 && Number.isFinite(video.duration)) video.currentTime = Math.min(saved, video.duration - 2);
-    video.play().catch(() => { $('#player-status').textContent += ' · 点播放键开始'; });
-  }, { once: true });
-  if (stream.type === 'm3u8' && window.Hls?.isSupported()) {
+function playerHint(text, ms = 4200) {
+  const el = $('#player-hint');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('hidden');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+// 唯一的播放器控制：网页内铺满由 enterCinema 负责，浏览器真全屏只在用户点同一个按钮时才申请。
+function enterCinema() {
+  $('#modal-player').classList.add('cinema');
+  syncFullscreenButton();
+}
+function syncFullscreenButton() {
+  const on = $('#modal-player').classList.contains('cinema') || !!document.fullscreenElement;
+  $('#btn-fullscreen').textContent = on ? '退出全屏' : '网页全屏';
+}
+// 网页内铺满的进入与退出都在同一个按钮上，且不再自己申请浏览器真全屏：
+// 想用真全屏就点视频原生控制条里的全屏按钮，fullscreenchange 会把两种状态绑在一起。
+function toggleCinema() {
+  if ($('#modal-player').classList.contains('cinema')) exitCinema();
+  else enterCinema();
+}
+function leaveFullscreen() {
+  try {
+    if (!document.fullscreenElement) return;
+    const p = document.exitFullscreen?.();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch (_) {}
+}
+function exitCinema() {
+  $('#modal-player').classList.remove('cinema');
+  syncFullscreenButton();
+  leaveFullscreen();
+}
+document.addEventListener('fullscreenchange', () => {
+  // 视频原生全屏按钮进入时保持网页内铺满；Esc 退出真全屏时把铺满态一起收掉。
+  if (document.fullscreenElement) enterCinema();
+  else if ($('#modal-player').classList.contains('cinema')) exitCinema();
+  syncFullscreenButton();
+});
+
+async function attachMedia(video, src, type, gen) {
+  if (type === 'm3u8' && window.Hls?.isSupported()) {
     await ensureSW();
-    hls = new window.Hls({ enableWorker: true, maxBufferLength: 30 });
-    hls.on(window.Hls.Events.ERROR, (_e, data) => {
-      if (data.fatal) $('#player-status').textContent = `播放出错：${data.type} / ${data.details}`;
+    if (!playCtx || playCtx.gen !== gen) return; // 等待 Service Worker 时播放器已被关掉
+    const inst = new window.Hls({ enableWorker: true, maxBufferLength: 30 });
+    hls = inst;
+    inst.on(window.Hls.Events.ERROR, (_e, data) => {
+      if (data.fatal && playCtx?.gen === gen) onPlaybackError(`${data.type} / ${data.details}`);
     });
-    hls.loadSource(src);
-    hls.attachMedia(video);
-  } else if (stream.type === 'm3u8' && video.canPlayType('application/vnd.apple.mpegurl')) {
+    inst.loadSource(src);
+    inst.attachMedia(video);
+  } else if (type === 'm3u8' && video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = src;
-  } else if (stream.type === 'm3u8') {
-    $('#player-status').textContent = '当前浏览器不支持 HLS 播放，换 Chrome / Edge 试试';
+  } else if (type === 'm3u8') {
+    playerHint('当前浏览器不支持 HLS 播放，换 Chrome / Edge 试试');
   } else {
     video.src = src;
   }
+}
+
+function play(item, ep, stream, plan = null, tried = new Set()) {
+  if (!item || !ep || !stream) return;
+  stopPlayback();
+  const number = Math.max(1, parseInt(ep.ep, 10) || 1);
+  tried = new Set(tried); tried.add(stream.url);
+  const saved = item.progress?.ep === number && item.progress?.dur > 0 ? item.progress.pos : 0;
+  playCtx = { item, ep, number, href: ep.href, stream, plan, tried, saved, gen: ++playGen };
+  state.episode = ep;
+  state.source = ep.source || state.source;
+  $('#player-title').textContent = `${item.title} · ${ep.label || `第${number}集`}`;
+  modal('#modal-player', true);
+  enterCinema();
+  const video = $('#video');
+  video.addEventListener('loadedmetadata', onLoadedMetadata, { once: true });
+  video.addEventListener('ended', onEnded);
+  video.addEventListener('timeupdate', onTimeUpdate);
+  video.addEventListener('error', onVideoError);
+  video.addEventListener('pause', saveProgress);
+  const src = settings.playProxy ? assetUrl(stream.url, stream.referer || ep.href) : stream.url;
+  state.nextFailed = 0;
+  attachMedia(video, src, stream.type, playCtx.gen).catch((err) => playerHint(`起播失败：${err.message}`));
   clearInterval(progressTimer);
   progressTimer = setInterval(saveProgress, 10000);
-  video.addEventListener('pause', saveProgress);
+  renderEpisodes(); renderPlayerEpisodes();
+}
+
+function onLoadedMetadata() {
+  if (!playCtx) return;
+  const video = $('#video');
+  if (playCtx.saved > 5 && Number.isFinite(video.duration)) video.currentTime = Math.min(playCtx.saved, video.duration - 2);
+  const p = video.play();
+  if (p && typeof p.catch === 'function') p.catch(() => playerHint('点播放键开始'));
+}
+
+function onVideoError() {
+  const v = $('#video');
+  onPlaybackError(v.error ? `视频错误 ${v.error.code}` : '视频加载失败');
+}
+function onPlaybackError(msg) {
+  const ctx = playCtx;
+  if (!ctx) return;
+  const pool = ctx.plan?.streams || [];
+  // 出错先在本集的其余线路里自动换一条；全试过才提示并打开选集抽屉，不再退回第 1 集。
+  const next = pool.find((s) => !ctx.tried.has(s.url));
+  if (next) {
+    playerHint(`播放出错（${msg}），自动换线路…`);
+    play(ctx.item, ctx.ep, next, ctx.plan, ctx.tried);
+    return;
+  }
+  playerHint(`播放出错：${msg} · 可点「选集」换集或「下一集」`);
+  togglePlayerEpisodes(true);
+}
+
+function onTimeUpdate() {
+  const v = $('#video');
+  if (!playCtx || !Number.isFinite(v.duration) || v.duration <= 0) return;
+  const left = v.duration - v.currentTime;
+  if (left > 0 && left <= NEXT_LEAD) prefetchNext();
+}
+
+// 后台预取：快到片尾时把下一集的播放地址解析 + 探活 + 预缓冲做完，片尾直接接上。
+async function prefetchNext() {
+  if (!playCtx || state.prefetching || state.nextPlan || Date.now() - state.nextFailed < 20000) return;
+  const next = nextEpisode(playCtx.item, playCtx.ep);
+  if (!next) return;
+  const gen = playCtx.gen;
+  state.prefetching = true;
+  try {
+    const plan = await resolveAndProbe(next, playCtx.item);
+    if (!playCtx || playCtx.gen !== gen || !plan?.best) { state.nextFailed = Date.now(); return; }
+    warmNext(plan);
+    state.nextPlan = plan;
+    $('#btn-next-ep').classList.add('ready');
+    playerHint(`下一集 ${plan.ep.label || `第${plan.ep.ep}集`} 已后台就绪`);
+  } catch (err) {
+    state.nextFailed = Date.now();
+    console.warn('下一集预加载失败：', err.message);
+  } finally { state.prefetching = false; }
+}
+
+function warmNext(plan) {
+  try {
+    const src = settings.playProxy ? assetUrl(plan.best.url, plan.best.referer || plan.ep.href) : plan.best.url;
+    const hidden = document.createElement('video');
+    hidden.preload = 'auto'; hidden.muted = true; hidden.playsInline = true;
+    hidden.style.display = 'none';
+    document.body.appendChild(hidden);
+    if (plan.best.type === 'm3u8' && window.Hls?.isSupported()) {
+      const h = new window.Hls({ enableWorker: true, maxBufferLength: 8, maxMaxBufferLength: 16 });
+      h.loadSource(src); h.attachMedia(hidden);
+      plan.preload = { hls: h, video: hidden };
+    } else {
+      hidden.src = src; hidden.load();
+      plan.preload = { hls: null, video: hidden };
+    }
+  } catch (_) { /* 预缓冲失败不影响片尾自动播放 */ }
+}
+
+function clearNextPlan() {
+  const plan = state.nextPlan;
+  if (plan?.preload) {
+    try { plan.preload.hls?.destroy(); } catch (_) {}
+    try { plan.preload.video?.remove?.(); } catch (_) {}
+    plan.preload = null;
+  }
+  state.nextPlan = null;
+  $('#btn-next-ep').classList.remove('ready');
+}
+
+function onEnded() {
+  if (!playCtx) return;
+  saveProgress();
+  const plan = state.nextPlan;
+  if (plan && plan.ep.ep > playCtx.number) { playPrepared(plan); return; }
+  playNext();
+}
+function playPrepared(plan) {
+  const { item, ep, best } = plan;
+  clearNextPlan();
+  play(item, ep, best, plan);
+  playerHint(`已无缝衔接 ${ep.label || `第${ep.ep}集`}`);
+}
+async function playNext() {
+  if (!playCtx) return;
+  const next = nextEpisode(playCtx.item, playCtx.ep);
+  if (!next) { playerHint('已经是最后一集'); renderPlayerEpisodes(); return; }
+  const plan = state.nextPlan && state.nextPlan.ep.ep === next.ep ? state.nextPlan : null;
+  if (plan) return playPrepared(plan);
+  playerHint(`正在自动解析并播放 ${next.label || `第${next.ep}集`}…`);
+  state.episode = next;
+  state.source = next.source || state.source;
+  renderEpisodes(); renderPlayerEpisodes();
+  await loadEpisode(next);
+}
+function togglePlayerEpisodes(force = null) {
+  const box = $('#player-episodes');
+  const show = force === null ? box.classList.contains('hidden') : force;
+  if (show) renderPlayerEpisodes();
+  box.classList.toggle('hidden', !show);
 }
 
 function saveProgress() {
@@ -922,14 +1183,14 @@ function saveProgress() {
   const video = $('#video');
   if (!Number.isFinite(video.currentTime) || video.currentTime < 1) return;
   const item = playCtx.item;
-  const input = { ep: playCtx.ep, pos: video.currentTime, dur: video.duration || 0 };
+  const input = { ep: playCtx.number, pos: video.currentTime, dur: video.duration || 0 };
   if (store.get(item.id)) {
     if (store.progress(item.id, input)) persist();
   } else {
     const key = makeKey(item.title);
     if (!key || !/^\d{1,32}$/.test(String(item.siteId || ''))) return;
     const entry = {
-      key, title: item.title.slice(0, 200), ep: playCtx.ep,
+      key, title: item.title.slice(0, 200), ep: playCtx.number,
       pos: Math.round(input.pos), dur: Math.round(input.dur),
       site: item.site || 'gqc', siteId: String(item.siteId), updatedAt: Date.now(),
     };
@@ -945,18 +1206,30 @@ function saveProgress() {
   }
 }
 
-function closePlayer() {
-  exitCinema();
+function stopPlayback() {
   clearInterval(progressTimer);
   progressTimer = null;
-  saveProgress();
-  playCtx = null;
   const video = $('#video');
+  video.removeEventListener('loadedmetadata', onLoadedMetadata);
+  video.removeEventListener('ended', onEnded);
+  video.removeEventListener('timeupdate', onTimeUpdate);
+  video.removeEventListener('error', onVideoError);
+  video.removeEventListener('pause', saveProgress);
   video.pause();
   video.removeAttribute('src');
   video.load();
   if (hls) { hls.destroy(); hls = null; }
+  clearNextPlan();
+}
+
+function closePlayer() {
+  saveProgress();
+  stopPlayback();
+  playCtx = null;
+  exitCinema();
   modal('#modal-player', false);
+  $('#player-episodes').classList.add('hidden');
+  renderEpisodes();
 }
 
 // ── 事件绑定 ────────────────────────────────────────────────────────────────
@@ -985,7 +1258,7 @@ $('#page-go').addEventListener('click', () => changeFilter('page', $('#page-jump
 $('#page-jump').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#page-go').click(); });
 
 $('#search').addEventListener('input', () => { state.limit = 120; render(); });
-for (const id of ['#filter-site', '#filter-status', '#sort']) $(id).addEventListener('change', () => { state.limit = 120; render(); });
+for (const id of ['#filter-site', '#sort']) $(id).addEventListener('change', () => { state.limit = 120; render(); });
 
 $('#btn-settings').addEventListener('click', () => {
   $('#set-tpl').value = settings.tpl;
@@ -1072,7 +1345,6 @@ $('#btn-add-library').addEventListener('click', () => {
 $('#btn-save-detail').addEventListener('click', () => {
   if (!state.detail) return;
   const item = store.patch(state.detail.id, {
-    status: $('#detail-status').value,
     tags: $('#detail-tags').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
   });
   if (!item) return;
@@ -1091,7 +1363,8 @@ $('#btn-fetch-ep').addEventListener('click', async () => {
     for (const ep of meta.episodes) if (!known.has(ep.href)) state.detail.episodes.push(ep);
     if (store.get(state.detail.id)) persist();
     state.source = '';
-    renderEpisodes(); render();
+    state.episode = null;
+    renderEpisodes(); renderPlayerEpisodes(); render();
     const st = episodeStats(state.detail);
     toast(`重抓完成：${st.episodes} 集 / ${st.links} 个链接`);
   } catch (err) { toast(err.message); }
@@ -1146,44 +1419,9 @@ $('#btn-delete').addEventListener('click', () => {
   toast('已删除');
 });
 
-// 网页全屏：一点进播放器就铺满网页，并尝试升级成浏览器真全屏。
-// 自动触发时浏览器可能不给 requestFullscreen 用户手势，失败就保留 CSS 铺满态（错误当值处理，不弹错）。
-function leaveFullscreen() {
-  try {
-    if (!document.fullscreenElement) return;
-    const p = document.exitFullscreen?.();
-    if (p && typeof p.catch === 'function') p.catch(() => {});
-  } catch (_) {}
-}
-function enterCinema() {
-  const m = $('#modal-player');
-  m.classList.add('cinema');
-  $('#btn-fullscreen').textContent = '退出全屏';
-  try {
-    const p = m.requestFullscreen?.();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        $('#btn-fullscreen').textContent = '网页全屏';
-        $('#player-status').textContent += ' · 浏览器未允许真全屏，已铺满网页';
-      });
-    }
-  } catch (_) {
-    $('#btn-fullscreen').textContent = '网页全屏';
-  }
-}
-function exitCinema() {
-  $('#modal-player').classList.remove('cinema');
-  $('#btn-fullscreen').textContent = '网页全屏';
-  leaveFullscreen();
-}
-function toggleCinema() {
-  if ($('#modal-player').classList.contains('cinema')) exitCinema();
-  else enterCinema();
-}
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
-document.addEventListener('fullscreenchange', () => {
-  $('#btn-fullscreen').textContent = document.fullscreenElement ? '退出全屏' : '网页全屏';
-});
+$('#btn-next-ep').addEventListener('click', () => playNext());
+$('#btn-player-episodes').addEventListener('click', () => togglePlayerEpisodes());
 
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => {
   const m = b.closest('.modal');

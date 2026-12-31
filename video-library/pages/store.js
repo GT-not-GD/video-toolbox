@@ -3,7 +3,6 @@ import { makeKey } from './lib/sites.js';
 // Pages 版没有后端：整库存 localStorage，云端副本由用户脚本桥写进 Google Drive。
 export const SYNC_SCHEMA = 'vtb-library-snapshot-v1';
 const KEY = 'vtb_library_v1';
-const VALID_STATUS = new Set(['planned', 'watching', 'done']);
 const MAX_ITEMS = 5000, MAX_BLACKLIST = 20000, MAX_PROGRESS = 2000;
 
 function emptyOverlays() { return { blacklist: [], progress: [] }; }
@@ -40,11 +39,11 @@ export function validateSyncDoc(doc) {
 
 function stamp(x) { return Number.isFinite(x?.updatedAt) ? x.updatedAt : (Number.isFinite(x?.addedAt) ? x.addedAt : 0); }
 
-// 老库里的收藏/评分/备注字段已经不再使用，读写时抹掉，别让它们混进云端快照。
+// 老库里的收藏/评分/备注/状态字段已经不再使用，读写时抹掉，别让它们混进云端快照。
 function normalizeItems(items) {
   return items.map((x) => {
     const y = { ...x };
-    delete y.favorite; delete y.rating; delete y.notes;
+    delete y.favorite; delete y.rating; delete y.notes; delete y.status;
     return y;
   });
 }
@@ -149,7 +148,6 @@ export class Store {
       prefix: incoming.prefix || '',
       episodes: incoming.episodes || [],
       streams: {},
-      status: 'planned',
       tags: [],
       progress: { ep: 1, pos: 0, dur: 0, updatedAt: 0 },
       addedAt: now,
@@ -162,7 +160,6 @@ export class Store {
   patch(id, changes) {
     const item = this.get(id);
     if (!item) return null;
-    if ('status' in changes && VALID_STATUS.has(changes.status)) item.status = changes.status;
     if ('tags' in changes && Array.isArray(changes.tags)) item.tags = changes.tags.map(String).slice(0, 30);
     item.updatedAt = Date.now();
     return item;
@@ -176,7 +173,6 @@ export class Store {
     const dur = Math.max(0, Math.round(Number(input.dur) || 0));
     const at = Date.now();
     item.progress = { ep, pos, dur, updatedAt: at };
-    if (item.status === 'planned') item.status = 'watching';
     const key = makeKey(item.title);
     if (key && /^\d{1,32}$/.test(String(item.siteId || ''))) {
       this.data.overlays.progress = mergeProgress(this.data.overlays.progress, [{
@@ -278,7 +274,7 @@ export class Store {
     }
     for (const item of this.list()) {
       const p = item.progress;
-      if (!(p?.dur > 0) || !(p.pos > 5) || p.pos >= p.dur * 0.95 || item.status === 'done') continue;
+      if (!(p?.dur > 0) || !(p.pos > 5) || p.pos >= p.dur * 0.95) continue;
       const key = item.key || makeKey(item.title);
       const prev = byKey.get(key);
       if (prev && (prev.updatedAt || 0) > (p.updatedAt || 0)) { prev.item = item; continue; }

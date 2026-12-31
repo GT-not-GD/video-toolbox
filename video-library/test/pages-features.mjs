@@ -48,6 +48,20 @@ const mapLimit = vm.runInContext('mapLimit', ctx);
 const mediaBytes = vm.runInContext('mediaBytes', ctx);
 const firstMediaLine = vm.runInContext('firstMediaLine', ctx);
 
+// 第九轮：把选集相关的纯函数也抽真源码跑，验证「选中哪一集」不再靠地址反查落到第 1 集。
+const epStart = app.indexOf('function findEpisode(item, ref) {');
+const epEnd = app.indexOf('function renderPlayerEpisodes()', epStart);
+assert.ok(epStart > 0 && epEnd > epStart, '未找到选集辅助函数区间');
+ctx.state = { source: '' };
+ctx.parseSiteUrl = (u) => {
+  const m = /\/bofang\/(\d+)-(\d+)-(\d+)\.html/.exec(String(u));
+  return m ? { kind: 'play', site: 'gqc', id: m[1], sid: m[2], ep: Number(m[3]) } : null;
+};
+vm.runInContext(app.slice(epStart, epEnd), ctx, { filename: 'pages-episode-helpers.js' });
+const findEpisode = vm.runInContext('findEpisode', ctx);
+const episodeSequence = vm.runInContext('episodeSequence', ctx);
+const nextEpisode = vm.runInContext('nextEpisode', ctx);
+
 // 5. 26 集 × 6 条线路 = 156 个链接，但集数是 26；卡片上不再显示线路数。
 {
   const links = [];
@@ -127,6 +141,27 @@ const firstMediaLine = vm.runInContext('firstMediaLine', ctx);
   ctx.settings.playProxy = true;
 }
 
+// 6b. 选集对象化：不同线路的同集链接、相对地址与未知链接都不能悄悄落到第 1 集。
+{
+  const eps = [];
+  for (let sid = 1; sid <= 2; sid++) {
+    for (let n = 1; n <= 3; n++) eps.push({ ep: n, sid: String(sid), source: String(sid),
+      label: `第${n}集`, href: `https://gqc2.top/bofang/7-${sid}-${n}.html` });
+  }
+  const item = { episodes: eps };
+  assert.equal(findEpisode(item, eps[3]), eps[3], '对象直接命中');
+  assert.equal(findEpisode(item, 'https://gqc2.top/bofang/7-1-3.html'), eps[2]);
+  assert.equal(findEpisode(item, '/bofang/7-2-2.html').ep, 2, '相对地址按集号与线路反解');
+  assert.equal(findEpisode(item, { ep: 2, source: '2' }), eps[4]);
+  assert.equal(findEpisode(item, 'https://gqc2.top/neirong/7.html'), null, '未知地址返回 null 而不是第 1 集');
+  ctx.state.source = '1';
+  assert.deepEqual(JSON.parse(JSON.stringify(episodeSequence(item, eps[0]).map((e) => e.ep))), [1, 2, 3]);
+  assert.equal(nextEpisode(item, eps[1]), eps[2]);
+  assert.equal(nextEpisode(item, eps[2]), null, '最后一集没有下一集');
+  assert.equal(nextEpisode(item, eps[4]).ep, 3);
+  ctx.state.source = '';
+}
+
 // 7. 界面接线：继续观看上卡片、无限翻页、暂时恢复屏蔽、同步诊断、进场即网页全屏。
 {
   assert.doesNotMatch(html, /id="continue"/, '顶部继续观看横条已删除');
@@ -150,7 +185,19 @@ const firstMediaLine = vm.runInContext('firstMediaLine', ctx);
   assert.match(app, /完成 · 已写入 Drive/);
   assert.match(app, /function enterCinema/);
   assert.match(app, /\n  enterCinema\(\);/);
+  // 进场只做网页内铺满；真全屏只在用户点同一个按钮（toggleCinema）时申请。
+  const enterBody = app.slice(app.indexOf('function enterCinema()'), app.indexOf('function syncFullscreenButton()'));
+  assert.doesNotMatch(enterBody, /requestFullscreen/);
+  assert.doesNotMatch(app, /requestFullscreen/, '网页全屏不得自己变成浏览器真全屏');
+  assert.match(app, /if \(document\.fullscreenElement\) enterCinema\(\)/);
+  assert.match(app, /async function playNext/);
+  assert.match(app, /function playPrepared/);
+  assert.match(app, /function warmNext/);
+  assert.match(app, /onEnded/);
+  assert.match(app, /id="btn-next-ep"|#btn-next-ep/);
   assert.match(storeSource, /数组顺序也固定/);
+  assert.doesNotMatch(storeSource, /VALID_STATUS/);
+  assert.doesNotMatch(app, /status: '#detail-status'\.value|\.status === 'done'/);
 }
 
 // 8. 同步信息：规范摘要在 pull→applySync 反复跑后不抖动，避免每分钟重写一份 Drive 快照。
