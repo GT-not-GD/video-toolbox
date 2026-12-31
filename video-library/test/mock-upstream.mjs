@@ -9,6 +9,22 @@ export function startMockUpstream() {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`);
     };
+    if (u.pathname === '/vodshow/dongman--hits---------.html') {
+      return html(`<div class="filters">当前第 1 页，共 2 个影片</div>
+        <nav><a href="/vodshow/dianying-----------.html">电影</a><a href="/vodshow/dongman--time---------.html">按时间</a></nav>
+        <ul class="stui-vodlist clearfix">
+          <li class="stui-vodlist__box">
+            <a href="/neirong/7.html" title="测试深海"><img data-original="/cover/7.jpg" alt="测试深海"></a>
+            <h4 class="title"><a href="/neirong/7.html" title="测试深海">测试深海</a></h4>
+            <span class="pic-tag"><a href="/neirong/7.html">2025更新至2集</a></span>
+          </li>
+          <li class="stui-vodlist__box">
+            <a href="/neirong/8.html" title="第二部片"><img data-original="/cover/8.jpg" alt="第二部片"></a>
+            <h4 class="title"><a href="/neirong/8.html" title="第二部片">第二部片</a></h4>
+          </li>
+        </ul>
+        <div class="stui-page"><a href="/vodshow/dongman--hits------2---.html">下页</a><span>1/1</span></div>`);
+    }
     if (u.pathname === '/neirong/7.html') {
       return html(`<h1>测试深海 - 共青春影院</h1>
         <meta property="og:image" content="/cover/7.jpg">

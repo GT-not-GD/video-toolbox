@@ -8,16 +8,26 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="dot"></span><h1>我的影片整理库</h1><span class="sub">Pages 静态版 · 数据存本浏览器</span></div>
+  <div class="brand"><span class="dot"></span><h1>我的影片整理库</h1><span class="sub">共青春影院内置频道 · 数据存本浏览器</span></div>
+  <div class="views"><button id="tab-catalog" class="on">发现</button><button id="tab-library">我的片库</button></div>
   <div class="top-actions">
-    <button id="btn-import" class="primary">导入链接</button>
     <button id="btn-settings">代理设置</button>
     <button id="btn-export">导出</button>
     <button id="btn-restore">恢复</button>
   </div>
 </header>
 
-<div class="toolbar">
+<div id="catalog-bar" class="catalog-bar">
+  <select id="cat-channel" title="频道"></select>
+  <select id="cat-sort" title="排序"></select>
+  <select id="cat-type" title="类型"></select>
+  <select id="cat-region" title="地区"></select>
+  <select id="cat-year" title="年代"></select>
+  <button id="cat-reload">刷新</button>
+  <span id="cat-meta" class="count"></span>
+</div>
+
+<div id="library-bar" class="toolbar hidden">
   <input id="search" type="search" placeholder="搜片名 / 简介 / 标签…" autocomplete="off">
   <select id="filter-site"><option value="">全部站点</option></select>
   <select id="filter-status"><option value="">全部状态</option><option value="watching">在看</option><option value="planned">待看</option><option value="done">看完</option></select>
@@ -30,9 +40,13 @@
 
 <section id="continue" class="continue hidden"><h2>继续观看</h2><div id="continue-list" class="continue-list"></div></section>
 <main id="grid" class="grid"></main>
-<div id="empty" class="empty hidden">
-  <p>库里还没有影片。</p>
-  <p class="dim">先在「代理设置」里测通抓取代理，再点「导入链接」粘贴四站影片详情/列表页地址。</p>
+<div id="empty" class="empty hidden"><p id="empty-text"></p><p class="dim" id="empty-hint"></p></div>
+<div id="pager" class="pager hidden">
+  <button id="page-prev">上一页</button>
+  <span id="page-info">第 1 页</span>
+  <input id="page-jump" type="number" min="1" value="1" title="跳到页码">
+  <button id="page-go">跳转</button>
+  <button id="page-next">下一页</button>
 </div>
 
 <div id="modal-settings" class="modal hidden">
@@ -53,40 +67,28 @@
   </div>
 </div>
 
-<div id="modal-import" class="modal hidden">
-  <div class="panel">
-    <div class="panel-head"><h2>导入链接</h2><button class="close" data-close>×</button></div>
-    <div class="panel-body">
-      <label>影片详情页地址（导入一部），或频道/列表页地址（批量导入）</label>
-      <input id="import-url" type="url" placeholder="https://…/detail/12345.html" spellcheck="false">
-      <label class="inline">列表页最多翻<input id="import-pages" type="number" min="1" max="20" value="1">页（每页最多 200 部）</label>
-      <pre id="import-result" class="result hidden"></pre>
-    </div>
-    <div class="panel-foot"><button id="import-run" class="primary">开始导入</button><button data-close>关闭</button></div>
-  </div>
-</div>
-
 <div id="modal-detail" class="modal hidden">
   <div class="panel wide">
     <div class="panel-head"><h2 id="detail-title">影片</h2><button class="close" data-close>×</button></div>
     <div class="panel-body detail-body">
       <div class="detail-main"><img id="detail-cover" alt=""><div id="detail-info"></div></div>
-      <div class="field-row">
+      <div class="field-row lib-only">
         <label>状态 <select id="detail-status"><option value="planned">待看</option><option value="watching">在看</option><option value="done">看完</option></select></label>
         <label>评分 <select id="detail-rating"><option value="0">未评</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
         <label class="check"><input id="detail-fav" type="checkbox"> 收藏</label>
       </div>
-      <label>标签（逗号分隔）<input id="detail-tags" placeholder="悬疑, 高分"></label>
-      <label>备注<textarea id="detail-notes" rows="3"></textarea></label>
+      <label class="lib-only">标签（逗号分隔）<input id="detail-tags" placeholder="悬疑, 高分"></label>
+      <label class="lib-only">备注<textarea id="detail-notes" rows="3"></textarea></label>
       <div class="ep-head"><h3>选集 <span id="ep-count"></span></h3><button id="btn-fetch-ep">重新解析选集</button></div>
       <div id="ep-sources" class="ep-sources"></div>
       <div id="ep-list" class="ep-list"></div>
       <div id="stream-list" class="stream-list hidden"></div>
     </div>
     <div class="panel-foot">
-      <button id="btn-save-detail" class="primary">保存</button>
-      <button id="btn-blacklist">加入黑名单</button>
-      <button id="btn-delete" class="danger">删除</button>
+      <button id="btn-add-library" class="primary hidden">加入片库</button>
+      <button id="btn-save-detail" class="primary lib-only">保存</button>
+      <button id="btn-blacklist" class="lib-only">加入黑名单</button>
+      <button id="btn-delete" class="danger lib-only">删除</button>
       <button data-close>关闭</button>
     </div>
   </div>

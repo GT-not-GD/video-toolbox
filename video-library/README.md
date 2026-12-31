@@ -2,7 +2,7 @@
 
 把共青春影院、网飞猫、嘀嗒影视、电影人生的片单与播放地址抓到本机，合到一个片库里整理和观看。不用再逐个网站翻页。只在本机监听，数据落本地 JSON，抓取到的播放地址不上传、不共享。
 
-另有 **[pages/](pages/README.md)** 静态版，可发到 GitHub Pages（`https://gt-not-gd.github.io/video-toolbox/video-library/pages/`）：抓取走 CORS 代理、播放由 Service Worker 改写 m3u8、数据存 localStorage。功能等同，但公共代理不稳定；要稳定用请跑本节的本机版或按 pages/README 部署 `pages/worker.js`。改过 `lib/*.mjs` 后跑 `node tools/build-pages.mjs` 同步静态版的共享模块。
+另有 **[pages/](pages/README.md)** 静态版，可发到 GitHub Pages（`https://gt-not-gd.github.io/video-toolbox/video-library/pages/`）：打开即内置的共青春影院频道目录（无需粘链接），抓取走 CORS 代理、播放由 Service Worker 改写 m3u8、数据存 localStorage。公共代理不稳定；要稳定用请跑本节的本机版或按 pages/README 部署 `pages/worker.js`。改过 `lib/*.mjs` 后跑 `node tools/build-pages.mjs` 同步静态版的共享模块。
 
 **组成**：`server.mjs`（Node HTTP 服务 + 抓取/代理）、`lib/sites.mjs`（四站 URL 规则）、`lib/extract.mjs`（页面解析）、`lib/importer.mjs`（导入流程）、`lib/store.mjs`（片库与进度）、`lib/playlist.mjs`（HLS 改写）、`lib/fetch.mjs`（带边界的 HTTP 客户端）、`public/`（单页界面）、`test/run.mjs`（9 组测试）。
 
@@ -74,9 +74,8 @@
 
 ## 6. 已知依赖现场状态的部分
 
-开发环境只放行 `github.com`、`registry.npmjs.org` 等主机，无法在这里对四站的真实页面做一次在线抓取。所以：
-
-- `lib/extract.mjs` 的解析规则是按 `video-toolbox.user.js` 里的站点结构写死的，并用本地 HTML 夹具在 `npm test` 里验证；**没验证** 2026-12-31 当天四站线上模板是否一致。
+- 2026-12-31 抓到过共青春影院的 `https://gqc2.top/vodshow/dongman--hits---------.html`：标题 `动漫_第1页 - 共青春影院`、`当前第 1 页，共 36569 个影片`、1/762 页，详情链接 `/neirong/{id}.html`，翻页 `dongman--hits------2---.html`。`pages/catalog.js` 按这个现场结构写；另外三站的线上模板**没验证**。
+- `lib/extract.mjs` 的解析规则按 `video-toolbox.user.js` 里的站点结构写死，并用本地 HTML 夹具在 `npm test` 里验证。
 - 现场核对方法：在浏览器打开任一详情页 → `Ctrl+U` 看源码，确认 `<h1>`/`<title>`、`og:image`、`a[href*=play]` 或 `/tv/{hex}/{n}.html?p=` 形态仍与 `lib/extract.mjs` 的规则吻合；再启动服务导入一次，看结果框的新增/集数。若某站把播放地址改成纯 JS 动态请求，`FILL:` 用 DevTools Network 过滤 `m3u8`，把生成地址的接口规则补进 `extractStreams()` 与 `resolvePlayPage()`。
 - 遇到跨域播放器（共青春 `play.gqc.ink` 之类），导入器会跟随最多 2 层 iframe、每层最多 3 个框，共取 8 条候选地址；超过这个形状需要在 `lib/importer.mjs` 调 `depth`/`out.iframes.slice()`。
 
