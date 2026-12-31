@@ -6,20 +6,23 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 | 服务端版做的事 | Pages 版怎么做的 |
 | --- | --- |
-| 抓四站 HTML | 浏览器经 CORS 代理模板取页面；`app.js` 的 `fetchViaProxy()` 按模板顺序重试 |
+| 抓四站 HTML | **用户脚本桥**（工具箱 v3.35.42+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取，必要时由同站标签页用页面自己的 `fetch` 接力（带 `cf_clearance`）；失败才回落 CORS 代理模板 |
 | HLS 代理 + m3u8 改写 + Referer | `sw.js`（Service Worker）拦截 `__vtb__/asset`，取上游并把分片/子列表/`#EXT-X-KEY URI` 改写成同域地址；hls.js 1.7.4 从 `vendor/hls.min.js` 本地加载 |
 | `data/library.json` | `localStorage` 的 `vtb_library_v1`，整库靠「导出 / 恢复」JSON 备份 |
+
+共青春影院的 WAF 挡云厂商机房 IP 的 HTML 请求：`/robots.txt` 放行，`/vodshow/…`、`/neirong/…`、`/rss.xml` 经 Cloudflare Worker 一律 403。所以抓取必须走浏览器出口；云代理只用于 CDN/跨域播放器那些不受该 WAF 管的域名。用户脚本桥只允许四个影片站的域名，不会把浏览器当任意代理使。
 
 `catalog.js` 负责内置目录：拼 URL、认卡片、读分页与筛选链接。`lib/sites.js`、`lib/extract.js`、`lib/playlist.js` 由 `../tools/build-pages.mjs` 从 `../lib/*.mjs` 生成，与本地版共用站点规则和解析逻辑。改了 `lib/` 后跑 `node tools/build-pages.mjs` 再提交。
 
 ## 启动与验证
 
 1. 打开 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`（Pages 从 `main` 根目录发布，推上去后约 1 分钟生效）。检查默认停在「发现」页，状态栏显示 `Service Worker 就绪 · m3u8 本地改写`；浏览器需 Chrome / Edge 等支持 Service Worker 的 HTTPS 环境。
-2. 点「代理设置」→「测试代理」。检查每行结果：`✓ 主机名 → HTTP 200, N 字节` 表示该模板可用，`✗` 表示代理不通或返回内容不对。测试探针是 `raw.githubusercontent.com` 上本仓库的 README。至少有一行 `✓` 就点「保存」。
-3. 回「发现」页，等列表出现。检查 `第 1 / 762 页 · 共 36569 个影片 · 本页 N 部` 这类计数，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则说明代理取不到站或模板没认出来，页面会写明原因。
-4. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，或点「下一页」，检查卡片跟着换。
-5. 点一张卡片 → 检查详情抽屉出现简介、封面和选集按钮 → 点「第1集」→ 检查列出播放地址 → 点一条 → 检查播放窗口出画面。
-6. 在详情抽屉点「加入片库」→ 检查该卡片出现 `✓ 已在片库`；切到「我的片库」→ 检查能改状态/评分/标签，看过的片出现在「继续观看」。
+2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.42+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。状态栏应显示 `抓取通道 用户脚本桥 → …`。
+3. 点「代理设置」→「测试代理」。检查第一行是 `✓ 用户脚本桥 → 共青春影院列表 N 字节，含影片链接`；后面 `✓ 主机名 → HTTP 200, N 字节` 是代理模板的探针（本仓库 README）。第一行不通时按下面「代理模板」排查。
+4. 回「发现」页，等列表出现。检查 `第 1 / 762 页 · 共 36569 个影片 · 本页 N 部` 这类计数，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则页面会写明失败原因，按下面「代理模板」排查。
+5. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，或点「下一页」，检查卡片跟着换。
+6. 点一张卡片 → 检查详情抽屉出现简介、封面和选集按钮 → 点「第1集」→ 检查列出播放地址 → 点一条 → 检查播放窗口出画面。
+7. 在详情抽屉点「加入片库」→ 检查该卡片出现 `✓ 已在片库`；切到「我的片库」→ 检查能改状态/评分/标签，看过的片出现在「继续观看」。
 
 内置目录是**只看不入库**：浏览和播放不写片库，只有「加入片库」才落 localStorage。黑名单、进度、评分都归片库条目管。
 
@@ -35,11 +38,13 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 `parseCatalog()` 用 `DOMParser` 解析列表页，卡片识别沿用 `video-toolbox.user.js` 模块 H 的思路：从 `a[href*="/neirong/"]` 向上爬到「只含一个影片编号」的容器（认 `li`、`.stui-vodlist__box`、`.module-item` 等），再取标题、封面、角标、演员文字。分页读「下页/上页」锚点与 `当前第 1 页，共 36569 个影片`、`1/762` 文案；筛选项从页面上的 `/vodshow/` 链接现场学，学不到的用内置兜底值。所以模板改类名不影响，改 URL 段结构才需要动 `SEG`。
 
-## 代理模板
+## 抓取通道与代理模板
 
-模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。默认 `https://api.allorigins.win/raw?url={url}`，备用 `https://corsproxy.io/?url={url}` 与 `https://api.codetabs.com/v1/proxy?quest={url}`。
+`fetchViaProxy()` 的顺序：目标域名在四站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由已打开的同站标签页用 `win.fetch(..., {credentials:'include'})` 接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，12 秒超时）。所以桥不通时先确认：工具箱已更新到 v3.35.42+、本页刷新过、并且开着一个该站的标签页。
 
-公共代理**不转发 Referer**、会限流、常被目标站或代理自身拦截。要稳定用，部署 `worker.js`：
+模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。默认 `https://api.allorigins.win/raw?url={url}`，备用 `https://corsproxy.io/?url={url}` 与 `https://api.codetabs.com/v1/proxy?quest={url}`。公共代理不转发 Referer、会限流、常被目标站或代理自身拦截；2026-12-31 实测三个公共代理对共青春影院的 HTML 全不通，所以别指望它们做主通道。
+
+播放地址、m3u8、图片这些不在四站白名单内的 CDN 域名仍走代理模板，`sw.js` 会把 m3u8 改写成本域地址、hls.js 只与本站通信。要让这些稳定，部署 `worker.js`：
 
 1. 在 Cloudflare Workers 新建 Worker，把 `worker.js` 全文粘进去，部署，记下 `https://xxx.yyy.workers.dev`。
 2. 在「代理设置」把第一个模板填成 `https://xxx.yyy.workers.dev/proxy?url={url}&referer={referer}`，备用模板清空。
@@ -59,10 +64,10 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 10 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 目录链路
+npm test                      # 10 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 目录链路 + 用户脚本桥
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
-`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验。
+`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝。
 
 `index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。

@@ -2,11 +2,11 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.41
+// @version      3.35.42
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）。
+// @description  看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）；影片整理库 Pages 版的同站抓取桥（浏览器出口 + 站点 cookie）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -19,6 +19,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        window.close
 // @connect      www.googleapis.com
+// @connect      *
 // @sandbox      JavaScript
 // @resource     vtb_hls https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js#sha256=cfc70cc9e9fc63d071919e087670abc760c8fd1bc889b88588026e4d22193bbe
 // @license      MIT
@@ -1372,7 +1373,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.41';
+    : '3.35.42';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11518,6 +11519,165 @@ return IndexedLedger;
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
+  })();
+
+  /* ═══════════ 模块Q：影片整理库 Pages 版抓取桥（浏览器出口 + 站点 cookie） ═══════════ */
+  /* 云端代理取不到四个影片站的 HTML（WAF 挡机房 IP），但工具箱本来就跑在这四站和
+     Pages 页上：用 GM_xmlhttpRequest 从浏览器出口取，必要时让同站标签页用页面自己的
+     fetch 接力（带 cf_clearance 等 cookie）。只允许四个影片站的域名，别让页面拿桥打任意地址。 */
+  (function installLibraryBridge() {
+    var TAG = '__vtbBridge';
+    var PAGES_HOST = /^(?:www\.)?gt-not-gd\.github\.io$/i;
+    var PAGES_PATH = /^\/video-toolbox\/video-library\/pages\//i;
+    var SITE_HOSTS = [
+      /^(?:www\.)?gqc2\.top$/i,
+      /^(?:www\.)?ncat\d*\.(?:com|app)$/i,
+      /^(?:www\.)?didahd\.[a-z]{2,}$/i,
+      /^(?:www\.)?(?:godyrs\.cc|kingtv\.vip|dyrs\.me|dyrs\.mov)$/i
+    ];
+    var QUEUE = 'vtb_bridge_jobs_v1';
+    var MAX_TEXT = 3 * 1024 * 1024;
+    var GM_TIMEOUT = 12000;
+    var RELAY_TIMEOUT = 12000;
+    var PEER_TTL = 90000;
+
+    var isTop = false;
+    try { isTop = win.top === win; } catch (_) {}
+    if (!isTop) return;
+    var pathname = '';
+    try { pathname = win.location.pathname || ''; } catch (_) {}
+    var isPages = PAGES_HOST.test(host) && PAGES_PATH.test(pathname);
+    var isSiteTab = !!VTB_SITE;
+    if (!isPages && !isSiteTab) return;
+    var origin = '';
+    try { origin = win.location.origin; } catch (_) {}
+
+    function post(msg) {
+      var out = {};
+      for (var k in msg) if (Object.prototype.hasOwnProperty.call(msg, k)) out[k] = msg[k];
+      out[TAG] = 1;
+      try { win.postMessage(out, '*'); } catch (_) {}
+    }
+    function allowed(raw) {
+      try {
+        var u = new URL(raw, win.location.href);
+        if (!/^https?:$/.test(u.protocol) || raw.length > 2048) return null;
+        if (!SITE_HOSTS.some(function (re) { return re.test(u.hostname); })) return null;
+        return u;
+      } catch (_) { return null; }
+    }
+    function short(text, status) {
+      var t = String(text || '');
+      if (t.length < 100) return null;
+      return { status: status || 200, text: t.slice(0, MAX_TEXT) };
+    }
+    function gmFetch(url, referer) {
+      return new Promise(function (resolve, reject) {
+        if (typeof GM_xmlhttpRequest !== 'function') return reject(Error('GM_xmlhttpRequest 不可用'));
+        var headers = { Accept: 'text/html,application/xhtml+xml,application/vnd.apple.mpegurl,*/*' };
+        if (referer) headers.Referer = referer;
+        try {
+          GM_xmlhttpRequest({
+            method: 'GET', url: url, headers: headers, timeout: GM_TIMEOUT,
+            onload: function (r) {
+              var out = r.status >= 200 && r.status < 300 ? short(r.responseText, r.status) : null;
+              if (out) resolve(out);
+              else reject(Error('HTTP ' + r.status + (r.responseText && r.responseText.length < 100 ? '：响应过短' : '')));
+            },
+            onerror: function () { reject(Error('GM 请求失败')); },
+            ontimeout: function () { reject(Error('GM 请求超时')); }
+          });
+        } catch (e) { reject(e); }
+      });
+    }
+
+    /* GM 通道没带上站点 cookie 时，把任务交给一个已打开的同站标签页。
+       用脚本管理器存储做跨标签页队列：结果键按任务 id 监听，超时即清理。 */
+    function relayFetch(u) {
+      return new Promise(function (resolve, reject) {
+        var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
+        if (!peer || Date.now() - peer > PEER_TTL) {
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.42'));
+        }
+        var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
+        var listener = null, timer = null;
+        function cleanup() {
+          if (timer) clearTimeout(timer);
+          if (listener !== null && typeof GM_removeValueChangeListener === 'function') {
+            try { GM_removeValueChangeListener(listener); } catch (_) {}
+          }
+          try { GM_deleteValue(jobKey); } catch (_) {}
+          try { GM_deleteValue(resKey); } catch (_) {}
+        }
+        try {
+          listener = GM_addValueChangeListener(resKey, function (_k, _old, v, remote) {
+            if (!remote || !v || typeof v !== 'object') return;
+            var out = v.ok ? short(v.text, v.status) : null;
+            cleanup();
+            if (out) resolve(out);
+            else reject(Error(v.error || '接力返回内容过短'));
+          });
+        } catch (e) { cleanup(); return reject(e); }
+        gmSet(jobKey, { url: u.href, origin: u.origin, at: Date.now() });
+        var ids = gmGet(QUEUE, []);
+        if (!Array.isArray(ids)) ids = [];
+        ids = ids.filter(function (x) { return typeof x === 'string'; }).slice(-19);
+        ids.push(id);
+        gmSet(QUEUE, ids);
+        timer = setTimeout(function () { cleanup(); reject(Error('同站标签页接力超时')); }, RELAY_TIMEOUT);
+      });
+    }
+
+    if (isSiteTab) {
+      function heartbeat() { gmSet('vtb_bridge_peer_' + origin, Date.now()); }
+      heartbeat();
+      setInterval(heartbeat, 30000);
+      if (typeof GM_addValueChangeListener === 'function') {
+        GM_addValueChangeListener(QUEUE, function (_k, _old, ids, remote) {
+          if (!remote || !Array.isArray(ids)) return;
+          for (var i = 0; i < Math.min(ids.length, 20); i++) {
+            var id = ids[i];
+            if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) continue;
+            var job = gmGet('vtb_bridge_job_' + id, null), resKey = 'vtb_bridge_res_' + id;
+            if (!job || job.origin !== origin || gmGet(resKey, null)) continue;
+            var u;
+            try { u = new URL(job.url); } catch (_) { continue; }
+            if (u.origin !== origin || !allowed(job.url)) continue;
+            (function (resKey, u) {
+              // 页面上下文的 fetch 带本站 cookie 与 clearance，WAF 才会放行。
+              win.fetch(u.href, { credentials: 'include' }).then(function (r) {
+                if (!r.ok) throw Error('HTTP ' + r.status);
+                return r.text();
+              }).then(function (t) {
+                gmSet(resKey, { ok: true, status: 200, text: String(t).slice(0, MAX_TEXT), at: Date.now() });
+              }).catch(function (e) {
+                gmSet(resKey, { ok: false, error: String(e && e.message || e), at: Date.now() });
+              });
+            })(resKey, u);
+          }
+        });
+      }
+    }
+
+    if (isPages) {
+      win.addEventListener('message', function (ev) {
+        var d = ev && ev.data;
+        if (!d || d[TAG] !== 1 || ev.source !== win) return;
+        if (d.kind === 'ping') return post({ kind: 'pong', version: 1 });
+        if (d.kind !== 'req') return;
+        var id = String(d.id || '');
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
+        var u = allowed(String(d.url || ''));
+        if (!u) return post({ kind: 'res', id: id, ok: false, error: '目标域名不在四个影片站白名单内' });
+        var referer = typeof d.referer === 'string' ? d.referer.slice(0, 2048) : '';
+        gmFetch(u.href, referer)
+          .catch(function () { return relayFetch(u); })
+          .then(function (out) { post({ kind: 'res', id: id, ok: true, status: out.status, text: out.text }); })
+          .catch(function (e) { post({ kind: 'res', id: id, ok: false, error: String(e && e.message || e) }); });
+      });
+      post({ kind: 'pong', version: 1 });
+    }
   })();
 
   try { console.log('[视频工具箱] 已加载 v' + VTB_VERSION + '：点页面右侧的悬浮圆球打开设置'); } catch (e) {}

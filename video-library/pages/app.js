@@ -10,6 +10,14 @@ const SETTINGS_KEY = 'vtb_settings_v1';
 const FILTER_KEY = 'vtb_catalog_v1';
 const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
+const BRIDGE_TAG = '__vtbBridge';
+const BRIDGE_TIMEOUT = 30000;
+const BRIDGE_HOSTS = [
+  /^(?:www\.)?gqc2\.top$/i,
+  /^(?:www\.)?ncat\d*\.(?:com|app)$/i,
+  /^(?:www\.)?didahd\.[a-z]{2,}$/i,
+  /^(?:www\.)?(?:godyrs\.cc|kingtv\.vip|dyrs\.me|dyrs\.mov)$/i,
+];
 
 const store = new Store();
 store.load();
@@ -21,6 +29,44 @@ const state = {
   detail: null, detailIsLib: false, source: '', limit: 120,
 };
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
+let bridgeVersion = 0;
+const bridgePending = new Map();
+let bridgeReadyResolve;
+const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
+
+// 用户脚本桥：工具箱 v3.35.42+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力。
+window.addEventListener('message', (ev) => {
+  const d = ev && ev.data;
+  if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
+  if (d.kind === 'pong') {
+    const wasOff = !bridgeVersion;
+    bridgeVersion = Number(d.version) || 1;
+    bridgeReadyResolve();
+    renderStatus();
+    // 桥比页面脚本晚挂载时，补一次目录加载，别让第一轮失败结果留在屏幕上。
+    if (wasOff && state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
+    return;
+  }
+  if (d.kind !== 'res') return;
+  const pending = bridgePending.get(d.id);
+  if (!pending) return;
+  bridgePending.delete(d.id);
+  clearTimeout(pending.timer);
+  if (d.ok) pending.resolve(String(d.text || ''));
+  else pending.reject(new Error(d.error || '用户脚本桥请求失败'));
+});
+
+function bridgeFetch(target, referer = '') {
+  return new Promise((resolve, reject) => {
+    const id = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const timer = setTimeout(() => {
+      bridgePending.delete(id);
+      reject(new Error('用户脚本桥无响应'));
+    }, BRIDGE_TIMEOUT);
+    bridgePending.set(id, { resolve, reject, timer });
+    window.postMessage({ [BRIDGE_TAG]: 1, kind: 'req', id, url: target, referer }, '*');
+  });
+}
 
 function loadSettings() {
   const base = { tpl: DEFAULT_TPL, fallbacks: DEFAULT_FALLBACKS.slice(), playProxy: true };
@@ -94,6 +140,15 @@ function proxyHref(target, tpl, referer) {
 
 async function fetchViaProxy(target, referer = '') {
   const errors = [];
+  let bridgeHost = false;
+  try { bridgeHost = BRIDGE_HOSTS.some((re) => re.test(new URL(target).hostname)); } catch { /* 非白名单域名直接走代理模板 */ }
+  if (bridgeVersion && bridgeHost) {
+    try {
+      return await bridgeFetch(target, referer);
+    } catch (err) {
+      errors.push(`用户脚本桥: ${err.message}`);
+    }
+  }
   for (const tpl of templates()) {
     try {
       const res = await fetch(proxyHref(target, tpl, referer), { signal: AbortSignal.timeout(20000) });
@@ -105,7 +160,7 @@ async function fetchViaProxy(target, referer = '') {
       errors.push(`${new URL(tpl).hostname}: ${err.message}`);
     }
   }
-  throw new Error(`抓取代理全部失败 → ${errors.join(' | ')}`);
+  throw new Error(`抓取通道全部失败 → ${errors.join(' | ')}`);
 }
 
 function assetUrl(target, referer = '') {
@@ -131,7 +186,8 @@ function renderStatus() {
   if (!('serviceWorker' in navigator)) el.innerHTML = '<span class="bad">当前浏览器不支持 Service Worker，播放只能走直连</span>';
   else if (ok || swReady) el.innerHTML = '<span class="ok">Service Worker 就绪 · m3u8 本地改写</span>';
   else el.innerHTML = '<span class="bad">Service Worker 未就绪</span>';
-  $('#proxy-status').textContent = `抓取代理 ${templates().map((t) => new URL(t).hostname).join(' → ')}`;
+  const chain = [bridgeVersion ? '用户脚本桥' : '', ...templates().map((t) => new URL(t).hostname)].filter(Boolean);
+  $('#proxy-status').textContent = `抓取通道 ${chain.join(' → ')}`;
 }
 
 function coverSrc(item) {
@@ -587,6 +643,16 @@ $('#set-test').addEventListener('click', async () => {
   const probe = 'https://raw.githubusercontent.com/GT-not-GD/video-toolbox/main/README.md';
   const tpls = [$('#set-tpl').value.trim(), ...$('#set-tpls').value.split('\n').map((s) => s.trim()).filter(Boolean)];
   const lines = [];
+  if (bridgeVersion) {
+    try {
+      const html = await bridgeFetch(`${GQC_ORIGIN}/vodshow/dongman--hits---------.html`, `${GQC_ORIGIN}/`);
+      lines.push(`✓ 用户脚本桥 → 共青春影院列表 ${html.length} 字节${html.includes('/neirong/') ? '，含影片链接' : '，但未含影片链接'}`);
+    } catch (err) {
+      lines.push(`✗ 用户脚本桥 → ${err.message}`);
+    }
+  } else {
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.42+ 后刷新本页）');
+  }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }
     try {
@@ -722,4 +788,7 @@ sel.innerHTML = '<option value="">全部站点</option>' + Object.entries(SITES)
 $('#site-hints').innerHTML = `<div><b>内置频道</b> · <code>${GQC_ORIGIN}/vodshow/</code> · 共青春影院</div>`;
 
 ensureSW().then(() => renderStatus());
+window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
+setTimeout(() => bridgeReadyResolve(), 1200);
+await bridgeReady;
 switchView('catalog');
