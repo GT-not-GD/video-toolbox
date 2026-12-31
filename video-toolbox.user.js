@@ -166,7 +166,7 @@ const PROG=(function(){
 /* 观看进度内核（跨站续看）。与 CORE/UBL 的 add/remove 集合语义不同：进度是
    「同一部片只保留最新一条」的覆盖值，合并按 updatedAt 取新（LWW），
    删除用 cleared 墓碑防止旧快照把已清除的进度带回来。纯逻辑、无网络、无 DOM，
-   供模块 P 与 Drive 快照校验共用，并由 test/progress.test.js 抽取断言。 */
+   供模块 P 与 Drive 快照校验共用。 */
 const MAX_ENTRIES=2000, MAX_CLEARED=5000, MAX_TITLE=200, MAX_KEY=100;
 const MAX_STAMP=4102444800000;
 const SITES=['gqc','ncat','didahd','dyrs'];
