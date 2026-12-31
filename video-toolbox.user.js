@@ -2,11 +2,11 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.42
+// @version      3.35.43
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
-// @description  看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）；影片整理库 Pages 版的同站抓取桥（浏览器出口 + 站点 cookie）。
+// @description  看视频与长网页全家桶：根治 hls 破音/机器人声，播放时屏幕常亮，缩放/旋转/翻转画面，YouTube 强制原声音轨 + 2026-12 全链路去广告，全站悬停自动滚屏与一键回顶/回底；Google 搜索结果无限翻页与 uBlacklist 式站点屏蔽（规则可备份到 Drive）；共青春影院、网飞猫（NCAT）、嘀嗒影视与电影人生（dyrs 家族域名）的影片黑名单、跨站观看进度、影片列表自动翻页与页面整理；Arena AI 自动点击「继续工作」（可在工具箱开关）；影片整理库 Pages 版的同站抓取桥与 Google Drive 数据同步（浏览器出口 + 站点 cookie）。
 // @author       Arena
 // @match        *://*/*
 // @run-at       document-start
@@ -429,11 +429,14 @@ const progCore=PROG;
 const SCHEMA='vtb-sync-snapshot-v1';
 const RULE_SCHEMA='vtb-ubl-snapshot-v1';
 const PROG_SCHEMA='vtb-progress-snapshot-v1';
+const LIB_SCHEMA='vtb-library-snapshot-v1';
+const LIB_MAX_BYTES=4*1024*1024;
+function libDigest(s){if(typeof s!=='string'||!/^[a-f0-9]{64}$/.test(s))throw Error('Invalid library digest');}
 function buildWorker(request,token,folder,account,sha256){
   if(typeof folder!=='string'||!/^[\w-]{1,256}$/.test(folder))throw Error('Invalid authorized folder');
   if(typeof account!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(account))throw Error('Invalid Google account identifier');
   if(typeof sha256!=='function')throw Error('Hash implementation missing');
-  const drive=new DriveTransport(request,token), allowed=new Map(), ruleAllowed=new Set(), progAllowed=new Set();
+  const drive=new DriveTransport(request,token), allowed=new Map(), ruleAllowed=new Set(), progAllowed=new Set(), libAllowed=new Set();
   function keys(obj,expected,alt){if(!obj||Array.isArray(obj)||typeof obj!=='object'){throw Error('Invalid worker command');}const shape=Object.keys(obj).sort().join(',');if(shape!==expected&&shape!==alt)throw Error('Invalid worker command');}
   // 影片黑名单快照按站点分池（appProperties 值区分）；旧命令不带池，沿用 v1 池。
   const POOL_DEFAULT='v1';
@@ -454,6 +457,22 @@ function buildWorker(request,token,folder,account,sha256){
   async function validatedProgressSnapshot(doc,digest){
     const clean=progCore.validateSnapshot(doc);
     if(await sha256(JSON.stringify(clean))!==digest)throw Error('Progress checksum mismatch');return clean;
+  }
+  // Pages 整理库快照：整库 + 屏蔽名单 + 观看记录。校验只认这一种形状，
+  // 避免网页往 Drive 里塞任意 JSON；摘要由页面按 UTF-8 字节算，写盘前重算。
+  function validatedLibraryDoc(doc){
+    if(!doc||typeof doc!=='object'||Array.isArray(doc)||Object.keys(doc).sort().join(',')!=='blacklist,items,overlays,schema,version')throw Error('Invalid library backup');
+    if(doc.schema!==LIB_SCHEMA||doc.version!==1)throw Error('Invalid library backup version');
+    if(!Array.isArray(doc.items)||doc.items.length>5000)throw Error('Invalid library items');
+    if(!Array.isArray(doc.blacklist)||doc.blacklist.length>20000)throw Error('Invalid library blacklist');
+    for(const x of doc.items){if(!x||typeof x!=='object'||Array.isArray(x)||typeof x.id!=='string'||typeof x.title!=='string')throw Error('Invalid library item');}
+    for(const x of doc.blacklist){if(typeof x!=='string'||!x||x.length>100)throw Error('Invalid library blacklist key');}
+    const ov=doc.overlays;
+    if(!ov||typeof ov!=='object'||Array.isArray(ov)||Object.keys(ov).sort().join(',')!=='blacklist,progress')throw Error('Invalid library overlays');
+    if(!Array.isArray(ov.blacklist)||ov.blacklist.length>20000||!Array.isArray(ov.progress)||ov.progress.length>2000)throw Error('Invalid library overlays');
+    for(const x of ov.blacklist){if(!x||typeof x!=='object'||Array.isArray(x)||typeof x.id!=='string'||!/^\d{1,32}$/.test(x.id)||typeof x.title!=='string'||!Number.isFinite(x.at))throw Error('Invalid library blocked film');}
+    for(const x of ov.progress){if(!x||typeof x!=='object'||Array.isArray(x)||typeof x.key!=='string'||typeof x.title!=='string'||!Number.isFinite(x.updatedAt))throw Error('Invalid library progress entry');}
+    return doc;
   }
   return async function(command){
     if(!command||typeof command.action!=='string')throw Error('Invalid worker command');
@@ -526,6 +545,36 @@ function buildWorker(request,token,folder,account,sha256){
     if(command.action==='progressDelete'){
       keys(command,'action,id');if(!progAllowed.has(command.id))throw Error('Progress backup is not in authorized folder');
       await drive.deleteSnapshot(command.id);progAllowed.delete(command.id);return {deleted:true};
+    }
+    // 影片整理库：全局一份，页面自己算摘要，worker 只认已列出的本类型文件。
+    if(command.action==='libList'){
+      keys(command,'action');const files=await drive.listSnapshots(folder,'vtbLibrary','v1');libAllowed.clear();
+      for(const f of files){
+        if(!f.appProperties||f.appProperties.vtbLibrary!=='v1'||!/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest||''))throw Error('Invalid library metadata');
+        libAllowed.add(f.id);
+      }
+      return files.map(f=>({id:f.id,modifiedTime:f.modifiedTime||'',appProperties:{vtbLibrary:'v1',vtbDigest:f.appProperties.vtbDigest}}));
+    }
+    if(command.action==='libRead'){
+      keys(command,'action,id');if(!libAllowed.has(command.id))throw Error('Library backup is not in authorized folder');
+      const all=await drive.listSnapshots(folder,'vtbLibrary','v1'),file=all.find(x=>x.id===command.id);
+      if(!file||!file.appProperties||file.appProperties.vtbLibrary!=='v1')throw Error('Library backup no longer in folder');
+      const doc=validatedLibraryDoc(await drive.readSnapshot(command.id));
+      if(await sha256(JSON.stringify(doc))!==file.appProperties.vtbDigest)throw Error('Library backup checksum mismatch');
+      return doc;
+    }
+    if(command.action==='libCreate'){
+      keys(command,'action,digest,snapshot');libDigest(command.digest);
+      if(typeof command.snapshot!=='string'||command.snapshot.length>LIB_MAX_BYTES-2048)throw Error('Invalid library snapshot');
+      let clean=null;try{clean=JSON.parse(command.snapshot);}catch(e){throw Error('Invalid library snapshot JSON');}
+      clean=validatedLibraryDoc(clean);
+      if(JSON.stringify(clean)!==command.snapshot)throw Error('Library backup is not canonical');
+      if(await sha256(command.snapshot)!==command.digest)throw Error('Library checksum mismatch');
+      return drive.createSnapshot(folder,clean,command.digest,{name:'视频工具箱-影片整理库-全局',propKey:'vtbLibrary',propValue:'v1'});
+    }
+    if(command.action==='libDelete'){
+      keys(command,'action,id');if(!libAllowed.has(command.id))throw Error('Library backup is not in authorized folder');
+      await drive.deleteSnapshot(command.id);libAllowed.delete(command.id);return {deleted:true};
     }
     throw Error('Unsupported worker command');
   };
@@ -1373,7 +1422,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.42';
+    : '3.35.43';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11597,7 +11646,7 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.42'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.43'));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
@@ -11627,6 +11676,86 @@ return IndexedLedger;
         gmSet(QUEUE, ids);
         timer = setTimeout(function () { cleanup(); reject(Error('同站标签页接力超时')); }, RELAY_TIMEOUT);
       });
+    }
+
+    /* Drive 数据同步：复用脚本已有的 drive.file 会话（callback.html + 令牌缓存）。
+       网页只发动作、收合并后的数据；令牌、Drive 请求与快照校验全留在脚本里。 */
+    var MAX_SNAPSHOTS = 20;
+    function syncSession() {
+      if (typeof PRIVATE_SYNC === 'undefined' || !PRIVATE_SYNC || typeof PRIVATE_SYNC.ensureSession !== 'function') {
+        return Promise.reject(Error('脚本的 Google Drive 会话不可用'));
+      }
+      return PRIVATE_SYNC.ensureSession(25000);
+    }
+    function newest(files) {
+      var best = null, at = -1;
+      for (var i = 0; i < files.length; i++) {
+        var t = Date.parse(files[i] && files[i].modifiedTime || '') || 0;
+        if (t >= at) { at = t; best = files[i]; }
+      }
+      return best;
+    }
+    async function syncPull(send) {
+      var out = { identity: await send({ action: 'identity' }), blacklist: [], progress: PROG.empty(), library: null };
+      // 影片黑名单按站点分池，共青春影院是 v1 池：合并操作日志后物化成 {id,title}。
+      var files = await send({ action: 'list', pool: 'v1' }), logs = [];
+      if (!Array.isArray(files)) throw Error('云端屏蔽名单目录无效');
+      for (var i = 0; i < Math.min(files.length, MAX_SNAPSHOTS); i++) {
+        var doc = await send({ action: 'read', id: files[i].id, pool: 'v1' });
+        if (doc && Array.isArray(doc.operations)) logs.push(doc.operations);
+      }
+      out.blacklist = CORE.materialize(CORE.merge.apply(null, logs)) || [];
+      // 观看进度是全局一份；云端快照与本机 GM 存储按 updatedAt/墓碑合并。
+      var pfiles = await send({ action: 'progressList' }), pdocs = [];
+      if (Array.isArray(pfiles)) {
+        for (var j = 0; j < Math.min(pfiles.length, MAX_SNAPSHOTS); j++) {
+          pdocs.push(await send({ action: 'progressRead', id: pfiles[j].id }));
+        }
+      }
+      var local = gmGet('vtb_progress_v1', null);
+      if (local) pdocs.push(local);
+      try { out.progress = PROG.mergeSnapshot.apply(null, pdocs); }
+      catch (e) {
+        // 本机旧格式不干净时仍以云端为准，不让一条脏记录挡住整个同步。
+        out.progress = PROG.mergeSnapshot.apply(null, pdocs.filter(function (d) { return d !== local; }));
+      }
+      var lfiles = await send({ action: 'libList' }), best = Array.isArray(lfiles) ? newest(lfiles) : null;
+      if (best && best.id) {
+        var ldoc = await send({ action: 'libRead', id: best.id });
+        out.library = { doc: ldoc, digest: best.appProperties && best.appProperties.vtbDigest || '', modifiedTime: best.modifiedTime || '' };
+      }
+      return out;
+    }
+    async function syncPush(send, text, digest) {
+      var files = await send({ action: 'libList' });
+      var created = await send({ action: 'libCreate', snapshot: text, digest: digest });
+      if (!created || !created.id) throw Error('云端写入结果不明确');
+      for (var i = 0; i < Math.min(files.length, MAX_SNAPSHOTS); i++) {
+        if (files[i].id === created.id) continue;
+        try { await send({ action: 'libDelete', id: files[i].id }); } catch (_) {}
+      }
+      return { id: created.id, digest: digest };
+    }
+    function handleSync(d) {
+      var id = String(d.id || '');
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
+      var done = function (data) { post({ kind: 'syncres', id: id, ok: true, data: data }); };
+      var fail = function (e) { post({ kind: 'syncres', id: id, ok: false, error: String(e && e.message || e) }); };
+      var action = String(d.action || '');
+      if (action === 'connect') {
+        try {
+          if (typeof PRIVATE_SYNC === 'undefined' || typeof PRIVATE_SYNC.connect !== 'function') throw Error('脚本不支持 Google 连接');
+          PRIVATE_SYNC.connect(false); done({ started: true });
+        } catch (e) { fail(e); }
+        return;
+      }
+      if (action !== 'pull' && action !== 'push') return fail(Error('不支持的同步动作'));
+      syncSession().then(function (send) {
+        if (action === 'pull') return syncPull(send).then(done);
+        if (typeof d.snapshot !== 'string' || d.snapshot.length > 4 * 1024 * 1024) throw Error('整理库快照无效');
+        if (typeof d.digest !== 'string' || !/^[a-f0-9]{64}$/.test(d.digest)) throw Error('整理库摘要无效');
+        return syncPush(send, d.snapshot, d.digest).then(done);
+      }).catch(fail);
     }
 
     if (isSiteTab) {
@@ -11664,7 +11793,8 @@ return IndexedLedger;
       win.addEventListener('message', function (ev) {
         var d = ev && ev.data;
         if (!d || d[TAG] !== 1 || ev.source !== win) return;
-        if (d.kind === 'ping') return post({ kind: 'pong', version: 1 });
+        if (d.kind === 'ping') return post({ kind: 'pong', version: 1, sync: 1 });
+        if (d.kind === 'sync') return handleSync(d);
         if (d.kind !== 'req') return;
         var id = String(d.id || '');
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
@@ -11676,7 +11806,7 @@ return IndexedLedger;
           .then(function (out) { post({ kind: 'res', id: id, ok: true, status: out.status, text: out.text }); })
           .catch(function (e) { post({ kind: 'res', id: id, ok: false, error: String(e && e.message || e) }); });
       });
-      post({ kind: 'pong', version: 1 });
+      post({ kind: 'pong', version: 1, sync: 1 });
     }
   })();
 

@@ -18,11 +18,11 @@
 - **YouTube**：原声音轨、去广告、「影院模式 = 网页全屏」、首页过滤（看过的、会员专享、会员推广区、「游戏大本营」游戏架与侧栏入口）。
 - **Google 搜索**：结果无限翻页；搜索屏蔽（兼容 uBlacklist 规则，支持预览与逐条解除）。
 - **共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生**：影片黑名单、影片列表自动翻页、跨站观看进度、列表卡片集数徽章，以及各站页面整理（导航与悬浮元素清理、共青春播放页影院模式、电影人生贴边抽屉导览等）。功能按站点生效。
-- **影片整理库抓取桥**：v3.35.42 起，脚本在 [Pages 版影片整理库](https://gt-not-gd.github.io/video-toolbox/video-library/pages/) 上替页面取四个影片站的 HTML（浏览器出口 + 站点 cookie），必要时由已打开的同站标签页接力。只允许四站域名，见 [video-library/pages/README.md](./video-library/pages/README.md)。
+- **影片整理库抓取桥与云端同步**：v3.35.43 起，脚本在 [Pages 版影片整理库](https://gt-not-gd.github.io/video-toolbox/video-library/pages/) 上替页面取四个影片站的 HTML（浏览器出口 + 站点 cookie），必要时由已打开的同站标签页接力；并复用同一次 Google 授权，把影片黑名单、观看进度与整理库快照双向同步到 Drive，取代「导出 / 恢复」。抓取只允许四站域名，同步只认白名单命令，见 [video-library/pages/README.md](./video-library/pages/README.md)。
 
 ## 云端备份
 
-设置抽屉最后一行「云端备份」→「连接 Google」，用自己账号授权一次，同一浏览器的所有网站共用；令牌到期会自动静默续期。可备份黑名单（按站点分池）、搜索屏蔽规则与观看进度，同步时合并快照并只保留最新一份。
+设置抽屉最后一行「云端备份」→「连接 Google」，用自己账号授权一次，同一浏览器的所有网站共用；令牌到期会自动静默续期。可备份黑名单（按站点分池）、搜索屏蔽规则、观看进度与 Pages 影片整理库，同步时合并快照并只保留最新一份。
 
 隐私：只申请 `drive.file` 权限，令牌存在脚本管理器存储里、不传给视频网站；本地黑名单存在视频网站存储中，不要当作保密数据。「断开本次连接」不撤销 Google 账号授权。建议先导出本地副本，并确认用途符合 [Google Drive API 条款](https://developers.google.com/workspace/drive/api/terms)（备份内容需 Google 事先明确书面同意）。
 

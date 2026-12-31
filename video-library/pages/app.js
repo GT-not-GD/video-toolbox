@@ -12,6 +12,11 @@ const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
 const BRIDGE_TAG = '__vtbBridge';
 const BRIDGE_TIMEOUT = 30000;
+const SYNC_TIMEOUT = 90000;
+const SYNC_KEY = 'vtb_sync_v1';
+const SYNC_INTERVAL = 60000;
+const SYNC_DEBOUNCE = 4000;
+const SYNC_MIN_GAP = 30000;
 const BRIDGE_HOSTS = [
   /^(?:www\.)?gqc2\.top$/i,
   /^(?:www\.)?ncat\d*\.(?:com|app)$/i,
@@ -29,12 +34,13 @@ const state = {
   detail: null, detailIsLib: false, source: '', limit: 120,
 };
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
-let bridgeVersion = 0;
-const bridgePending = new Map();
+let bridgeVersion = 0, syncing = false, syncNeedsConnect = false, syncTimer = null, lastSyncAt = 0;
+let syncMeta = loadSyncMeta();
+const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.42+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力。
+// 用户脚本桥：工具箱 v3.35.43+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -42,9 +48,17 @@ window.addEventListener('message', (ev) => {
     const wasOff = !bridgeVersion;
     bridgeVersion = Number(d.version) || 1;
     bridgeReadyResolve();
-    renderStatus();
     // 桥比页面脚本晚挂载时，补一次目录加载，别让第一轮失败结果留在屏幕上。
     if (wasOff && state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
+    return;
+  }
+  if (d.kind === 'syncres') {
+    const job = syncPending.get(d.id);
+    if (!job) return;
+    syncPending.delete(d.id);
+    clearTimeout(job.timer);
+    if (d.ok) job.resolve(d.data || {});
+    else job.reject(new Error(d.error || '云端同步失败'));
     return;
   }
   if (d.kind !== 'res') return;
@@ -68,6 +82,76 @@ function bridgeFetch(target, referer = '') {
   });
 }
 
+function syncMessage(action, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const id = `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const timer = setTimeout(() => {
+      syncPending.delete(id);
+      reject(new Error('云端同步无响应'));
+    }, SYNC_TIMEOUT);
+    syncPending.set(id, { resolve, reject, timer });
+    window.postMessage({ [BRIDGE_TAG]: 1, kind: 'sync', id, action, ...payload }, '*');
+  });
+}
+
+function loadSyncMeta() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null');
+    return raw && typeof raw.digest === 'string' ? { digest: raw.digest, at: Number(raw.at) || 0 } : { digest: '', at: 0 };
+  } catch { return { digest: '', at: 0 }; }
+}
+
+async function sha256hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// 本地改动落盘后延时同步；同步自己写的盘不再触发，避免来回推。
+function persist() {
+  store.write();
+  scheduleSync();
+}
+
+function scheduleSync() {
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => cloudSync(), SYNC_DEBOUNCE);
+}
+
+async function cloudSync(manual = false) {
+  if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
+  if (!bridgeVersion) {
+    if (manual) toast('未检测到视频工具箱 v3.35.43+，更新脚本后刷新本页');
+    return;
+  }
+  syncing = true;
+  lastSyncAt = Date.now();
+  const btn = $('#btn-sync');
+  btn.disabled = true;
+  btn.textContent = '同步中…';
+  try {
+    const pulled = await syncMessage('pull');
+    syncNeedsConnect = false;
+    const before = JSON.stringify(store.syncDoc());
+    const merged = store.applySync(pulled.library?.doc || null, pulled);
+    if (JSON.stringify(store.syncDoc()) !== before) { store.write(); render(); }
+    const text = JSON.stringify(store.syncDoc());
+    const digest = await sha256hex(text);
+    if (digest !== (pulled.library?.digest || '')) await syncMessage('push', { snapshot: text, digest });
+    syncMeta = { digest, at: Date.now() };
+    try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta)); } catch { /* 配额满不影响同步 */ }
+    if (manual) toast(`云端同步完成：${merged.items} 部 · 屏蔽 ${merged.blacklist} 项 · 记录 ${merged.progress} 条`);
+  } catch (err) {
+    const msg = String(err?.message || err);
+    syncNeedsConnect = /尚未连接 Google|授权|authorization/i.test(msg);
+    if (manual) toast(`云端同步失败：${msg}`);
+    else console.warn('云端同步失败：', msg);
+  } finally {
+    syncing = false;
+    btn.disabled = false;
+    btn.textContent = syncNeedsConnect ? '连接 Google' : '云端同步';
+  }
+}
+
 function loadSettings() {
   const base = { tpl: DEFAULT_TPL, fallbacks: DEFAULT_FALLBACKS.slice(), playProxy: true };
   try {
@@ -83,7 +167,6 @@ function loadSettings() {
 
 function saveSettings() {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  renderStatus();
 }
 
 function loadFilter() {
@@ -180,16 +263,6 @@ async function ensureSW() {
   return swReady;
 }
 
-function renderStatus() {
-  const el = $('#sw-status');
-  const ok = navigator.controller || (navigator.serviceWorker && navigator.serviceWorker.controller);
-  if (!('serviceWorker' in navigator)) el.innerHTML = '<span class="bad">当前浏览器不支持 Service Worker，播放只能走直连</span>';
-  else if (ok || swReady) el.innerHTML = '<span class="ok">Service Worker 就绪 · m3u8 本地改写</span>';
-  else el.innerHTML = '<span class="bad">Service Worker 未就绪</span>';
-  const chain = [bridgeVersion ? '用户脚本桥' : '', ...templates().map((t) => new URL(t).hostname)].filter(Boolean);
-  $('#proxy-status').textContent = `抓取通道 ${chain.join(' → ')}`;
-}
-
 function coverSrc(item) {
   if (!item.cover) return '';
   return settings.playProxy ? assetUrl(item.cover, item.detailUrl || `${GQC_ORIGIN}/`) : item.cover;
@@ -260,8 +333,10 @@ function renderCatalog() {
   const grid = $('#grid');
   grid.replaceChildren();
   const pager = state.pager;
+  const hidden = store.hiddenIds();
+  const cards = state.cards.filter((c) => !hidden.has(String(c.siteId)));
   $('#cat-meta').textContent = pager
-    ? `第 ${pager.current} / ${pager.totalPages || '?'} 页 · 共 ${pager.totalItems || '?'} 个影片 · 本页 ${state.cards.length} 部`
+    ? `第 ${pager.current} / ${pager.totalPages || '?'} 页 · 共 ${pager.totalItems || '?'} 个影片 · 本页 ${cards.length} 部`
     : '';
   $('#pager').classList.remove('hidden');
   $('#page-info').textContent = `第 ${pager?.current || state.cat.page} 页`;
@@ -273,9 +348,9 @@ function renderCatalog() {
     setEmpty('频道没加载出来', `${state.error}。检查「代理设置」里测通的模板，或点「刷新」重试。`);
     return;
   }
-  if (!state.cards.length) { setEmpty('这一页没有卡片', '换个频道或筛选条件试试。'); return; }
+  if (!cards.length) { setEmpty('这一页没有卡片', '换个频道或筛选条件，或检查同步过来的屏蔽名单。'); return; }
   hideEmpty();
-  for (const card of state.cards) {
+  for (const card of cards) {
     const el = document.createElement('div');
     el.className = 'card catalog-card';
     let cover;
@@ -308,13 +383,12 @@ function renderCatalog() {
 
 function filtered() {
   const q = $('#search').value.trim().toLowerCase();
-  const site = $('#filter-site').value, status = $('#filter-status').value, fav = $('#only-fav').checked;
+  const site = $('#filter-site').value, status = $('#filter-status').value;
   const hay = (x) => `${x.title} ${x.description || ''} ${(x.tags || []).join(' ')}`.toLowerCase();
   const list = store.list().filter((x) =>
-    (!q || hay(x).includes(q)) && (!site || x.site === site) && (!status || x.status === status) && (!fav || x.favorite));
+    (!q || hay(x).includes(q)) && (!site || x.site === site) && (!status || x.status === status));
   const sort = $('#sort').value;
   list.sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'zh')
-    : sort === 'rating' ? (b.rating - a.rating) || (b.updatedAt - a.updatedAt)
     : sort === 'added' ? b.addedAt - a.addedAt : b.updatedAt - a.updatedAt);
   return list;
 }
@@ -326,13 +400,12 @@ function renderLibrary() {
   grid.replaceChildren();
   $('#pager').classList.add('hidden');
   if (!store.data.items.length) {
-    setEmpty('片库还是空的', '到「发现」里点开一部片，按「加入片库」；进度、评分、标签都只存这个浏览器。');
+    setEmpty('片库还是空的', '到「发现」里点开一部片，按「加入片库」；状态和标签会同步到 Drive。');
   } else hideEmpty();
   for (const item of list.slice(0, state.limit)) {
     const el = document.createElement('div');
     el.className = 'card';
     const pct = item.progress?.dur > 0 ? Math.min(100, item.progress.pos / item.progress.dur * 100) : 0;
-    const flags = `${item.favorite ? '★ ' : ''}${item.rating ? `${item.rating}分` : ''}`;
     const bar = document.createElement('div');
     bar.className = 'progress-bar';
     const fill = document.createElement('i');
@@ -356,7 +429,7 @@ function renderLibrary() {
     body.className = 'card-body';
     body.innerHTML = `<div class="card-title" title="${esc(item.title)}">${esc(item.title)}</div>
       <div class="card-meta"><span class="badge">${esc(siteName(item.site))}</span>
-      <span>${item.episodes.length} 集 <span class="card-flags">${esc(flags)}</span></span></div>`;
+      <span>${item.episodes.length} 集</span></div>`;
     el.append(cover, bar, body);
     el.addEventListener('click', () => openDetail(item.id));
     grid.appendChild(el);
@@ -372,19 +445,22 @@ function renderLibrary() {
 }
 
 function renderContinue() {
-  const list = store.list().filter((x) => x.progress?.dur > 0 && x.progress.pos > 5
-    && x.progress.pos < x.progress.dur * 0.95 && x.status !== 'done').slice(0, 12);
+  const list = store.continueEntries();
   $('#continue').classList.toggle('hidden', state.view !== 'library' || !list.length);
   const box = $('#continue-list');
   box.replaceChildren();
   for (const x of list) {
     const el = document.createElement('div');
     el.className = 'continue-item';
-    el.innerHTML = `<b>${esc(x.title)}</b><span>第 ${x.progress.ep} 集 · ${fmtTime(x.progress.pos)} / ${fmtTime(x.progress.dur)}</span>`;
+    el.innerHTML = `<b>${esc(x.title)}</b><span>第 ${x.ep} 集 · ${fmtTime(x.pos)} / ${fmtTime(x.dur)}</span>`;
     el.addEventListener('click', () => {
-      openDetail(x.id);
-      const ep = x.episodes.find((e) => e.ep === x.progress.ep) || x.episodes[0];
-      if (ep) setTimeout(() => loadEpisode(ep.href), 60);
+      if (x.item) {
+        openDetail(x.item.id);
+        const ep = x.item.episodes.find((e) => e.ep === x.ep) || x.item.episodes[0];
+        if (ep) setTimeout(() => loadEpisode(ep.href), 60);
+      } else if (/^\d{1,32}$/.test(String(x.siteId || ''))) {
+        window.open(`${GQC_ORIGIN}/neirong/${x.siteId}.html`, '_blank', 'noopener');
+      }
     });
     box.appendChild(el);
   }
@@ -427,7 +503,7 @@ function previewItem(card, meta, parsed) {
     description: meta.description || card.note, meta: meta.meta || {},
     origin: parsed.origin, detailUrl: parsed.canonical,
     hex: '', prefix: '', episodes: meta.episodes || [], streams: {},
-    status: 'planned', favorite: false, tags: [], notes: '', rating: 0,
+    status: 'planned', tags: [],
     progress: { ep: 1, pos: 0, dur: 0, updatedAt: 0 },
     addedAt: now, updatedAt: now, preview: true,
   };
@@ -437,6 +513,11 @@ async function openCatalogCard(card) {
   toast(`正在取「${card.title}」的详情…`);
   try {
     const { meta, parsed } = await fetchDetail(card.href);
+    // 列表懒加载没给封面时，用详情页 og:image 回填到卡片，列表下次渲染就有图。
+    if (meta.cover && !card.cover) {
+      card.cover = meta.cover;
+      if (state.view === 'catalog') render();
+    }
     openDetailItem(previewItem(card, meta, parsed), false);
   } catch (err) {
     toast(`详情失败：${err.message}`);
@@ -465,10 +546,7 @@ function openDetailItem(item, isLib) {
     <div class="kv"><a href="${esc(item.detailUrl)}" target="_blank" rel="noopener noreferrer">原站详情页 ↗</a> · ${isLib ? `加入 ${new Date(item.addedAt).toLocaleString('zh-CN')}` : '尚未加入片库'}</div>
     <div class="desc">${esc(item.description || '暂无简介')}</div>`;
   $('#detail-status').value = item.status;
-  $('#detail-rating').value = String(item.rating || 0);
-  $('#detail-fav').checked = !!item.favorite;
   $('#detail-tags').value = (item.tags || []).join(', ');
-  $('#detail-notes').value = item.notes || '';
   $('#stream-list').classList.add('hidden');
   state.source = '';
   renderEpisodes();
@@ -524,7 +602,7 @@ async function resolveEpisode(item, href) {
   const out = await resolvePlayPage(href);
   item.streams = item.streams || {};
   item.streams[href] = { streams: out.streams, resolvedAt: Date.now() };
-  if (store.get(item.id)) store.write();
+  if (store.get(item.id)) persist();
   return out.streams;
 }
 
@@ -592,7 +670,7 @@ function saveProgress() {
   const video = $('#video');
   if (!Number.isFinite(video.currentTime) || video.currentTime < 1) return;
   const out = store.progress(playCtx.item.id, { ep: playCtx.ep, pos: video.currentTime, dur: video.duration || 0 });
-  if (out) store.write();
+  if (out) persist();
 }
 
 function closePlayer() {
@@ -627,7 +705,6 @@ $('#page-jump').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#
 
 $('#search').addEventListener('input', () => { state.limit = 120; render(); });
 for (const id of ['#filter-site', '#filter-status', '#sort']) $(id).addEventListener('change', () => { state.limit = 120; render(); });
-$('#only-fav').addEventListener('change', render);
 
 $('#btn-settings').addEventListener('click', () => {
   $('#set-tpl').value = settings.tpl;
@@ -651,7 +728,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.42+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.43+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }
@@ -683,27 +760,17 @@ $('#set-save').addEventListener('click', () => {
   toast('设置已保存');
 });
 
-$('#btn-export').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(store.data, null, 2)], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `video-library-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-$('#btn-restore').addEventListener('click', () => {
-  const input = document.createElement('input');
-  input.type = 'file'; input.accept = '.json,application/json';
-  input.addEventListener('change', async () => {
-    const file = input.files?.[0];
-    if (!file) return;
+$('#btn-sync').addEventListener('click', async () => {
+  if (syncNeedsConnect) {
     try {
-      store.restore(JSON.parse(await file.text()));
-      store.write(); render();
-      toast(`恢复完成，共 ${store.data.items.length} 部`);
-    } catch (err) { toast(`恢复失败：${err.message}`); }
-  });
-  input.click();
+      await syncMessage('connect');
+      toast('已打开 Google 授权标签页，完成后再点一次「云端同步」');
+      syncNeedsConnect = false;
+      $('#btn-sync').textContent = '云端同步';
+    } catch (err) { toast(`连接失败：${err.message}`); }
+    return;
+  }
+  cloudSync(true);
 });
 
 $('#btn-add-library').addEventListener('click', () => {
@@ -714,7 +781,7 @@ $('#btn-add-library').addEventListener('click', () => {
     description: item.description, meta: item.meta, origin: item.origin,
     detailUrl: item.detailUrl, hex: item.hex, prefix: item.prefix, episodes: item.episodes,
   });
-  store.write();
+  persist();
   modal('#modal-detail', false);
   render();
   toast(out.reason === 'blacklisted' ? '这部片在黑名单里' : '已加入片库，去「我的片库」管理');
@@ -723,13 +790,10 @@ $('#btn-save-detail').addEventListener('click', () => {
   if (!state.detail) return;
   const item = store.patch(state.detail.id, {
     status: $('#detail-status').value,
-    rating: Number($('#detail-rating').value),
-    favorite: $('#detail-fav').checked,
     tags: $('#detail-tags').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-    notes: $('#detail-notes').value,
   });
   if (!item) return;
-  store.write(); render(); toast('已保存');
+  persist(); render(); toast('已保存');
 });
 $('#btn-fetch-ep').addEventListener('click', async () => {
   if (!state.detail?.detailUrl) return;
@@ -742,7 +806,7 @@ $('#btn-fetch-ep').addEventListener('click', async () => {
     state.detail.meta = meta.meta;
     const known = new Set(state.detail.episodes.map((e) => e.href));
     for (const ep of meta.episodes) if (!known.has(ep.href)) state.detail.episodes.push(ep);
-    if (store.get(state.detail.id)) store.write();
+    if (store.get(state.detail.id)) persist();
     state.source = '';
     renderEpisodes(); render();
     toast(`重抓完成，共 ${state.detail.episodes.length} 个选集链接`);
@@ -750,16 +814,16 @@ $('#btn-fetch-ep').addEventListener('click', async () => {
 });
 $('#btn-blacklist').addEventListener('click', () => {
   if (!state.detail || state.detail.preview) return;
-  store.blacklistAdd(state.detail.title);
+  store.blacklistAdd(state.detail.title, state.detail.siteId);
   store.remove(state.detail.id);
-  store.write(); render();
+  persist(); render();
   modal('#modal-detail', false);
   toast('已加入黑名单并移出片库');
 });
 $('#btn-delete').addEventListener('click', () => {
   if (!state.detail || state.detail.preview) return;
   store.remove(state.detail.id);
-  store.write(); render();
+  persist(); render();
   modal('#modal-detail', false);
   toast('已删除');
 });
@@ -787,8 +851,10 @@ sel.innerHTML = '<option value="">全部站点</option>' + Object.entries(SITES)
   .map(([id, s]) => `<option value="${esc(id)}">${esc(s.name)}</option>`).join('');
 $('#site-hints').innerHTML = `<div><b>内置频道</b> · <code>${GQC_ORIGIN}/vodshow/</code> · 共青春影院</div>`;
 
-ensureSW().then(() => renderStatus());
+ensureSW();
 window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
 setTimeout(() => bridgeReadyResolve(), 1200);
 await bridgeReady;
 switchView('catalog');
+cloudSync();
+setInterval(() => cloudSync(), SYNC_INTERVAL);

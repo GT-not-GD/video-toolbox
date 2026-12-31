@@ -15,13 +15,16 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.42$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.43$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.42';/);
+assert.match(source, /: '3\.35\.43';/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
 assert.match(app, /const BRIDGE_TAG = '__vtbBridge'/);
 assert.match(app, /kind: 'req'/);
 assert.match(app, /kind: 'ping'/);
+assert.match(bridgeCode, /kind: 'syncres'/);
+assert.match(bridgeCode, /action: 'libList'/);
+assert.match(app, /kind: 'sync', id, action/);
 
 const HTML = `<!doctype html><html><body>${'<a href="/neirong/102611.html">凡人修仙传</a>'.repeat(8)}</body></html>`;
 
@@ -39,7 +42,7 @@ class Harness {
     }
   }
 
-  tab({ host, pathname, site, gmXhr, html = HTML }) {
+  tab({ host, pathname, site, gmXhr, html = HTML, sync = null }) {
     const posted = [];
     const handlers = {};
     const win = {
@@ -63,6 +66,7 @@ class Harness {
       },
       GM_removeValueChangeListener: (id) => h.listeners.delete(id),
       GM_xmlhttpRequest: gmXhr,
+      ...(sync || {}),
     };
     vm.createContext(ctx);
     vm.runInContext(bridgeCode, ctx, { filename: 'module-Q.js' });
@@ -70,7 +74,7 @@ class Harness {
   }
 
   send(tab, data) {
-    tab.handlers.message({ data, source: tab.win, origin: `https://${tab.win.location.hostname}` });
+    if (tab.handlers.message) tab.handlers.message({ data, source: tab.win, origin: `https://${tab.win.location.hostname}` });
   }
 
   async waitFor(fn, ms = 2000) {
@@ -137,4 +141,76 @@ class Harness {
   assert.equal(h.store.has('vtb_bridge_res_x9'), false);
 }
 
-console.log('用户脚本桥通过：协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝');
+// 场景五：Drive 同步——pull 合并三类快照，push 只写本类型文件并清理旧快照
+{
+  const h = new Harness();
+  const calls = [];
+  const digest = 'a'.repeat(64);
+  const libDoc = { schema: 'vtb-library-snapshot-v1', version: 1, items: [], blacklist: [], overlays: { blacklist: [], progress: [] } };
+  const send = async (cmd) => {
+    calls.push(cmd);
+    switch (cmd.action) {
+      case 'identity': return { account: 'acc', folder: 'folder' };
+      case 'list': return [{ id: 'b1', appProperties: { vtbSnapshot: 'v1', vtbDigest: digest } }];
+      case 'read': return { schema: 'vtb-sync-snapshot-v1', operations: [{ actor: 'a', clock: 1, id: '102611', kind: 'add', title: '凡人修仙传' }] };
+      case 'progressList': return [{ id: 'p1', appProperties: {} }];
+      case 'progressRead': return { schema: 'vtb-progress-snapshot-v1', entries: [{ key: 'x', title: 'X', ep: 3, pos: 10, dur: 100, site: 'gqc', siteId: '7', updatedAt: 1000 }], cleared: [] };
+      case 'libList': return [{ id: 'l1', modifiedTime: '2026-12-31T00:00:00Z', appProperties: { vtbLibrary: 'v1', vtbDigest: digest } }];
+      case 'libRead': return libDoc;
+      case 'libCreate': return { id: 'l2' };
+      case 'libDelete': return { deleted: true };
+      default: throw Error('未知同步命令 ' + cmd.action);
+    }
+  };
+  let connected = false;
+  const sync = {
+    PRIVATE_SYNC: { ensureSession: async () => send, connect: () => { connected = true; } },
+    CORE: {
+      merge: (...logs) => logs.flat(),
+      materialize: (ops) => ops.filter((o) => o.kind === 'add').map((o) => ({ id: o.id, title: o.title })),
+    },
+    PROG: {
+      empty: () => ({ schema: 'vtb-progress-snapshot-v1', entries: [], cleared: [] }),
+      mergeSnapshot: (...docs) => ({ schema: 'vtb-progress-snapshot-v1', entries: docs.flatMap((d) => d.entries || []), cleared: [] }),
+    },
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, sync });
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 's1', action: 'pull' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 's1'));
+  const pulled = pages.posted.find((m) => m.kind === 'syncres' && m.id === 's1');
+  assert.equal(pulled.ok, true, pulled.error);
+  assert.equal(pulled.data.identity.folder, 'folder');
+  assert.equal(pulled.data.blacklist[0].id, '102611');
+  assert.equal(pulled.data.progress.entries.length, 1);
+  assert.equal(pulled.data.library.digest, digest);
+  assert.ok(calls.some((c) => c.action === 'list' && c.pool === 'v1'));
+  assert.ok(calls.some((c) => c.action === 'libList'));
+
+  const snapshot = JSON.stringify(libDoc);
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 's2', action: 'push', snapshot, digest });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 's2'));
+  const pushed = pages.posted.find((m) => m.kind === 'syncres' && m.id === 's2');
+  assert.equal(pushed.ok, true, pushed.error);
+  assert.equal(pushed.data.id, 'l2');
+  assert.ok(calls.some((c) => c.action === 'libCreate' && c.snapshot === snapshot && c.digest === digest));
+  assert.ok(calls.some((c) => c.action === 'libDelete' && c.id === 'l1'));
+
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 's3', action: 'connect' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 's3'));
+  assert.equal(connected, true);
+
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 's4', action: 'evil' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 's4'));
+  assert.equal(pages.posted.find((m) => m.id === 's4').ok, false);
+}
+
+// 场景六：站点标签页不处理同步消息，Drive 会话只在 Pages 页开放
+{
+  const h = new Harness();
+  const siteTab = h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc' });
+  h.send(siteTab, { __vtbBridge: 1, kind: 'sync', id: 's5', action: 'pull' });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(siteTab.posted.some((m) => m.kind === 'syncres'), false);
+}
+
+console.log('用户脚本桥通过：协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单');
