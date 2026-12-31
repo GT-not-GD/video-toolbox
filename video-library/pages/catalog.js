@@ -83,12 +83,50 @@ const BAD_IMG = /(?:logo|icon|loading|blank|placeholder|qrcode|avatar|1x1)/i;
 const BADGE_RE = /更新至|完结|共\d+集|全\d+集|HD|第\d+集|20\d{2}|连载|集全|已完结/i;
 const BADGE_CLASS = /(?:remark|tag|note|score|hint|badge|status|pic-text|pic-tag|text-muted|jidi)/i;
 
-function pickCover(el, base) {
-  for (const img of el.querySelectorAll('img')) {
-    const raw = (img.getAttribute('data-original') || img.getAttribute('data-src') || img.getAttribute('src') || '').trim();
-    if (!raw || /^data:/i.test(raw) || BAD_IMG.test(raw)) continue;
-    const abs = raw.startsWith('//') ? `https:${raw}` : absolute(raw, base);
-    if (abs && /^https?:/.test(abs)) return abs;
+// 共青春把列表封面做成懒加载：地址常挂在 <a>/<div> 的 data-original 或
+// background-image 上，而不是 <img src>。只扫 <img> 会得到整页「无封面」。
+const LAZY_ATTRS = ['data-original', 'data-src', 'data-lazy-src', 'data-echo', 'data-url', 'src', 'srcset'];
+const STYLE_URL = /url\(\s*(['"]?)([^'")]+)\1\s*\)/i;
+
+function coverFrom(raw, base, imageOrigin = '') {
+  const t = String(raw || '').trim();
+  if (!t || /^data:/i.test(t) || BAD_IMG.test(t)) return '';
+  // 站内相对路径常常属于封面 CDN（详情页 og:image 在 2.000163.xyz 之类），
+  // 现场从「已加载 src + data-original 路径」学到资源域，拼到同一个域上。
+  const abs = t.startsWith('//') ? `https:${t}`
+    : (/^\/[^/]/.test(t) && imageOrigin ? imageOrigin + t : absolute(t, base));
+  return abs && /^https?:/.test(abs) ? abs : '';
+}
+
+// 现场学封面资源域：同一张 img 的 src 带着 data-original 的相对路径时，src 的域就是 CDN。
+function learnImageOrigin(doc) {
+  for (const img of doc.querySelectorAll('img[src][data-original], img[src][data-src]')) {
+    const path = (img.getAttribute('data-original') || img.getAttribute('data-src') || '').trim();
+    const src = (img.getAttribute('src') || '').trim();
+    if (!/^\/[^/]/.test(path) || !src.includes(path)) continue;
+    try {
+      const u = new URL(src, GQC_ORIGIN);
+      if (/^https?:$/.test(u.protocol)) return u.origin;
+    } catch { /* 忽略坏地址 */ }
+  }
+  return '';
+}
+
+function pickCover(el, base, imageOrigin = '') {
+  for (const n of [el, ...el.querySelectorAll('*')]) {
+    if (!n.getAttribute) continue;
+    for (const attr of LAZY_ATTRS) {
+      const raw = n.getAttribute(attr);
+      if (!raw) continue;
+      const candidate = attr === 'srcset' ? raw.split(',')[0].trim().split(/\s+/)[0] : raw;
+      const abs = coverFrom(candidate, base, imageOrigin);
+      if (abs) return abs;
+    }
+    const m = STYLE_URL.exec(n.getAttribute('style') || '');
+    if (m) {
+      const abs = coverFrom(m[2], base, imageOrigin);
+      if (abs) return abs;
+    }
   }
   return '';
 }
@@ -121,7 +159,7 @@ function pickBadge(el) {
   return '';
 }
 
-function cardFrom(el, id, href, base) {
+function cardFrom(el, id, href, base, imageOrigin = '') {
   const title = pickTitle(el, base);
   if (!title) return null;
   const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -129,13 +167,14 @@ function cardFrom(el, id, href, base) {
   let note = text.replace(title, '').replace(badge, '').replace(/\s+/g, ' ').trim();
   note = note.slice(0, 90);
   return {
-    site: 'gqc', siteId: id, href, title, cover: pickCover(el, base),
+    site: 'gqc', siteId: id, href, title, cover: pickCover(el, base, imageOrigin),
     badge, note, origin: GQC_ORIGIN,
   };
 }
 
 export function parseCards(doc, base) {
   const best = new Map();
+  const imageOrigin = learnImageOrigin(doc);
   for (const a of doc.querySelectorAll('a[href]')) {
     const href = absolute(a.getAttribute('href'), base);
     const id = detailId(a.getAttribute('href'), base);
@@ -145,7 +184,7 @@ export function parseCards(doc, base) {
       if (!el || el.closest('header,nav,footer')) continue;
       const ids = distinctIds(el, base);
       if (ids.length !== 1 || ids[0] !== id) continue;
-      const card = cardFrom(el, id, href, base);
+      const card = cardFrom(el, id, href, base, imageOrigin);
       if (!card) continue;
       const score = (card.cover ? 4 : 0) + (card.badge ? 2 : 0) + Math.min(card.note.length / 30, 2);
       const prev = best.get(id);

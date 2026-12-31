@@ -8,12 +8,11 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="dot"></span><h1>我的影片整理库</h1><span class="sub">共青春影院内置频道 · 数据存本浏览器</span></div>
+  <div class="brand"><span class="dot"></span><h1>我的影片整理库</h1></div>
   <div class="views"><button id="tab-catalog" class="on">发现</button><button id="tab-library">我的片库</button></div>
   <div class="top-actions">
     <button id="btn-settings">代理设置</button>
-    <button id="btn-export">导出</button>
-    <button id="btn-restore">恢复</button>
+    <button id="btn-sync">云端同步</button>
   </div>
 </header>
 
@@ -31,12 +30,9 @@
   <input id="search" type="search" placeholder="搜片名 / 简介 / 标签…" autocomplete="off">
   <select id="filter-site"><option value="">全部站点</option></select>
   <select id="filter-status"><option value="">全部状态</option><option value="watching">在看</option><option value="planned">待看</option><option value="done">看完</option></select>
-  <select id="sort"><option value="updated">最近更新</option><option value="added">最近添加</option><option value="title">片名</option><option value="rating">评分</option></select>
-  <label class="check"><input id="only-fav" type="checkbox"> 只看收藏</label>
+  <select id="sort"><option value="updated">最近更新</option><option value="added">最近添加</option><option value="title">片名</option></select>
   <span id="count" class="count"></span>
 </div>
-
-<div class="statusbar"><span id="sw-status">检查代理状态…</span><span id="proxy-status"></span></div>
 
 <section id="continue" class="continue hidden"><h2>继续观看</h2><div id="continue-list" class="continue-list"></div></section>
 <main id="grid" class="grid"></main>
@@ -74,11 +70,8 @@
       <div class="detail-main"><img id="detail-cover" alt=""><div id="detail-info"></div></div>
       <div class="field-row lib-only">
         <label>状态 <select id="detail-status"><option value="planned">待看</option><option value="watching">在看</option><option value="done">看完</option></select></label>
-        <label>评分 <select id="detail-rating"><option value="0">未评</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
-        <label class="check"><input id="detail-fav" type="checkbox"> 收藏</label>
       </div>
       <label class="lib-only">标签（逗号分隔）<input id="detail-tags" placeholder="悬疑, 高分"></label>
-      <label class="lib-only">备注<textarea id="detail-notes" rows="3"></textarea></label>
       <div class="ep-head"><h3>选集 <span id="ep-count"></span></h3><button id="btn-fetch-ep">重新解析选集</button></div>
       <div id="ep-sources" class="ep-sources"></div>
       <div id="ep-list" class="ep-list"></div>

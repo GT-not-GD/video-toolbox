@@ -73,7 +73,43 @@ assert.ok(values('type').includes('科幻'));
 assert.ok(values('year').includes('2026'));
 assert.equal(out.filters.sort.find((x) => x.value === 'time').label, '按时间');
 
+// 列表页懒加载封面：地址在 <a> 的 data-original、style 背景图、<img data-src> 上，
+// 不是 <img src>。只扫 <img src> 会整页显示「无封面」。
+const LAZY = `<!doctype html><html><body><ul>
+<li class="stui-vodlist__box">
+  <a class="stui-vodlist__thumb lazyload" href="/neirong/9001.html" title="懒加载甲" data-original="//cdn.example.com/a.jpg"></a>
+  <h4><a href="/neirong/9001.html" title="懒加载甲">懒加载甲</a></h4>
+</li>
+<li class="stui-vodlist__box">
+  <a class="stui-vodlist__thumb" href="/neirong/9002.html" title="背景图乙" style="background-image:url(/upload/b.jpg)"></a>
+  <h4><a href="/neirong/9002.html" title="背景图乙">背景图乙</a></h4>
+</li>
+<li class="stui-vodlist__box">
+  <a class="stui-vodlist__thumb" href="/neirong/9003.html" title="占位跳过丙" data-src="https://cdn.example.com/loading.gif"></a>
+  <img data-src="https://cdn.example.com/c.jpg" alt="占位跳过丙">
+  <h4><a href="/neirong/9003.html" title="占位跳过丙">占位跳过丙</a></h4>
+</li>
+</ul></body></html>`;
+const lazy = parseCatalog(LAZY, BASE, parser);
+assert.equal(lazy.cards.length, 3);
+assert.equal(lazy.cards.find((x) => x.siteId === '9001').cover, 'https://cdn.example.com/a.jpg');
+assert.equal(lazy.cards.find((x) => x.siteId === '9002').cover, 'https://gqc2.top/upload/b.jpg');
+assert.equal(lazy.cards.find((x) => x.siteId === '9003').cover, 'https://cdn.example.com/c.jpg');
+assert.ok(lazy.cards.every((x) => x.cover && !x.cover.includes('loading.gif')));
+
+// 封面在独立 CDN 上时，data-original 可能只是 /upload/… 相对路径：
+// 从页面里「已加载 src 含同一路径」的 img 现场学资源域。
+const CDN = `<!doctype html><html><body>
+<img src="https://2.000163.xyz/upload/vod/20200725-1/4f2891b00091245eb0b8c8327d530952.jpg" data-original="/upload/vod/20200725-1/4f2891b00091245eb0b8c8327d530952.jpg" alt="提示">
+<ul><li class="stui-vodlist__box">
+  <a class="stui-vodlist__thumb lazyload" href="/neirong/9004.html" title="相对路径丁" data-original="/upload/vod/x.jpg"></a>
+  <h4><a href="/neirong/9004.html" title="相对路径丁">相对路径丁</a></h4>
+</li></ul></body></html>`;
+const cdn = parseCatalog(CDN, BASE, parser);
+assert.equal(cdn.cards.length, 1);
+assert.equal(cdn.cards[0].cover, 'https://2.000163.xyz/upload/vod/x.jpg');
+
 const empty = parseCatalog('<html><body><p>没有内容</p></body></html>', BASE, parser);
 assert.equal(empty.cards.length, 0);
 assert.equal(empty.pager.current, 1);
-console.log('内置目录通过：12 段 URL 拼装、卡片/封面/角标识别、分页与筛选链接解析');
+console.log('内置目录通过：12 段 URL 拼装、卡片/封面/角标识别、懒加载封面、CDN 资源域识别、分页与筛选链接解析');
