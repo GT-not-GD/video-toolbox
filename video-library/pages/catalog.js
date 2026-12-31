@@ -93,7 +93,7 @@ function pickCover(el, base) {
   return '';
 }
 
-function pickTitle(el, base, href) {
+function pickTitle(el, base) {
   const anchors = [...el.querySelectorAll('a[href]')].filter((a) => detailId(a.getAttribute('href'), base));
   const named = anchors.find((a) => {
     const t = (a.getAttribute('title') || '').trim();
@@ -122,7 +122,7 @@ function pickBadge(el) {
 }
 
 function cardFrom(el, id, href, base) {
-  const title = pickTitle(el, base, href);
+  const title = pickTitle(el, base);
   if (!title) return null;
   const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
   const badge = pickBadge(el);
@@ -155,7 +155,7 @@ export function parseCards(doc, base) {
   return [...best.values()].map((x) => x.card).filter((x) => x.title);
 }
 
-export function parsePager(doc, base, fallback = buildListUrl()) {
+export function parsePager(doc, base) {
   const anchors = [...doc.querySelectorAll('a[href]')];
   const textOf = (a) => (a.textContent || '').replace(/\s+/g, '').trim();
   const find = (label) => {
@@ -174,7 +174,6 @@ export function parsePager(doc, base, fallback = buildListUrl()) {
     current: (counted && Number(counted[1])) || (ratio && Number(ratio[1])) || fromUrl?.page || 1,
     totalPages: (ratio && Number(ratio[2])) || 0,
     totalItems: (counted && Number(counted[2])) || 0,
-    fallback,
   };
 }
 
@@ -197,8 +196,9 @@ export function parseFilters(doc, base) {
   }
   for (const key of Object.keys(out)) {
     const known = new Set(out[key].map((x) => x.value));
-    for (const opt of CANONICAL[key]) if (!known.has(opt.value)) out[key].push(opt);
+    for (const opt of CANONICAL[key]) if (opt.value && !known.has(opt.value)) out[key].push(opt);
     if (key === 'year') out[key].sort((a, b) => (b.value || '9999').localeCompare(a.value || '9999'));
+    if (['region', 'type', 'year'].includes(key)) out[key].unshift({ value: '', label: '全部' });
   }
   return out;
 }
@@ -207,7 +207,7 @@ export function parseCatalog(html, base = buildListUrl(), parser = new DOMParser
   const doc = parser.parseFromString(html, 'text/html');
   return {
     cards: parseCards(doc, base),
-    pager: parsePager(doc, base, base),
+    pager: parsePager(doc, base),
     filters: parseFilters(doc, base),
   };
 }
