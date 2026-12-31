@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.43
+// @version      3.35.44
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1052,19 +1052,11 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      report(state);
    }catch(e){report('error',e&&e.message||'连接未完成');}
  }
- // 连接成功后倒数 5 秒再关；用户主动发起的失败留在原地，让用户看清状态。
- function countdownClose(sec,headline,note){
-   const done=headline||'连接完成';
-   let left=sec;
-   (function tick(){
-     if(left>0){
-       sayCallback(done+'，'+left+' 秒后自动关闭',note||'现在可以回到工具箱查看连接和同步状态。');
-       left--;setTimeout(tick,1000);
-       return;
-     }
-     try{window.close();}catch(_){}
-     setTimeout(()=>sayCallback(done+'，可以关闭这个标签页','浏览器不允许脚本关闭它，手动关掉即可。'),400);
-   })();
+ // 令牌与结果在 report() 里先写进 GM 存储，连接成功即可关页，不必倒数；
+ // 用户主动发起的失败仍留在原地，让人看清状态。
+ function closeNow(headline,note){
+   try{window.close();}catch(_){}
+   setTimeout(()=>sayCallback(headline||'连接完成，可以关闭这个标签页',note||'浏览器不允许脚本关闭它，手动关掉即可。'),400);
  }
  if(callback){
    dressCallbackPage();
@@ -1072,10 +1064,10 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
      if(authFailed){
        sayCallback('授权未完成',silentAuth?'静默续期没拿到新令牌；这个后台标签页会自行关闭，回到工具箱手动点「连接 Google」即可。':'这个标签页不会自动关闭；处理完再手动关闭即可。');
        // 静默续期是工具箱自己开的页面，失败也别把它留在标签栏里。
-       if(silentAuth)countdownClose(5,'授权未完成（静默续期）','静默续期没拿到新令牌，回到工具箱手动点「连接 Google」即可。');
+       if(silentAuth)closeNow('授权未完成（静默续期）','静默续期没拿到新令牌，回到工具箱手动点「连接 Google」即可。');
        return;
      }
-     countdownClose(5);
+     closeNow();
    });
    return;
  }
@@ -1422,7 +1414,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.43';
+    : '3.35.44';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11570,10 +11562,12 @@ return IndexedLedger;
     else init();
   })();
 
-  /* ═══════════ 模块Q：影片整理库 Pages 版抓取桥（浏览器出口 + 站点 cookie） ═══════════ */
+  /* ═══════════ 模块Q：影片整理库 Pages 版抓取桥 + Drive 数据同步 ═══════════ */
   /* 云端代理取不到四个影片站的 HTML（WAF 挡机房 IP），但工具箱本来就跑在这四站和
-     Pages 页上：用 GM_xmlhttpRequest 从浏览器出口取，必要时让同站标签页用页面自己的
-     fetch 接力（带 cf_clearance 等 cookie）。只允许四个影片站的域名，别让页面拿桥打任意地址。 */
+     Pages 页上：用 GM_xmlhttpRequest 从浏览器出口取；403 时让同站标签页回传已经渲染好的
+     DOM 或用它自己的 fetch 接力（带 cf_clearance），都没有就后台开一个真实标签页完成
+     浏览器验证。只允许四个影片站的域名，别让页面拿桥打任意地址。
+     屏蔽名单以 Drive 的 v1 池操作日志为唯一数据源，两端都追加/读取同一份日志。 */
   (function installLibraryBridge() {
     var TAG = '__vtbBridge';
     var PAGES_HOST = /^(?:www\.)?gt-not-gd\.github\.io$/i;
@@ -11585,10 +11579,15 @@ return IndexedLedger;
       /^(?:www\.)?(?:godyrs\.cc|kingtv\.vip|dyrs\.me|dyrs\.mov)$/i
     ];
     var QUEUE = 'vtb_bridge_jobs_v1';
+    var SYNC_NOW = 'vtb_bridge_sync_now_v1';
     var MAX_TEXT = 3 * 1024 * 1024;
     var GM_TIMEOUT = 12000;
     var RELAY_TIMEOUT = 12000;
     var PEER_TTL = 90000;
+    var AUTOTAB_GAP = 60000;
+    var OP_SCHEMA = 'vtb-sync-snapshot-v1';
+    var PROG_SCHEMA = 'vtb-progress-snapshot-v1';
+    var MAX_SNAPSHOTS = 20;
 
     var isTop = false;
     try { isTop = win.top === win; } catch (_) {}
@@ -11620,6 +11619,12 @@ return IndexedLedger;
       if (t.length < 100) return null;
       return { status: status || 200, text: t.slice(0, MAX_TEXT) };
     }
+    // 验证页与被 WAF 拦下的 HTML 不能当目录内容回传，否则页面会解析出空卡片。
+    function htmlLike(t) {
+      var s = String(t || '');
+      return s.length >= 100 && /<html|<!doctype/i.test(s)
+        && !/cdn-cgi\/challenge|cf-challenge|checking your browser|just a moment/i.test(s);
+    }
     function gmFetch(url, referer) {
       return new Promise(function (resolve, reject) {
         if (typeof GM_xmlhttpRequest !== 'function') return reject(Error('GM_xmlhttpRequest 不可用'));
@@ -11639,6 +11644,21 @@ return IndexedLedger;
         } catch (e) { reject(e); }
       });
     }
+    function sha256hex(text) {
+      return crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text))).then(function (buf) {
+        return Array.from(new Uint8Array(buf), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+      });
+    }
+    // 编辑者标识跨标签页稳定，操作日志按 actor:clock 去重。
+    function editActor() {
+      var key = 'vtb_bridge_actor_v1', a = gmGet(key, null);
+      if (typeof a === 'string' && /^[a-f0-9]{32}$/.test(a)) return a;
+      var bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      a = Array.from(bytes, function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+      gmSet(key, a);
+      return a;
+    }
 
     /* GM 通道没带上站点 cookie 时，把任务交给一个已打开的同站标签页。
        用脚本管理器存储做跨标签页队列：结果键按任务 id 监听，超时即清理。 */
@@ -11646,12 +11666,14 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.43'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.44'));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
-        var listener = null, timer = null;
+        var listener = null, timer = null, settled = false;
         function cleanup() {
+          if (settled) return;
+          settled = true;
           if (timer) clearTimeout(timer);
           if (listener !== null && typeof GM_removeValueChangeListener === 'function') {
             try { GM_removeValueChangeListener(listener); } catch (_) {}
@@ -11661,26 +11683,59 @@ return IndexedLedger;
         }
         try {
           listener = GM_addValueChangeListener(resKey, function (_k, _old, v, remote) {
-            if (!remote || !v || typeof v !== 'object') return;
+            if (!remote || !v || typeof v !== 'object' || settled) return;
             var out = v.ok ? short(v.text, v.status) : null;
             cleanup();
             if (out) resolve(out);
             else reject(Error(v.error || '接力返回内容过短'));
           });
         } catch (e) { cleanup(); return reject(e); }
+        // 超时器先挂好：站点标签页可能同步回传 DOM，晚挂会留下一个永远清不掉的定时器。
+        timer = setTimeout(function () { cleanup(); reject(Error('同站标签页接力超时')); }, RELAY_TIMEOUT);
+        if (settled) return;
         gmSet(jobKey, { url: u.href, origin: u.origin, at: Date.now() });
+        if (settled) return;
         var ids = gmGet(QUEUE, []);
         if (!Array.isArray(ids)) ids = [];
         ids = ids.filter(function (x) { return typeof x === 'string'; }).slice(-19);
         ids.push(id);
         gmSet(QUEUE, ids);
-        timer = setTimeout(function () { cleanup(); reject(Error('同站标签页接力超时')); }, RELAY_TIMEOUT);
       });
+    }
+    /* 没有可用同站标签页时后台开一个真实浏览器标签页：Cloudflare 的托管验证由真实
+       浏览器完成，脚本只等心跳就绪后取现成 DOM，不去解挑战、也不点验证控件。 */
+    function waitForPeer(u) {
+      return new Promise(function (resolve, reject) {
+        var n = 0;
+        (function tick() {
+          var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
+          if (peer && Date.now() - peer <= PEER_TTL) return resolve();
+          if (++n >= 20) return reject(Error('后台标签页未就绪'));
+          setTimeout(tick, 300);
+        })();
+      });
+    }
+    function autoTab(u) {
+      if (typeof GM_openInTab !== 'function') return Promise.reject(Error('脚本不支持后台标签页'));
+      var key = 'vtb_bridge_autotab_' + u.origin, last = Number(gmGet(key, 0)) || 0;
+      if (Date.now() - last < AUTOTAB_GAP) return Promise.reject(Error('后台标签页刚开过，稍后再试'));
+      gmSet(key, Date.now());
+      try { GM_openInTab(u.href, { active: false, insert: true, setParent: true }); }
+      catch (e) { return Promise.reject(Error('打开后台标签页失败：' + (e && e.message || e))); }
+      return waitForPeer(u).then(function () { return relayFetch(u); });
+    }
+    function fetchWithFallbacks(u, referer) {
+      return gmFetch(u.href, referer)
+        .catch(function () { return relayFetch(u); })
+        .catch(function (e) {
+          return autoTab(u).catch(function (t) {
+            throw Error(String(e && e.message || e) + ' → ' + String(t && t.message || t));
+          });
+        });
     }
 
     /* Drive 数据同步：复用脚本已有的 drive.file 会话（callback.html + 令牌缓存）。
        网页只发动作、收合并后的数据；令牌、Drive 请求与快照校验全留在脚本里。 */
-    var MAX_SNAPSHOTS = 20;
     function syncSession() {
       if (typeof PRIVATE_SYNC === 'undefined' || !PRIVATE_SYNC || typeof PRIVATE_SYNC.ensureSession !== 'function') {
         return Promise.reject(Error('脚本的 Google Drive 会话不可用'));
@@ -11736,6 +11791,76 @@ return IndexedLedger;
       }
       return { id: created.id, digest: digest };
     }
+    // 屏蔽名单唯一数据源：读 v1 池全部操作日志 → 追加一条 add/remove → 写回一份干净快照。
+    async function blockLogs(send) {
+      var files = await send({ action: 'list', pool: 'v1' });
+      if (!Array.isArray(files)) throw Error('云端屏蔽名单目录无效');
+      var logs = [];
+      for (var i = 0; i < Math.min(files.length, MAX_SNAPSHOTS); i++) {
+        var f = files[i];
+        if (!f || typeof f.id !== 'string' || !f.appProperties || !/^[a-f0-9]{64}$/.test(f.appProperties.vtbDigest || '')) {
+          throw Error('云端屏蔽名单元数据无效');
+        }
+        var doc = await send({ action: 'read', id: f.id, pool: 'v1' });
+        if (doc && Array.isArray(doc.operations)) logs.push(doc.operations);
+      }
+      return { files: files, ops: CORE.merge.apply(null, logs) };
+    }
+    async function syncBlock(send, siteId, title, remove) {
+      if (!/^\d{1,32}$/.test(String(siteId || ''))) throw Error('影片编号无效');
+      if (!remove && (typeof title !== 'string' || !title || title.length > 200)) throw Error('片名无效');
+      var state = await blockLogs(send);
+      var ops = CORE.append(state.ops, editActor(), String(siteId), remove ? 'remove' : 'add', remove ? '' : title, Date.now(), 0);
+      // WORKER 的 create 收的是文档对象（不是 JSON 文本），摘要按它规范化后的 JSON 算。
+      var clean = { schema: OP_SCHEMA, operations: CORE.merge(ops) };
+      var digest = await sha256hex(JSON.stringify(clean)), created = null;
+      if (!state.files.some(function (f) { return f.appProperties && f.appProperties.vtbDigest === digest; })) {
+        created = await send({ action: 'create', pool: 'v1', snapshot: clean, digest: digest });
+        if (!created || !created.id) throw Error('云端屏蔽名单写入结果不明');
+      }
+      for (var i = 0; i < Math.min(state.files.length, MAX_SNAPSHOTS); i++) {
+        var f = state.files[i];
+        if (created && f.id === created.id) continue;
+        if (f.appProperties && f.appProperties.vtbDigest === digest) continue;
+        try { await send({ action: 'delete', id: f.id, pool: 'v1' }); } catch (_) {}
+      }
+      gmSet(SYNC_NOW, { at: Date.now(), reason: 'block' });
+      return { blacklist: CORE.materialize(CORE.merge(ops)), id: String(siteId), removed: !!remove };
+    }
+    // 网页上的播放进度写回同一份全局进度快照，站点标签页的「播放记录」立刻能看见。
+    async function syncProgress(send, entry) {
+      var e = PROG.validateEntry(entry);
+      var files = await send({ action: 'progressList' });
+      if (!Array.isArray(files)) throw Error('云端进度目录无效');
+      var docs = [];
+      for (var i = 0; i < Math.min(files.length, MAX_SNAPSHOTS); i++) {
+        if (!files[i] || typeof files[i].id !== 'string') continue;
+        try { docs.push(await send({ action: 'progressRead', id: files[i].id })); } catch (_) {}
+      }
+      var local = gmGet('vtb_progress_v1', null);
+      if (typeof local === 'string') { try { local = JSON.parse(local); } catch (_) { local = null; } }
+      if (local) docs.push(local);
+      var add = { schema: PROG_SCHEMA, entries: [e], cleared: [] };
+      var merged;
+      try { merged = PROG.mergeSnapshot.apply(null, docs.concat([add])); }
+      catch (err) {
+        merged = PROG.mergeSnapshot.apply(null, docs.filter(function (d) { return d !== local; }).concat([add]));
+      }
+      var digest = await sha256hex(JSON.stringify(merged)), created = null;
+      if (!files.some(function (f) { return f.appProperties && f.appProperties.vtbDigest === digest; })) {
+        created = await send({ action: 'progressCreate', snapshot: merged, digest: digest });
+        if (!created || !created.id) throw Error('云端进度写入结果不明');
+      }
+      for (var j = 0; j < Math.min(files.length, MAX_SNAPSHOTS); j++) {
+        var f = files[j];
+        if (created && f.id === created.id) continue;
+        if (f.appProperties && f.appProperties.vtbDigest === digest) continue;
+        try { await send({ action: 'progressDelete', id: f.id }); } catch (_) {}
+      }
+      try { gmSet('vtb_progress_v1', JSON.stringify(merged)); } catch (_) {}
+      gmSet(SYNC_NOW, { at: Date.now(), reason: 'progress' });
+      return { count: merged.entries.length, entry: e };
+    }
     function handleSync(d) {
       var id = String(d.id || '');
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
@@ -11749,9 +11874,11 @@ return IndexedLedger;
         } catch (e) { fail(e); }
         return;
       }
-      if (action !== 'pull' && action !== 'push') return fail(Error('不支持的同步动作'));
+      if (['pull', 'push', 'block', 'unblock', 'progress'].indexOf(action) < 0) return fail(Error('不支持的同步动作'));
       syncSession().then(function (send) {
         if (action === 'pull') return syncPull(send).then(done);
+        if (action === 'block' || action === 'unblock') return syncBlock(send, d.siteId, d.title, action === 'unblock').then(done);
+        if (action === 'progress') return syncProgress(send, d.entry).then(done);
         if (typeof d.snapshot !== 'string' || d.snapshot.length > 4 * 1024 * 1024) throw Error('整理库快照无效');
         if (typeof d.digest !== 'string' || !/^[a-f0-9]{64}$/.test(d.digest)) throw Error('整理库摘要无效');
         return syncPush(send, d.snapshot, d.digest).then(done);
@@ -11774,17 +11901,49 @@ return IndexedLedger;
             try { u = new URL(job.url); } catch (_) { continue; }
             if (u.origin !== origin || !allowed(job.url)) continue;
             (function (resKey, u) {
-              // 页面上下文的 fetch 带本站 cookie 与 clearance，WAF 才会放行。
+              function respond(text, status, via) {
+                gmSet(resKey, { ok: true, status: status, text: String(text).slice(0, MAX_TEXT), at: Date.now(), via: via });
+              }
+              function fail(e) { gmSet(resKey, { ok: false, error: String(e && e.message || e), at: Date.now() }); }
+              function gmRetry(prev) {
+                if (typeof GM_xmlhttpRequest !== 'function') return fail(prev);
+                try {
+                  GM_xmlhttpRequest({
+                    method: 'GET', url: u.href, timeout: GM_TIMEOUT,
+                    onload: function (r) {
+                      var t = r.status >= 200 && r.status < 300 ? r.responseText : '';
+                      if (t && htmlLike(t)) respond(t, r.status, 'gm');
+                      else fail(prev || Error('HTTP ' + r.status));
+                    },
+                    onerror: function () { fail(prev); },
+                    ontimeout: function () { fail(prev); }
+                  });
+                } catch (e) { fail(e); }
+              }
+              // 标签页正停在目标页时直接回传 DOM：Cloudflare 验证已在导航时完成，不再发会被 WAF 拦的 XHR。
+              try {
+                var cur = new URL(win.location.href);
+                if (cur.origin === u.origin && cur.pathname === u.pathname && cur.search === u.search) {
+                  var dom = document.documentElement.outerHTML;
+                  if (htmlLike(dom)) { respond(dom, 200, 'dom'); return; }
+                }
+              } catch (_) {}
+              // 页面上下文的 fetch 带本站 cookie 与 clearance；再不行换 GM 出口试一次。
               win.fetch(u.href, { credentials: 'include' }).then(function (r) {
                 if (!r.ok) throw Error('HTTP ' + r.status);
                 return r.text();
               }).then(function (t) {
-                gmSet(resKey, { ok: true, status: 200, text: String(t).slice(0, MAX_TEXT), at: Date.now() });
-              }).catch(function (e) {
-                gmSet(resKey, { ok: false, error: String(e && e.message || e), at: Date.now() });
-              });
+                if (!htmlLike(t)) fail(Error('接力返回内容不是页面'));
+                else respond(t, 200, 'fetch');
+              }).catch(function (e) { gmRetry(e); });
             })(resKey, u);
           }
+        });
+        // 网页写进 v1 池/进度快照后立刻唤醒站点同步，不必等 60 秒轮询。
+        GM_addValueChangeListener(SYNC_NOW, function (_k, _old, v, remote) {
+          if (!remote || !v || typeof v !== 'object') return;
+          try { if (VTB_BLACKLIST && typeof VTB_BLACKLIST.syncNow === 'function') VTB_BLACKLIST.syncNow().catch(function () {}); } catch (_) {}
+          try { if (VTB_PROGRESS && typeof VTB_PROGRESS.syncNow === 'function') VTB_PROGRESS.syncNow().catch(function () {}); } catch (_) {}
         });
       }
     }
@@ -11801,8 +11960,7 @@ return IndexedLedger;
         var u = allowed(String(d.url || ''));
         if (!u) return post({ kind: 'res', id: id, ok: false, error: '目标域名不在四个影片站白名单内' });
         var referer = typeof d.referer === 'string' ? d.referer.slice(0, 2048) : '';
-        gmFetch(u.href, referer)
-          .catch(function () { return relayFetch(u); })
+        fetchWithFallbacks(u, referer)
           .then(function (out) { post({ kind: 'res', id: id, ok: true, status: out.status, text: out.text }); })
           .catch(function (e) { post({ kind: 'res', id: id, ok: false, error: String(e && e.message || e) }); });
       });

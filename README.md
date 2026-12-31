@@ -18,7 +18,7 @@
 - **YouTube**：原声音轨、去广告、「影院模式 = 网页全屏」、首页过滤（看过的、会员专享、会员推广区、「游戏大本营」游戏架与侧栏入口）。
 - **Google 搜索**：结果无限翻页；搜索屏蔽（兼容 uBlacklist 规则，支持预览与逐条解除）。
 - **共青春影院 / 网飞猫 / 嘀嗒影视 / 电影人生**：影片黑名单、影片列表自动翻页、跨站观看进度、列表卡片集数徽章，以及各站页面整理（导航与悬浮元素清理、共青春播放页影院模式、电影人生贴边抽屉导览等）。功能按站点生效。
-- **影片整理库抓取桥与云端同步**：v3.35.43 起，脚本在 [Pages 版影片整理库](https://gt-not-gd.github.io/video-toolbox/video-library/pages/) 上替页面取四个影片站的 HTML（浏览器出口 + 站点 cookie），必要时由已打开的同站标签页接力；并复用同一次 Google 授权，把影片黑名单、观看进度与整理库快照双向同步到 Drive，取代「导出 / 恢复」。抓取只允许四站域名，同步只认白名单命令，见 [video-library/pages/README.md](./video-library/pages/README.md)。
+- **影片整理库抓取桥与云端同步**：v3.35.44 起，脚本在 [Pages 版影片整理库](https://gt-not-gd.github.io/video-toolbox/video-library/pages/) 上替页面取四个影片站的 HTML（浏览器出口 + 站点 cookie），必要时由同站标签页回传 DOM 或接力，仍不通就后台开真实标签页让浏览器完成验证；并复用同一次 Google 授权，把影片黑名单（两端共用 v1 池操作日志）、观看进度与整理库快照双向同步到 Drive，取代「导出 / 恢复」。抓取只允许四站域名，同步只认白名单命令，见 [video-library/pages/README.md](./video-library/pages/README.md)。
 
 ## 云端备份
 

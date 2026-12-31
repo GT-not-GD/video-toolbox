@@ -209,6 +209,26 @@ export class Store {
     return new Set(this.data.overlays.blacklist.map((x) => x.id));
   }
 
+  /* 唯一数据源是共青春影院 v1 池的操作日志：pull 回来的物化名单是权威值，
+     整体替换本地缓存（包括解除屏蔽后的消失），不让旧快照把已解除的片带回来。 */
+  setBlocklist(list) {
+    const prev = new Map(this.data.overlays.blacklist.map((x) => [x.id, x]));
+    const clean = (Array.isArray(list) ? list : []).filter((x) => x && typeof x.id === 'string'
+      && /^\d{1,32}$/.test(x.id) && typeof x.title === 'string' && x.title)
+      .slice(0, MAX_BLACKLIST)
+      .map((x) => ({ id: x.id, title: x.title.slice(0, 200), at: prev.get(x.id)?.at || 0 }));
+    this.data.overlays.blacklist = clean;
+    this.data.blacklist = [...new Set(clean.map((x) => makeKey(x.title)).filter(Boolean))].slice(0, MAX_BLACKLIST);
+    return clean.length;
+  }
+
+  // 网页起播写回的观看记录；返回是否真的改变了，避免每 10 秒无谓落盘。
+  setOverlayProgress(entry) {
+    const before = JSON.stringify(this.data.overlays.progress);
+    this.data.overlays.progress = mergeProgress(this.data.overlays.progress, [entry]);
+    return JSON.stringify(this.data.overlays.progress) !== before;
+  }
+
   // 云端同步用的规范文档：键顺序固定，摘要按 JSON.stringify 的 UTF-8 字节算。
   syncDoc() {
     return {
@@ -227,15 +247,8 @@ export class Store {
       this.data.overlays.blacklist = mergeBlocked(this.data.overlays.blacklist, remote.overlays.blacklist);
       this.data.overlays.progress = mergeProgress(this.data.overlays.progress, remote.overlays.progress);
     }
-    const blocked = Array.isArray(pulled.blacklist) ? pulled.blacklist : [];
-    for (const x of blocked) {
-      if (!x || typeof x.id !== 'string' || !/^\d{1,32}$/.test(x.id) || typeof x.title !== 'string') continue;
-      const key = makeKey(x.title);
-      if (key && !this.data.blacklist.includes(key)) this.data.blacklist.push(key);
-    }
-    this.data.overlays.blacklist = mergeBlocked(this.data.overlays.blacklist,
-      blocked.filter((x) => x && typeof x.id === 'string' && typeof x.title === 'string')
-        .map((x) => ({ id: x.id, title: x.title, at: 0 })));
+    // pulled.blacklist 来自 v1 池操作日志，是权威名单：整体替换，而非并集。
+    if (Array.isArray(pulled.blacklist)) this.setBlocklist(pulled.blacklist);
     const prog = pulled.progress;
     if (prog && Array.isArray(prog.entries)) {
       const entries = prog.entries.filter((x) => x && typeof x.key === 'string' && typeof x.title === 'string'
