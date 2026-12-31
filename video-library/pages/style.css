@@ -114,9 +114,30 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
 .catalog-card .card-body { position: relative; }
 .catalog-card .card-badge { display: block; margin-top: 3px; font-size: 11px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-card .card-note { display: block; margin-top: 2px; font-size: 10px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-block { position: absolute; right: 7px; bottom: 5px; font-size: 10px; padding: 1px 6px; opacity: .38; color: var(--danger); }
+.card:hover .card-block { opacity: 1; }
 .in-lib { position: absolute; top: 5px; right: 7px; font-size: 10px; color: #6fcf97; background: rgba(10, 25, 18, .85); border: 1px solid #2f6b4c; border-radius: 4px; padding: 0 4px; }
 .pager { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; padding: 6px 24px 32px; color: var(--dim); font-size: 12px; }
 .pager input { width: 80px; }
 .pager button { padding: 5px 12px; }
 @media (max-width: 620px) { .catalog-bar { padding-left: 14px; padding-right: 14px; } .views { order: 3; } }
 [hidden] { display: none !important; }
+
+/* 地址探活状态：每条地址一个标签，坏地址仍可手动尝试 */
+.stream-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.stream-row.probe-bad { opacity: .66; }
+.probe { flex: 0 0 auto; font-size: 11px; white-space: nowrap; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); }
+.probe.testing { color: var(--dim); }
+.probe.ok { color: #6fcf97; border-color: #2f6b4c; }
+.probe.warn { color: var(--accent); border-color: #6b5424; }
+.probe.bad { color: var(--danger); border-color: #6b3030; }
+.probe.untested { color: var(--dim); }
+.head-actions { display: flex; align-items: center; gap: 8px; }
+
+/* 网页全屏：面板铺满视口，控制条浮在画面上；真全屏由 requestFullscreen 负责 */
+#modal-player.cinema { padding: 0; background: #000; }
+#modal-player.cinema .panel.player-panel { width: 100%; height: 100%; max-height: 100%; border: 0; border-radius: 0; }
+#modal-player.cinema .panel-head { position: absolute; inset: 0 0 auto 0; z-index: 2; border-bottom: 0; background: linear-gradient(180deg, rgba(0,0,0,.82), transparent); }
+#modal-player.cinema .player-body { flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 0; gap: 0; }
+#modal-player.cinema #video { flex: 1 1 auto; height: 100%; max-height: none; object-fit: contain; }
+#modal-player.cinema .player-status { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,.6); }

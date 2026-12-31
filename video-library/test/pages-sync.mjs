@@ -72,8 +72,12 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   const out = store.applySync(remote, pulled);
   assert.equal(out.items, 2);
   assert.equal(store.get(item.id).title, '凡人修仙传 年番');
-  assert.ok(store.data.blacklist.includes('云端屏蔽'));
-  assert.ok(store.hiddenIds().has('9001') && store.hiddenIds().has('9002'));
+  // 屏蔽名单以 v1 池操作日志为准：pull 回来的物化名单是权威值，旧缓存里的多余项要消失。
+  assert.ok(store.data.blacklist.includes('凡人修仙传') && store.data.blacklist.includes('脚本屏蔽片'));
+  assert.equal(store.data.blacklist.includes('云端屏蔽'), false);
+  assert.ok(store.hiddenIds().has('102611') && store.hiddenIds().has('9002'));
+  assert.equal(store.hiddenIds().has('9001'), false);
+  assert.equal(store.hiddenIds().has('237278'), false);
   assert.ok(store.data.overlays.progress.some((x) => x.key === '仙逆' && x.ep === 173));
   assert.ok(store.data.overlays.progress.some((x) => x.key === '凡人修仙传' && x.pos === 120));
   assert.ok(!store.data.overlays.progress.some((x) => x.key === '旧记录'));
@@ -84,6 +88,14 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   const cont = store.continueEntries();
   assert.ok(cont.some((x) => x.key === '仙逆' && x.item === null), '脚本同步来的观看记录也要出现在继续观看');
   assert.ok(cont.some((x) => x.item && x.item.id === item.id), '片库条目带播放链接');
+
+  // 解除屏蔽后整体替换名单；网页起播写回的观看记录按 updatedAt 合并。
+  store.setBlocklist([{ id: '102611', title: '凡人修仙传' }]);
+  assert.deepEqual([...store.hiddenIds()], ['102611']);
+  assert.deepEqual(store.data.blacklist, ['凡人修仙传']);
+  assert.equal(store.setOverlayProgress({ key: '仙逆', title: '仙逆', ep: 174, pos: 50, dur: 1325,
+    site: 'gqc', siteId: '237278', updatedAt: Date.now() + 30000 }), true);
+  assert.ok(store.data.overlays.progress.some((x) => x.key === '仙逆' && x.ep === 174));
 }
 
 // ── 索引页与客户端：文案、按钮、废弃字段都不再出现 ──────────────────────────
@@ -96,6 +108,21 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   assert.match(app, /kind: 'sync'/);
   assert.match(app, /store\.applySync/);
   assert.match(html, /id="btn-sync"/);
+  assert.match(html, /id="btn-fullscreen"/);
+  assert.match(app, /async function openContinue/);
+  assert.doesNotMatch(app, /window\.open\(`\$\{GQC_ORIGIN\}\/neirong/);
+  assert.match(app, /function episodeStats/);
+  assert.match(app, /episodeStats\(item\)\.episodes/);
+  assert.doesNotMatch(app, /\$\{item\.episodes\.length\} 集/);
+  assert.match(app, /async function probeStream/);
+  assert.match(app, /PROBE_CONCURRENCY/);
+  assert.match(app, /function toggleCinema/);
+  assert.match(app, /syncMessage\('block'/);
+  assert.match(app, /syncMessage\('progress'/);
+  assert.match(app, /async function commitBlock/);
+  assert.match(app, /card-block/);
+  assert.match(await fs.readFile(path.join(ROOT, 'style.css'), 'utf8'), /#modal-player\.cinema/);
+  assert.match(await fs.readFile(path.join(ROOT, 'store.js'), 'utf8'), /setBlocklist\(list\)/);
 }
 
 // ── WORKER：抽用户脚本里的真实源码，验证整理库快照命令 ──────────────────────
@@ -160,5 +187,29 @@ await assert.rejects(() => send({ action: 'libDelete', id: 'not-listed' }), /not
 assert.equal((await send({ action: 'libDelete', id: created.id })).deleted, true);
 assert.equal(drive.files.size, 0);
 await assert.rejects(() => send({ action: 'libList', extra: 1 }), /Invalid worker command/);
+
+// 屏蔽名单/进度写回用的正是这两个命令：create 收文档对象，摘要按规范化 JSON 算。
+const opDoc = { schema: 'vtb-sync-snapshot-v1', operations: [
+  { actor: 'a'.repeat(32), clock: 1, id: '102611', kind: 'add', title: '凡人修仙传', at: 1 },
+] };
+const opDigest = await sha256hex(JSON.stringify(opDoc));
+const opFile = await send({ action: 'create', pool: 'v1', snapshot: opDoc, digest: opDigest });
+assert.equal(opFile.id, 'f2');
+const plain = (x) => JSON.parse(JSON.stringify(x));
+assert.deepEqual(plain(await send({ action: 'list', pool: 'v1' })), [
+  { id: 'f2', modifiedTime: FakeDriveTransport.last.files.get('f2').modifiedTime,
+    appProperties: { vtbSnapshot: 'v1', vtbDigest: opDigest } },
+]);
+assert.deepEqual(plain(await send({ action: 'read', id: 'f2', pool: 'v1' })), opDoc);
+await assert.rejects(() => send({ action: 'create', pool: 'v1', snapshot: JSON.stringify(opDoc), digest: opDigest }), /Invalid backup/);
+assert.equal((await send({ action: 'delete', id: 'f2', pool: 'v1' })).deleted, true);
+
+const progDoc = { schema: 'vtb-progress-snapshot-v1', entries: [
+  { key: '仙逆', title: '仙逆', ep: 173, pos: 44, dur: 1325, site: 'gqc', siteId: '237278', updatedAt: 1000 },
+], cleared: [] };
+const progDigest = await sha256hex(JSON.stringify(progDoc));
+const progFile = await send({ action: 'progressCreate', snapshot: progDoc, digest: progDigest });
+assert.ok(progFile.id);
+assert.ok((await send({ action: 'progressList' })).some((f) => f.id === progFile.id));
 
 console.log('Pages 云端同步通过：整理库叠加层/双向合并、废弃 UI 清理、Drive 快照校验与动作白名单');

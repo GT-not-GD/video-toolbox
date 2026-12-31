@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -15,9 +16,11 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.43$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.44$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.43';/);
+assert.match(source, /: '3\.35\.44';/);
+assert.match(source, /function closeNow\(/);
+assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
 assert.match(app, /const BRIDGE_TAG = '__vtbBridge'/);
 assert.match(app, /kind: 'req'/);
@@ -25,6 +28,18 @@ assert.match(app, /kind: 'ping'/);
 assert.match(bridgeCode, /kind: 'syncres'/);
 assert.match(bridgeCode, /action: 'libList'/);
 assert.match(app, /kind: 'sync', id, action/);
+// 七项改动在真实源码里都要落地
+assert.match(bridgeCode, /GM_openInTab\(u\.href/);
+assert.match(bridgeCode, /respond\(dom, 200, 'dom'\)/);
+assert.match(bridgeCode, /async function syncBlock/);
+assert.match(bridgeCode, /async function syncProgress/);
+assert.match(bridgeCode, /VTB_BLACKLIST\.syncNow/);
+assert.match(app, /async function openContinue/);
+assert.match(app, /function episodeStats/);
+assert.match(app, /async function probeStream/);
+assert.match(app, /function toggleCinema/);
+assert.match(app, /syncMessage\('block'/);
+assert.match(app, /syncMessage\('progress'/);
 
 const HTML = `<!doctype html><html><body>${'<a href="/neirong/102611.html">凡人修仙传</a>'.repeat(8)}</body></html>`;
 
@@ -33,6 +48,9 @@ class Harness {
     this.store = new Map();
     this.listeners = new Map();
     this.next = 0;
+    this.opened = [];
+    this.onOpen = null;
+    this.wakeups = { blacklist: 0, progress: 0 };
   }
 
   gmSet(k, v) {
@@ -42,20 +60,22 @@ class Harness {
     }
   }
 
-  tab({ host, pathname, site, gmXhr, html = HTML, sync = null }) {
+  tab({ host, pathname, site, gmXhr, html = HTML, fetchImpl = null, sync = null }) {
     const posted = [];
     const handlers = {};
     const win = {
       location: { hostname: host, pathname, href: `https://${host}${pathname}`, origin: `https://${host}` },
       postMessage: (m) => posted.push(m),
       addEventListener: (type, fn) => { handlers[type] = fn; },
-      fetch: async () => ({ ok: true, status: 200, text: async () => html }),
+      fetch: fetchImpl || (async () => ({ ok: true, status: 200, text: async () => html })),
     };
     win.top = win;
     const h = this;
     const ctx = {
       win, host, VTB_SITE: site,
+      document: { documentElement: { outerHTML: html } },
       URL, console, setTimeout, clearTimeout, setInterval: () => 0,
+      crypto: webcrypto, TextEncoder,
       gmGet: (k, d) => (h.store.has(k) ? h.store.get(k) : d),
       gmSet: (k, v) => h.gmSet(k, v),
       GM_deleteValue: (k) => h.store.delete(k),
@@ -65,6 +85,12 @@ class Harness {
         return id;
       },
       GM_removeValueChangeListener: (id) => h.listeners.delete(id),
+      GM_openInTab: (url) => {
+        h.opened.push(url);
+        if (h.onOpen) h.onOpen(url);
+      },
+      VTB_BLACKLIST: { syncNow: async () => { h.wakeups.blacklist++; return true; } },
+      VTB_PROGRESS: { syncNow: async () => { h.wakeups.progress++; return true; } },
       GM_xmlhttpRequest: gmXhr,
       ...(sync || {}),
     };
@@ -115,6 +141,47 @@ class Harness {
   assert.match(res.text, /neirong/);
   assert.equal(h.store.size >= 1, true);
   assert.ok(siteTab.win.location.origin === 'https://gqc2.top');
+}
+
+// 场景二之二：标签页正停在目标页且 fetch 被 WAF 挡 → 直接回传已有 DOM，不再发会被拦的 XHR
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  const listPath = '/vodshow/dongman--hits---------.html';
+  let fetches = 0;
+  h.tab({
+    host: 'gqc2.top', pathname: listPath, site: 'gqc',
+    fetchImpl: async () => { fetches++; throw Error('HTTP 403'); },
+    gmXhr,
+  });
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(pages, { __vtbBridge: 1, kind: 'req', id: 'b3', url: `https://gqc2.top${listPath}` });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'res' && m.id === 'b3'));
+  const res = pages.posted.find((m) => m.kind === 'res' && m.id === 'b3');
+  assert.equal(res.ok, true, res.error);
+  assert.match(res.text, /neirong/);
+  assert.equal(fetches, 0, 'DOM 回传不该再发页面 fetch');
+  const job = [...h.store.entries()].filter(([k]) => k.startsWith('vtb_bridge_job_'));
+  assert.equal(job.length, 0, '任务键应已清理');
+}
+
+// 场景二之三：没有同站标签页 → 后台开真实标签页完成浏览器验证，等心跳后取 DOM
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  const listPath = '/vodshow/dongman--hits---------.html';
+  h.onOpen = (url) => {
+    assert.equal(url, `https://gqc2.top${listPath}`);
+    h.tab({ host: 'gqc2.top', pathname: listPath, site: 'gqc', gmXhr,
+      fetchImpl: async () => { throw Error('HTTP 403'); } });
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(pages, { __vtbBridge: 1, kind: 'req', id: 'b4', url: `https://gqc2.top${listPath}` });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'res' && m.id === 'b4'), 4000);
+  const res = pages.posted.find((m) => m.kind === 'res' && m.id === 'b4');
+  assert.equal(res.ok, true, res.error);
+  assert.match(res.text, /neirong/);
+  assert.equal(h.opened.length, 1);
 }
 
 // 场景三：白名单外域名直接拒绝，不会被当任意代理用
@@ -213,4 +280,80 @@ class Harness {
   assert.equal(siteTab.posted.some((m) => m.kind === 'syncres'), false);
 }
 
-console.log('用户脚本桥通过：协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单');
+// 场景七：屏蔽名单写同一份 v1 池操作日志，解除与进度回写也走同一条桥
+{
+  const h = new Harness();
+  const calls = [];
+  const digest = 'a'.repeat(64), actor = 'b'.repeat(32);
+  const ops = [{ actor, clock: 1, id: '102611', kind: 'add', title: '凡人修仙传' }];
+  const files = [{ id: 'b1', appProperties: { vtbSnapshot: 'v1', vtbDigest: digest } }];
+  const send = async (cmd) => {
+    calls.push(cmd);
+    switch (cmd.action) {
+      case 'list': return files;
+      case 'read': return { schema: 'vtb-sync-snapshot-v1', operations: ops };
+      case 'create': return { id: 'b2' };
+      case 'delete': return { deleted: true };
+      case 'progressList': return [];
+      case 'progressRead': return null;
+      case 'progressCreate': return { id: 'p2' };
+      case 'progressDelete': return { deleted: true };
+      default: throw Error('未知同步命令 ' + cmd.action);
+    }
+  };
+  const sync = {
+    PRIVATE_SYNC: { ensureSession: async () => send },
+    CORE: {
+      merge: (...logs) => logs.flat(),
+      append: (log, a, id, kind, title, at) => {
+        assert.match(a, /^[a-f0-9]{32}$/);
+        return log.concat([{ actor: a, clock: log.length + 1, id: String(id), kind, title: kind === 'remove' ? '' : title, at }]);
+      },
+      materialize: (log) => log.filter((o) => o.kind === 'add').map((o) => ({ id: o.id, title: o.title })),
+    },
+    PROG: {
+      validateEntry: (e) => e,
+      mergeSnapshot: (...docs) => ({ schema: 'vtb-progress-snapshot-v1', entries: docs.flatMap((d) => (d && d.entries) || []), cleared: [] }),
+    },
+  };
+  const site = h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc' });
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, sync });
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'k1', action: 'block', siteId: '237278', title: '仙逆' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'k1'));
+  const blocked = pages.posted.find((m) => m.id === 'k1');
+  assert.equal(blocked.ok, true, blocked.error);
+  assert.deepEqual(blocked.data.blacklist.map((x) => x.id), ['102611', '237278']);
+  const created = calls.find((c) => c.action === 'create');
+  assert.ok(created && created.pool === 'v1' && /^[a-f0-9]{64}$/.test(created.digest));
+  assert.equal(typeof created.snapshot, 'object', 'create 收文档对象，不是 JSON 文本');
+  assert.deepEqual(Object.keys(created.snapshot).sort(), ['operations', 'schema']);
+  assert.equal(created.snapshot.schema, 'vtb-sync-snapshot-v1');
+  assert.equal(created.snapshot.operations.length, 2, '新操作应写进同一份 v1 池快照');
+  assert.equal(await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(created.snapshot)))
+    .then((b) => Buffer.from(b).toString('hex')), created.digest, '摘要必须匹配规范化后的文档');
+  assert.ok(calls.some((c) => c.action === 'delete' && c.id === 'b1' && c.pool === 'v1'));
+  assert.equal(h.wakeups.blacklist >= 1, true, '站点标签页应被唤醒同步');
+
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'k2', action: 'unblock', siteId: '237278' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'k2'));
+  const unblocked = pages.posted.find((m) => m.id === 'k2');
+  assert.equal(unblocked.ok, true, unblocked.error);
+  assert.equal(unblocked.data.removed, true);
+  assert.deepEqual(unblocked.data.blacklist.map((x) => x.id), ['102611']);
+
+  const entry = { key: '仙逆', title: '仙逆', ep: 173, pos: 44, dur: 1325, site: 'gqc', siteId: '237278', updatedAt: Date.now() };
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'k3', action: 'progress', entry });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'k3'));
+  const progress = pages.posted.find((m) => m.id === 'k3');
+  assert.equal(progress.ok, true, progress.error);
+  assert.equal(progress.data.count, 1);
+  assert.ok(calls.some((c) => c.action === 'progressCreate' && c.snapshot.entries[0].ep === 173));
+  assert.ok(h.store.has('vtb_progress_v1'), '进度应写回脚本共用存储');
+  assert.equal(h.wakeups.progress >= 1, true);
+
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'k4', action: 'block', siteId: 'not-a-number', title: 'X' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'k4'));
+  assert.equal(pages.posted.find((m) => m.id === 'k4').ok, false);
+}
+
+console.log('用户脚本桥通过：协议契约、GM 成功、403 后同站接力与 DOM 回传、后台标签页、白名单与跨站拒绝、Drive 同步与动作白名单、同一份屏蔽日志/进度回写');
