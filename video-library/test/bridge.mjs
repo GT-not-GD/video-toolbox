@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const USERSCRIPT = path.join(ROOT, '..', 'video-toolbox.user.js');
+const source = await fs.readFile(USERSCRIPT, 'utf8');
+const app = await fs.readFile(path.join(ROOT, 'pages', 'app.js'), 'utf8');
+
+// 抽出发给用户的那一份模块 Q 源码来测，不测复制品。
+const start = source.indexOf('/* ═══════════ 模块Q');
+const end = source.indexOf("try { console.log('[视频工具箱] 已加载", start);
+assert.ok(start > 0 && end > start, '未找到模块 Q');
+const bridgeCode = source.slice(start, end);
+
+assert.match(source, /^\/\/ @version\s+3\.35\.42$/m);
+assert.match(source, /^\/\/ @connect\s+\*$/m);
+assert.match(source, /: '3\.35\.42';/);
+assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
+assert.match(app, /const BRIDGE_TAG = '__vtbBridge'/);
+assert.match(app, /kind: 'req'/);
+assert.match(app, /kind: 'ping'/);
+
+const HTML = `<!doctype html><html><body>${'<a href="/neirong/102611.html">凡人修仙传</a>'.repeat(8)}</body></html>`;
+
+class Harness {
+  constructor() {
+    this.store = new Map();
+    this.listeners = new Map();
+    this.next = 0;
+  }
+
+  gmSet(k, v) {
+    this.store.set(k, v);
+    for (const [id, l] of [...this.listeners]) {
+      if (l.key === k) l.fn(k, undefined, v, true);
+    }
+  }
+
+  tab({ host, pathname, site, gmXhr, html = HTML }) {
+    const posted = [];
+    const handlers = {};
+    const win = {
+      location: { hostname: host, pathname, href: `https://${host}${pathname}`, origin: `https://${host}` },
+      postMessage: (m) => posted.push(m),
+      addEventListener: (type, fn) => { handlers[type] = fn; },
+      fetch: async () => ({ ok: true, status: 200, text: async () => html }),
+    };
+    win.top = win;
+    const h = this;
+    const ctx = {
+      win, host, VTB_SITE: site,
+      URL, console, setTimeout, clearTimeout, setInterval: () => 0,
+      gmGet: (k, d) => (h.store.has(k) ? h.store.get(k) : d),
+      gmSet: (k, v) => h.gmSet(k, v),
+      GM_deleteValue: (k) => h.store.delete(k),
+      GM_addValueChangeListener: (key, fn) => {
+        const id = ++h.next;
+        h.listeners.set(id, { key, fn });
+        return id;
+      },
+      GM_removeValueChangeListener: (id) => h.listeners.delete(id),
+      GM_xmlhttpRequest: gmXhr,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(bridgeCode, ctx, { filename: 'module-Q.js' });
+    return { win, posted, handlers };
+  }
+
+  send(tab, data) {
+    tab.handlers.message({ data, source: tab.win, origin: `https://${tab.win.location.hostname}` });
+  }
+
+  async waitFor(fn, ms = 2000) {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      if (fn()) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail('等待桥响应超时');
+  }
+}
+
+// 场景一：Pages 页 + GM_xmlhttpRequest 直接成功
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 200, responseText: HTML });
+  const tab = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  assert.ok(tab.posted.some((m) => m.__vtbBridge === 1 && m.kind === 'pong' && m.version === 1));
+  h.send(tab, { __vtbBridge: 1, kind: 'req', id: 'a1', url: 'https://gqc2.top/vodshow/dongman--hits---------.html', referer: 'https://gqc2.top/' });
+  await h.waitFor(() => tab.posted.some((m) => m.kind === 'res'));
+  const res = tab.posted.find((m) => m.kind === 'res');
+  assert.equal(res.id, 'a1');
+  assert.equal(res.ok, true);
+  assert.match(res.text, /\/neirong\/102611\.html/);
+}
+
+// 场景二：GM 403 → 同站标签页接力（页面自己的 fetch，带 cookie）
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  const siteTab = h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc' });
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  assert.ok(h.store.has('vtb_bridge_peer_https://gqc2.top'), '同站标签页未写心跳');
+  h.send(pages, { __vtbBridge: 1, kind: 'req', id: 'b2', url: 'https://gqc2.top/vodshow/dongman--hits---------.html' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'res'));
+  const res = pages.posted.find((m) => m.kind === 'res');
+  assert.equal(res.ok, true, res.error);
+  assert.match(res.text, /neirong/);
+  assert.equal(h.store.size >= 1, true);
+  assert.ok(siteTab.win.location.origin === 'https://gqc2.top');
+}
+
+// 场景三：白名单外域名直接拒绝，不会被当任意代理用
+{
+  const h = new Harness();
+  let calls = 0;
+  const gmXhr = () => { calls++; };
+  const tab = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(tab, { __vtbBridge: 1, kind: 'req', id: 'c3', url: 'https://example.com/admin' });
+  await h.waitFor(() => tab.posted.some((m) => m.kind === 'res'));
+  const res = tab.posted.find((m) => m.kind === 'res');
+  assert.equal(res.ok, false);
+  assert.match(res.error, /白名单/);
+  assert.equal(calls, 0);
+}
+
+// 场景四：同站标签页不接跨 origin 的任务
+{
+  const h = new Harness();
+  h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc' });
+  h.gmSet('vtb_bridge_job_x9', { url: 'https://example.com/x', origin: 'https://example.com' });
+  h.gmSet('vtb_bridge_jobs_v1', ['x9']);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(h.store.has('vtb_bridge_res_x9'), false);
+}
+
+console.log('用户脚本桥通过：协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝');
