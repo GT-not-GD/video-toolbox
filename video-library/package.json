@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/run.mjs && node test/integration.mjs && node test/sw.mjs && node test/catalog.mjs && node test/pages-flow.mjs && node test/pages-dom.mjs && node test/bridge.mjs && node test/pages-sync.mjs && node test/pages-features.mjs && node test/pages-player.mjs && node test/pages-episodes.mjs"
+    "test": "node test/run.mjs && node test/integration.mjs && node test/sw.mjs && node test/catalog.mjs && node test/pages-flow.mjs && node test/pages-dom.mjs && node test/bridge.mjs && node test/pages-sync.mjs && node test/pages-features.mjs && node test/pages-controls.mjs && node test/pages-player.mjs && node test/pages-episodes.mjs"
   },
   "dependencies": {
     "hls.js": "1.7.4"

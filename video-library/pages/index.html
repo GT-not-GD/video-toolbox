@@ -90,20 +90,35 @@
   <div class="panel player-panel">
     <div class="panel-head"><h2 id="player-title">播放</h2><button class="close" data-close>×</button></div>
     <div class="panel-body player-body">
-      <video id="video" controls playsinline></video>
+      <video id="video" playsinline></video>
       <div id="player-hint" class="player-hint hidden"></div>
       <div id="player-episodes" class="player-episodes hidden"></div>
-      <!-- 选集 / 下一集 / 网页全屏是进度条上的小 icon，不再占播放器头部 -->
-      <div class="player-tools" aria-label="播放控制">
-        <button id="btn-player-episodes" class="tool" type="button" title="选集" aria-label="选集">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
+      <div class="player-controls" id="player-controls" aria-label="播放控制">
+        <button id="btn-play" class="ctl" type="button" title="播放" aria-label="播放">
+          <svg class="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>
+          <svg class="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14M17 5v14"/></svg>
         </button>
-        <button id="btn-next-ep" class="tool" type="button" title="下一集：自动解析并播放" aria-label="下一集">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l10 7-10 7zM18 5v14"/></svg>
+        <input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="播放进度">
+        <span class="time"><span id="time-now">00:00</span> / <span id="time-dur">00:00</span></span>
+        <button id="btn-mute" class="ctl" type="button" title="静音" aria-label="静音">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM17 9c1.5 1.5 1.5 4.5 0 6"/></svg>
         </button>
-        <button id="btn-fullscreen" class="tool" type="button" title="网页全屏" aria-label="网页全屏">
-          <svg class="ico-in" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
-          <svg class="ico-out" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+        <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
+        <div class="player-tools" aria-label="选集与全屏">
+          <button id="btn-player-episodes" class="tool" type="button" title="选集" aria-label="选集">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <button id="btn-next-ep" class="tool" type="button" title="下一集：自动解析并播放" aria-label="下一集">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l10 7-10 7zM18 5v14"/></svg>
+          </button>
+          <button id="btn-fullscreen" class="tool" type="button" title="网页全屏" aria-label="网页全屏">
+            <svg class="ico-in" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+            <svg class="ico-out" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+          </button>
+        </div>
+        <button id="btn-native-fs" class="ctl" type="button" title="浏览器全屏" aria-label="浏览器全屏">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
         </button>
       </div>
     </div>

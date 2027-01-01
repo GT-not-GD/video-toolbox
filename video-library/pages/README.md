@@ -1,6 +1,6 @@
 # 影片整理库 · GitHub Pages 静态版
 
-部署在 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`。打开就是**内置的共青春影院频道目录**，不用粘任何链接：选频道、排序、类型、地区、年代，向下滚动自动追加下一页（无限翻页），点卡片看详情和选集，点集数直接播。想留的按「加入片库」，之后在「我的片库」里记标签和续播进度（状态「在看 / 看完」已删除）；播放器一点进去就是网页内铺满，片尾前会自动后台预取下一集并无缝衔接；选集、下一集、网页全屏是叠在原生进度条那一行的三个小 icon，不在播放器上方，每一集都解析自己那条播放地址。继续观看只显示在下方的卡片上，卡片不再写「N 线路」。发现栏的「暂时恢复屏蔽」可临时显示被屏蔽的影片并逐条解除，刷新后恢复隐藏。
+部署在 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`。打开就是**内置的共青春影院频道目录**，不用粘任何链接：选频道、排序、类型、地区、年代，向下滚动自动追加下一页（无限翻页），点卡片看详情和选集，点集数直接播。想留的按「加入片库」，之后在「我的片库」里记标签和续播进度（状态「在看 / 看完」已删除）；播放器一点进去就是网页内铺满，片尾前会自动后台预取下一集并无缝衔接；选集、下一集、网页全屏与播放/进度/音量/浏览器全屏同在一条自绘控制栏上，不再叠在原生控件上，每一集都解析自己那条播放地址。继续观看只显示在下方的卡片上，卡片不再写「N 线路」。发现栏的「暂时恢复屏蔽」可临时显示被屏蔽的影片并逐条解除，刷新后恢复隐藏。
 
 GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后端三件事搬到浏览器：
 
@@ -21,7 +21,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 3. 点「代理设置」→「测试代理」。检查第一行是 `✓ 用户脚本桥 → 共青春影院列表 N 字节，含影片链接`；后面 `✓ 主机名 → HTTP 200, N 字节` 是代理模板的探针（本仓库 README）。第一行不通时按下面「抓取通道与代理模板」排查。
 4. 回「发现」页，等列表出现。检查 `已追加到第 1 / 762 页 · 共 36569 个影片 · 已加载 N 部` 这类计数；向下滚动到底会自动追加下一页，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则页面会写明失败原因。列表页用懒加载属性放封面，`catalog.js` 的 `pickCover()` 会读 `data-original`、`data-src`、背景图 `url(...)`；点开详情时用 `og:image` 回填卡片封面。
 5. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，检查卡片跟着换并从第 1 页重新无限追加；点「暂时恢复屏蔽」检查被屏蔽的影片带琥珀描边回来，点卡片上的「解除屏蔽」撤销，刷新后恢复隐藏。
-6. 点一张卡片 → 检查详情抽屉出现简介、封面和选集按钮 → 点「第1集」→ 检查每条播放地址右边出现「可用 / 分片 403 / 分片不是视频数据 / 超时」等状态，只有清单和分片都是真视频字节才算可用，第一条可用地址自动起播 → 播放器一点进去就铺满网页（不会自己变成浏览器真全屏）；Esc 第一次退回普通面板、第二次才关播放器。进度条上的「选集」小 icon 在播放器内直接换集，「下一集」自动解析/选线路/起播；换集后详情里的地址列表会写明「第 N 集 · 本集线路 · 首选域名」，能一眼看出有没有串集。
+6. 点一张卡片 → 检查详情抽屉出现简介、封面和选集按钮 → 点「第1集」→ 检查每条播放地址右边出现「可用 / 分片 403 / 分片不是视频数据 / 超时」等状态，只有清单和分片都是真视频字节才算可用，第一条可用地址自动起播 → 播放器一点进去就铺满网页（不会自己变成浏览器真全屏）；Esc 第一次退回普通面板、第二次才关播放器。控制条上的「选集」按钮在播放器内直接换集，「下一集」自动解析/选线路/起播；换集后详情里的地址列表会写明「第 N 集 · 本集线路 · 首选域名」，能一眼看出有没有串集。
 7. 在详情抽屉点「加入片库」→ 检查该卡片出现 `✓ 已在片库`；切到「我的片库」→ 检查只剩站点筛选与排序，详情页只能改标签（状态「在看 / 看完」已删除），卡片只写「N 集」，继续观看以卡片上的「▶ 继续观看 第 N 集」按钮出现（未在片库的观看记录也排成下方卡片），向下滚动继续加载更多卡片。点续看只在本页起播，不会跳原站。「发现」页每张卡片右下角有「屏蔽」，点一下卡片立刻消失，站点标签页同步后共青春影院也会隐藏它。
 8. 点顶部「云端同步」→ 检查 `云端同步完成：N 部 · 屏蔽 M 项 · 记录 K 条`；「代理设置」底部的「同步信息」会显示状态、上次同步时间、摘要前 16 位、本次是否写入 Drive 以及失败原因。两端一致时状态是「完成 · 两端一致」，Drive 不会每分钟被重写；再去 Drive 的 `视频工具箱` 文件夹核对 `视频工具箱-影片整理库-全局-<摘要前12位>.json`。首次没连接 Google 时按钮会变成「连接 Google」，点它完成授权后再点一次同步。
 
@@ -89,7 +89,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 - **下集播放**：进度条上的「下一集」小 icon 与 `ended` 事件都走 `playNext()`：自动解析下一集的播放页、自动选线路、自动起播，不需要回到详情抽屉。已经是最后一集时只提示，不跳转。
 - **无缝衔接**：距片尾 `NEXT_LEAD = 60` 秒时 `prefetchNext()` 在后台跑 `resolveAndProbe()`，把下一集的地址解析、探活与 `warmNext()` 预缓冲（隐藏 video / 小缓冲 hls.js）做完，命中失败有 20 秒冷却避免反复打代理；`ended` 时若下一集计划已就绪，直接 `playPrepared()` 换源起播，不重新等解析。换集、出错换线路、关播放器都会清掉预缓冲，避免留下后台流量。
 - **播放出错**：`onPlaybackError()` 先在本集剩下的线路里自动换一条（`tried` 记已试过的 URL），全试过才显示短提示并打开播放器内的「选集」抽屉；抽屉里可直接回退/改选任意集，`closePlayer()` 后详情抽屉的选集高亮也会同步，不必重新打开影片。
-- 三个按钮都在进度条上：`.player-tools` 是叠在原生控制条进度行的小 icon 条（24px、半透明、hover 才明显，容器 `pointer-events:none`，只有按钮本身吃鼠标），头部只剩标题和关闭。`#btn-player-episodes` 列当前线路全部集数，`#btn-next-ep` 叫下一集，`#btn-fullscreen` 一个 icon 管网页内铺满的进入和退出（不申请浏览器真全屏），`fullscreenchange` 与视频原生全屏按钮同步；两态用 `ico-in`/`ico-out` 两个 SVG 与 `title`/`aria-label` 表示。
+- 控制条自绘：原生 `<video controls>` 是浏览器 shadow DOM，没法往里插按钮，浮在上面的小 icon 又会和原生按钮重叠；现在 `.player-controls` 占真实布局高度，播放/暂停、进度、时间、静音/音量、`.player-tools` 三枚 24px 小 icon（选集 / 下一集 / 网页全屏）与「浏览器全屏」按钮全在同一行，彼此不重叠；头部只剩标题和关闭。`#btn-player-episodes` 列当前线路全部集数，`#btn-next-ep` 叫下一集，`#btn-fullscreen` 一个 icon 管网页内铺满的进入和退出（不申请浏览器真全屏）；`#btn-native-fs` 才申请 `requestFullscreen()`，`fullscreenchange` 把两种全屏状态绑在一起；两态用 `ico-in`/`ico-out` 与 `title`/`aria-label` 表示。点画面、空格/`k`、左右方向键、`m` 也都接到同一套控制，焦点在按钮/滑块上时不重复触发。
 
 ## 数据与隐私
 
@@ -101,11 +101,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 11 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 播放器逻辑 + 选集身份
+npm test                      # 12 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
-`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
+`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
 
 `index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 
@@ -115,4 +115,6 @@ python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox
 
 集数与链接数分开：`episodeStats()` 按 `new Set(episodes.map(e => e.ep)).size` 算集数，按 `source` 算线路数，`episodes.length` 只是链接总数。一部 26 集、6 条线路的片在卡片上只显示「26 集」，详情里显示「26 集 / 156 个链接」，不再把 156 当集数，也不在卡片上写线路数。
 
-`play()` 一打开播放器就调 `enterCinema()`：加 `.cinema` 铺满视口（控制条浮在画面上、video 用 `object-fit: contain`），代码里**完全没有 `requestFullscreen()`**，所以网页全屏不会再自己变成浏览器真全屏；进度条上的「网页全屏」小 icon 同时负责进入和退出这个铺满态，想用浏览器真全屏就点视频原生控制条里的全屏按钮，`fullscreenchange` 会把原生全屏与铺满态绑在一起（进入保持铺满、Esc 退出一起收掉），图标与提示文字随之切换；关播放器时先退出全屏，影院态 Esc 第一次退回普通面板、第二次才关播放器。播放器下方不再有常驻的「线路：1…」详情行，短提示浮在画面上方且 `pointer-events:none`，不遮挡原生控制条。
+`play()` 一打开播放器就调 `enterCinema()`：加 `.cinema` 铺满视口（控制条在底部占真实高度、video 用 `object-fit: contain` 填满剩余空间），`enterCinema()`/`toggleCinema()` 都**不申请 `requestFullscreen()`**，所以网页全屏不会自己变成浏览器真全屏；控制条上的「网页全屏」小 icon 管进入和退出铺满态，「浏览器全屏」按钮才申请真全屏，`fullscreenchange` 把两者绑在一起（进入保持铺满、Esc 退出一起收掉），图标与提示文字随之切换；关播放器时先退出全屏，影院态 Esc 第一次退回普通面板、第二次才关播放器。播放器下方不再有常驻的「线路：1…」详情行，短提示浮在画面上方且 `pointer-events:none`，不遮挡控制条。
+
+详情抽屉的布局是稳定的：`.detail-body` 与 `.ep-list`/`.stream-list` 都用 `scrollbar-gutter: stable` 预留滚动条槽位，`.detail-body > *` 设 `flex: 0 0 auto` 不让选集棋盘被压缩，`.stream-list` 自己 `max-height: 116px; overflow-y: auto`。所以选完集后出现地址诊断区时，上方格子不会被挤压、列数也不会因为滚动条出现而重排变形。

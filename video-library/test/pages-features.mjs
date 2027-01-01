@@ -185,10 +185,13 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /完成 · 已写入 Drive/);
   assert.match(app, /function enterCinema/);
   assert.match(app, /\n  enterCinema\(\);/);
-  // 进场只做网页内铺满；真全屏只在用户点同一个按钮（toggleCinema）时申请。
+  // 进场只做网页内铺满；真全屏只在用户点控制条上的「浏览器全屏」按钮时申请。
   const enterBody = app.slice(app.indexOf('function enterCinema()'), app.indexOf('function syncFullscreenButton()'));
   assert.doesNotMatch(enterBody, /requestFullscreen/);
-  assert.doesNotMatch(app, /requestFullscreen/, '网页全屏不得自己变成浏览器真全屏');
+  const toggleBody = app.slice(app.indexOf('function toggleCinema()'), app.indexOf('function leaveFullscreen()'));
+  assert.doesNotMatch(toggleBody, /requestFullscreen/, '网页全屏按钮不得自己变成浏览器真全屏');
+  const nativeFsBody = app.slice(app.indexOf("nativeFs.addEventListener('click'"), app.indexOf('bindPlayerControls();'));
+  assert.match(nativeFsBody, /requestFullscreen/, '浏览器全屏由控制条上单独的按钮申请');
   assert.match(app, /if \(document\.fullscreenElement\) enterCinema\(\)/);
   assert.match(app, /async function playNext/);
   assert.match(app, /function playPrepared/);
@@ -198,6 +201,17 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(html, /class="player-tools"/, '播放器按钮在进度条上');
   assert.doesNotMatch(html, /<div class="head-actions">/, '播放器头部不再放文字按钮');
   assert.match(css, /\.player-tools button\.tool/, '小 icon 样式');
+  // 控制条自绘：视频不用原生控件，按钮同行不重叠；详情棋盘不再被地址区挤压。
+  assert.match(html, /id="player-controls"/);
+  assert.doesNotMatch(html, /<video id="video" controls/);
+  assert.match(html, /id="btn-play"|id="btn-mute"|id="btn-native-fs"/);
+  assert.match(css, /\.player-controls \{ flex: 0 0 auto/);
+  assert.doesNotMatch(css, /\.player-tools \{ position: absolute/);
+  assert.match(app, /function bindPlayerControls/);
+  assert.match(css, /\.detail-body \{ scrollbar-gutter: stable/);
+  assert.match(css, /\.detail-body > \* \{ flex: 0 0 auto/);
+  assert.match(css, /\.stream-list \{[^}]*max-height: 116px/);
+  assert.match(css, /\.ep-list \{[^}]*scrollbar-gutter: stable/);
   assert.match(app, /btn\.setAttribute\('aria-label', label\)/, '全屏小 icon 用提示文字表达状态');
   assert.match(storeSource, /数组顺序也固定/);
   assert.doesNotMatch(storeSource, /VALID_STATUS/);
