@@ -17,7 +17,7 @@ const slice = (a, b) => {
 const code = [
   slice('/* ── 诊断日志：', 'function toast(msg)'),
   slice('// 用户脚本桥：工具箱', 'function syncMessage'),
-  slice('// 换源与标记广告都收进播放器', "const LINE_PREFS_KEY = 'vtb_line_prefs_v1';"),
+  slice('// 换源与标记广告都在播放器内的独立面板', "const LINE_PREFS_KEY = 'vtb_line_prefs_v1';"),
   slice('function lineKey(item, ep)', 'function lineScore('),
 ].join('\n');
 
@@ -68,6 +68,7 @@ const URL = { createObjectURL: (blob) => { URL.lastBlob = blob; return 'blob:log
 const ep = { ep: 1, source: 'GX', label: '第1集', href: 'https://gqc2.top/bofang/7-GX-1.html' };
 const item = { id: 'lib-7', siteId: '7', title: '测试片', episodes: [ep, { ...ep, source: 'FB' }] };
 const ctx = {
+  saveLinePrefs: () => {}, detailEpisodes: (it) => (it?.episodes || []),
   console, Error, String, Number, Object, Array, Set, Map, Promise, Math, Date, JSON, AbortSignal,
   document, $, URL, Blob: FakeBlob,
   location: { href: 'https://gt-not-gd.github.io/video-toolbox/video-library/pages/' },
@@ -110,20 +111,33 @@ assert.match(fb.full, /480p（1\.2 Mbps） · 1800 ms · 已标记有广告 · �
 assert.equal(vm.runInContext("lineIntro('画质未测', state.detail, state.episode).quality", ctx), '画质未验证');
 vm.runInContext('renderPlayerSources()', ctx);
 const lineBox = $('#player-lines');
-assert.equal(lineBox.children.length, 3);
-assert.equal(lineBox.children[1].textContent, 'GX · 1080p · 无广告');
-assert.equal(lineBox.children[2].textContent, 'FB · 480p · 有广告');
-assert.equal(lineBox.children[2].classes.has('ad-line'), true);
-assert.match(lineBox.children[2].title, /480p（1\.2 Mbps）.+已标记有广告/);
+assert.equal(lineBox.children.length, 2, '换源面板每条线路一行');
+const rowOf = (i) => lineBox.children[i];
+const useOf = (i) => rowOf(i).children[0];
+assert.equal(useOf(0).children[0].textContent, 'GX · 当前');
+assert.equal(useOf(1).children[0].textContent, 'FB');
+assert.match(useOf(0).children[1].textContent, /1080p（8 Mbps） · 220 ms · 无广告标记 · 成功率 65%/);
+assert.match(useOf(1).children[1].textContent, /480p（1\.2 Mbps） · 1800 ms · 已标记有广告 · 成功率 20%/);
+assert.equal(rowOf(1).classes.has('ad-line'), true);
+assert.match(useOf(1).title, /480p（1\.2 Mbps）.+已标记有广告/);
+assert.equal(rowOf(1).children[1].textContent, '取消广告标记');
+assert.match($('#plp-title').textContent, /换源 · 2 条线路/);
 const info = $('#player-lines-info');
 assert.match(info.textContent, /当前线路：GX 线 · 1080p（8 Mbps） · 220 ms · 无广告标记 · 成功率 65%/);
 assert.match(info.textContent, /自动最佳线路：开（已选 GX）/);
-lineBox.children[2].fire('mouseenter');
+useOf(1).fire('mouseenter');
 assert.match(info.textContent, /预备切换：FB 线 .*已标记有广告/);
-lineBox.children[2].fire('mouseleave');
+useOf(1).fire('mouseleave');
 assert.match(info.textContent, /当前线路：GX 线/);
+// 面板里可以直接给任意线路标记/取消广告，不必先切过去。
+rowOf(0).children[1].fire('click');
+assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), true);
+assert.match(toasts.at(-1), /GX 线整条标记为有广告/);
+rowOf(0).children[1].fire('click');
+assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), false);
 
 // 2. 已在看片时后台验证不再往详情里写「正在等待浏览器验证」。
+toasts.length = 0; statuses.length = 0;
 ctx.playCtx = { gen: 1, ep, item, number: 1 };
 fire({ kind: 'status', phase: 'verifying', origin: 'https://gqc2.top' });
 assert.equal(ctx.bridgeVerifying, true);
@@ -178,7 +192,8 @@ for (const id of ['btn-log-export', 'btn-log-copy', 'btn-log-clear', 'log-view',
   assert.ok(html.includes(`id="${id}"`), `缺少 ${id}`);
 }
 assert.match(css, /\.log-view \{[^}]*max-height/);
-assert.match(css, /\.player-episodes \.pe-line-info/);
+assert.match(css, /\.player-lines-panel \{[^}]*flex-direction: column/);
+assert.match(html, /id="plp-close"/);
 assert.match(app, /function clearVerifyStatus/);
 assert.match(app, /function logExportText/);
 assert.match(app, /function downloadLog/);

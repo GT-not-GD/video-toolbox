@@ -68,7 +68,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .card.catalog-card.blocked-preview { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 .card-unblock { position: absolute; right: 7px; bottom: 5px; font-size: 10px; padding: 1px 6px; color: var(--accent); border-color: #6b5424; }
 #btn-block-preview.on { border-color: var(--accent); color: var(--accent); }
-.scroll-sentinel { height: 1px; }
+.scroll-sentinel { min-height: 30px; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--dim); }
 
 .modal { position: fixed; inset: 0; z-index: 40; background: rgba(4, 6, 10, .82); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .panel { width: min(560px, 100%); max-height: 92vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
@@ -130,14 +130,22 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .player-episodes .cache-meter { position: static; max-width: none; padding: 0 0 4px; font-size: 11px; color: var(--dim); background: none; border: 0; border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-episodes .cache-bar { margin-top: 3px; }
 .player-episodes .pe-cache-done { font-size: 11px; line-height: 1.35; color: var(--accent2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.player-episodes .pe-lines { display: flex; align-items: center; gap: 5px; overflow-x: auto; scrollbar-width: none; }
-.player-episodes .pe-lines::-webkit-scrollbar { display: none; }
-.player-episodes .pe-lines .pe-caption { flex: 0 0 auto; font-size: 11px; color: var(--dim); }
-.player-episodes .pe-lines button { flex: 0 0 auto; padding: 3px 7px; min-height: 26px; font-size: 11px; }
-.player-episodes .pe-lines button.on { border-color: var(--accent); color: var(--accent); }
-.player-episodes .pe-lines button.ad-line { color: #e0a24a; }
-.player-episodes .pe-ads { justify-self: start; padding: 3px 8px; min-height: 26px; font-size: 11px; color: var(--dim); }
-.player-episodes .pe-ads.on { border-color: #e0a24a; color: #e0a24a; }
+/* 换源独立面板：每条线路一行完整信息，可竖向滚动看全部，不再横排挤成省略号 */
+.player-lines-panel { position: absolute; top: 56px; right: 12px; bottom: 58px; z-index: 6; width: min(380px, 78%); display: flex; flex-direction: column; gap: 8px; padding: 10px; background: rgba(14,18,26,.96); border: 1px solid var(--line); border-radius: 9px; }
+#modal-player.cinema .player-lines-panel { top: 64px; }
+.plp-head { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; font-size: 13px; }
+.plp-close { padding: 2px 8px; font-size: 16px; line-height: 1.2; color: var(--dim); }
+#player-lines-panel .pe-line-info { flex: 0 0 auto; font-size: 11px; color: var(--dim); white-space: normal; line-height: 1.35; max-height: 2.8em; overflow: hidden; }
+#player-lines-panel .pe-ads { align-self: flex-start; flex: 0 0 auto; padding: 4px 9px; min-height: 26px; font-size: 11px; color: var(--dim); }
+#player-lines-panel .pe-ads.on { border-color: #e0a24a; color: #e0a24a; }
+.plp-list { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.plp-row { flex: 0 0 auto; display: flex; align-items: stretch; gap: 6px; }
+.plp-use { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 7px 9px; text-align: left; }
+.plp-name { font-size: 12px; font-weight: 600; }
+.plp-detail { font-size: 11px; color: var(--dim); white-space: normal; line-height: 1.35; }
+.plp-row.on .plp-use { border-color: var(--accent); color: var(--accent); }
+.plp-row.ad-line .plp-name { color: #e0a24a; }
+.plp-flag { flex: 0 0 76px; font-size: 11px; padding: 4px; white-space: normal; line-height: 1.25; }
 .player-episodes button.cached { border-color: var(--accent2); color: var(--accent2); }
 .player-episodes button.caching { border-style: dashed; border-color: var(--dim); }
 .cache-bar { height: 3px; margin-top: 5px; background: #2a3342; border-radius: 3px; overflow: hidden; }

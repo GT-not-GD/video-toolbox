@@ -19,7 +19,7 @@ const code = [
   slice('function cacheLabel(c)', '/* ── 哪一集已经缓冲好'),
   slice('/* ── 哪一集已经缓冲好', '// 每次起播重置进度并开一条新的缓存任务'),
   slice('function renderPlayerEpisodes()', '// 逐条探活'),
-  slice('// 换源与标记广告都收进播放器', "const LINE_PREFS_KEY = 'vtb_line_prefs_v1';"),
+  slice('// 换源与标记广告都在播放器内的独立面板', "const LINE_PREFS_KEY = 'vtb_line_prefs_v1';"),
   slice("const LINE_PREFS_KEY = 'vtb_line_prefs_v1';", 'function lineRanking('),
   slice('async function toggleLineAds()', "$('#btn-line-ads').addEventListener"),
 ].join('\n');
@@ -57,8 +57,8 @@ const els = new Map();
 const $ = (sel) => { if (!els.has(sel)) els.set(sel, new El(sel)); return els.get(sel); };
 const drawer = $('#player-episodes');
 const meter = $('#cache-meter'), done = $('#cache-done'), lines = $('#player-lines'), ads = $('#btn-player-ads');
-for (const e of [meter, done, lines, ads]) e.classList.add('pe-fixed');
-drawer.replaceChildren(meter, done, lines, ads);
+for (const e of [meter, done]) e.classList.add('pe-fixed');
+drawer.replaceChildren(meter, done);
 
 const linesOf = ['GX', 'FB'];
 const eps = linesOf.flatMap((s) => [1, 2, 3].map((n) => ({
@@ -78,7 +78,7 @@ const state = {
   cache: null, cacheTracks: new Map(),
 };
 const ctx = {
-  logEvent: () => {},
+  logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, URL, String, Number, Object, Array, Set, Map, Promise, Error, JSON, Math, Date,
   document: { createElement: () => new El('div') }, $,
   localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
@@ -95,23 +95,29 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx, { filename: 'pages-player-lines-cache.js' });
-// 1. 抽屉里有「换源」与「标记广告」两行，重绘不会丢掉固定的缓存/线路/广告元素。
+// 1. 选集抽屉只留缓存两行；换源是独立面板，每条线路一行完整信息。
 ctx.renderPlayerEpisodes();
 assert.equal(drawer.children[0].classList.contains('pe-head'), true);
-assert.deepEqual(drawer.children.slice(1, 5), [meter, done, lines, ads], '固定行要原样保留');
-assert.equal(drawer.children.length, 5 + 3, '3 集按钮 + 4 个固定行 + 表头');
-assert.equal(lines.children.length, 3, '换源：标题 + GX + FB');
-assert.equal(lines.children[1].textContent, 'GX · 画质未验证 · 无广告');
-assert.match(lines.children[1].title, /画质未验证.*整条线路/);
-assert.equal(lines.children[1].classList.contains('on'), true, '当前线路高亮');
+assert.deepEqual(drawer.children.slice(1, 3), [meter, done], '固定行要原样保留');
+assert.equal(drawer.children.length, 3 + 3, '3 集按钮 + 2 个固定行 + 表头');
+assert.equal(lines.children.length, 2, '换源面板：GX + FB 各一行');
+const rowOf = (i) => lines.children[i];
+const useOf = (i) => rowOf(i).children[0];
+const nameOf = (i) => useOf(i).children[0].textContent;
+assert.equal(nameOf(0), 'GX · 当前');
+assert.equal(nameOf(1), 'FB');
+assert.match(useOf(0).children[1].textContent, /无广告标记/);
+assert.match(useOf(0).title, /画质未验证.*整条线路/);
+assert.equal(rowOf(0).classList.contains('on'), true, '当前线路高亮');
+assert.match(rowOf(0).children[1].textContent, /标记有广告/);
 assert.match(ads.textContent, /标记 GX 线有广告/);
 assert.match(ads.title, /整条线路/);
 assert.match($('#player-lines-info').textContent, /当前线路：GX 线/);
-assert.equal(drawer.children[5].dataset.cacheKey, 'lib-7:GX:1');
-assert.equal(drawer.children[6].dataset.cacheKey, 'lib-7:GX:2');
+assert.equal(drawer.children[3].dataset.cacheKey, 'lib-7:GX:1');
+assert.equal(drawer.children[4].dataset.cacheKey, 'lib-7:GX:2');
 
 // 2. 播放器内换源：同一集走另一条线路，手动换源锁定为当前路线。
-await lines.children[2].fire('click');
+await useOf(1).fire('click');
 assert.equal(state.source, 'FB');
 assert.equal(state.lineChosenFor, item.id, '手动换源不能被后台测速立刻覆盖');
 assert.equal(state.lineChosen, '7:FB');
@@ -137,8 +143,8 @@ state.cache = { key: 'lib-7:GX:1', urls: segs, complete: true, label: '第1集',
   done: 2, total: 2, bytes: 200, budget: 300 * 1024 * 1024, note: '本集已缓冲完' };
 ctx.renderCacheMeter();
 assert.equal(state.cacheTracks.get('lib-7:GX:1').complete, true);
-assert.equal(drawer.children[5].classList.contains('cached'), true, '整集缓冲完的集要打标');
-assert.match(drawer.children[5].title, /整集已缓冲完/);
+assert.equal(drawer.children[3].classList.contains('cached'), true, '整集缓冲完的集要打标');
+assert.match(drawer.children[3].title, /整集已缓冲完/);
 assert.match(done.textContent, /已缓冲完 1 集：第1集/);
 assert.match($('#cache-usage').textContent, /已缓冲完 1 集：第1集/);
 assert.match(meter.querySelector('.cache-label').textContent, /第1集 2\/2 片/);
@@ -147,23 +153,24 @@ assert.match(meter.querySelector('.cache-label').textContent, /第1集 2\/2 片/
 cacheMap.set(segs[0], { headers: { get: () => '100' } });
 await ctx.refreshCachedBadges();
 assert.equal(state.cacheTracks.get('lib-7:GX:1').complete, false);
-assert.equal(drawer.children[5].classList.contains('caching'), true, '只剩部分分片时显示缓冲中');
-assert.match(drawer.children[5].title, /预缓冲 1\/2 片/);
+assert.equal(drawer.children[3].classList.contains('caching'), true, '只剩部分分片时显示缓冲中');
+assert.match(drawer.children[3].title, /预缓冲 1\/2 片/);
 assert.match(done.textContent, /暂无/);
 cacheMap.clear();
 await ctx.refreshCachedBadges();
 assert.equal(state.cacheTracks.has('lib-7:GX:1'), false);
-assert.equal(drawer.children[5].classList.contains('cached'), false);
+assert.equal(drawer.children[3].classList.contains('cached'), false);
 
 // 6. 界面/源码契约：全站不浮出缓存条，换源与广告行都在抽屉里，格子不被挤扁。
-assert.match(html, /id="player-lines" class="pe-lines pe-fixed"/);
+assert.match(html, /id="player-lines" class="plp-list"/);
 assert.match(html, /id="btn-player-ads"/);
 assert.match(html, /id="cache-done" class="pe-cache-done pe-fixed"/);
-assert.match(css, /\.player-episodes \.pe-lines \{[^}]*overflow-x: auto/);
+assert.match(css, /\.plp-list \{[^}]*overflow-y: auto/);
+assert.match(html, /id="player-lines-panel" class="player-lines-panel hidden">/);
 assert.match(css, /\.player-episodes \.pe-fixed \{ grid-column: 1 \/ -1; \}/);
 assert.match(css, /\.player-episodes \{[^}]*grid-auto-rows: 32px/);
 assert.match(css, /\.player-episodes button\.cached/);
 assert.match(app, /async function switchPlayerSource/);
 assert.match(app, /function refreshCachedBadges/);
 
-console.log('Pages 播放器换源/广告与按集缓存通过：抽屉内操作、整线标记、已缓冲集可查且不谎报');
+console.log('Pages 播放器独立换源/广告与按集缓存通过：逐行简介、整线标记、已缓冲集可查且不谎报');

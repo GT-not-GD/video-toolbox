@@ -38,7 +38,7 @@ const state = {
   cat: loadFilter(),
   cards: [], pager: null, filters: null, busy: false, error: '',
   detail: null, detailIsLib: false, source: '', episode: null, limit: 120,
-  catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
+  catEnd: false, catSeen: new Set(), catMisses: 0, catFailAt: 0, catRetryTimer: null, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
  lineBusy: false, lineChosenFor: '', lineChosen: '',
   showDiagnostics: false, cache: null, cacheTracks: new Map(), lineMeasureFor: '',
@@ -47,8 +47,10 @@ let cacheToken = 0;
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
 let playGen = 0, hintTimer = null;
 let probeRun = 0, lastProgressSyncAt = 0;
-// 一条播放地址只属于一集：别的集已经播过它，就不能再拿它当本集线路（防整剧播放列表串集）。
+// 一条播放地址只属于一部片的一集：别的集已经播过它，就不能再拿它当本集线路（防整剧播放列表串集）。
+// key 带上片 id，避免两部片共用一个 CDN 地址时被误判成串集。
 const streamOwners = new Map();
+function streamOwnerKey(item, url) { return `${item?.id || item?.siteId || ''}|${String(url || '')}`; }
 let bridgeVersion = 0, syncing = false, syncNeedsConnect = false, syncTimer = null, lastSyncAt = 0;
 let syncMeta = loadSyncMeta();
 const bridgePending = new Map(), syncPending = new Map();
@@ -395,7 +397,7 @@ function playlistQuality(text) {
 
 // 集数 = 不同集号；链接数 = 线路 × 集数，两者不是一回事。
 function episodeStats(item) {
-  const eps = item?.episodes || [];
+  const eps = detailEpisodes(item);
   return {
     episodes: new Set(eps.map((e) => e.ep)).size,
     sources: new Set(eps.map((e) => e.source || '默认')).size,
@@ -722,10 +724,24 @@ function populateFilters(filters) {
   }
 }
 
-async function loadCatalog(append = false) {
-  if (state.busy || (append && (state.catEnd || !state.pager?.next))) return;
+const CAT_MAX_PAGE = 200; // 无限翻页的硬上限，站点页码识别异常时不至于一直打桥
+// 站方分页链接可能没写「下页」，没 next 也按 URL 规则推下一页；知道总页数时不越过它。
+function catalogNextPage() {
+  const page = Number(state.pager?.current || state.cat.page || 1) + 1;
+  const total = Number(state.pager?.totalPages || 0);
+  if (total > 0 && page > total) return 0;
+  return page > CAT_MAX_PAGE ? 0 : page;
+}
+function setSentinelHint(text) {
+  const el = $('#scroll-sentinel');
+  if (el) el.textContent = text;
+}
+async function loadCatalog(append = false, forcedPage = 0) {
+  const next = catalogNextPage();
+  if (state.busy || (append && (state.catEnd || !next))) return;
   state.busy = true;
-  const page = append ? (state.pager?.current || state.cat.page || 1) + 1 : state.cat.page;
+  const page = forcedPage || (append ? next : state.cat.page);
+  if (append) setSentinelHint(`正在加载第 ${page} 页…`);
   const url = buildListUrl({ ...state.cat, page });
   $('#cat-meta').textContent = append ? `正在追加第 ${page} 页…` : '正在取共青春影院列表…';
   try {
@@ -733,14 +749,18 @@ async function loadCatalog(append = false) {
     const out = parseCatalog(html, url);
     const fromUrl = parseListPath(url);
     if (!append) {
+      const total = Number(out.pager?.totalPages || 0);
       state.filters = out.filters;
-      state.pager = out.pager;
+      state.pager = { ...out.pager, current: out.pager.current || fromUrl?.page || 1,
+        next: out.pager.next || (total > 0 && total <= 1 ? '' : buildListUrl({ ...state.cat, page: 2 })) };
       state.cards = out.cards.slice();
       state.catSeen = new Set(out.cards.map((c) => String(c.siteId)));
       state.error = '';
       state.cat.page = out.pager.current || fromUrl?.page || 1;
-      state.catEnd = !out.pager?.next;
+      state.catEnd = total > 0 && total <= 1;
       state.catMisses = 0;
+      state.catFailAt = 0;
+      clearTimeout(state.catRetryTimer); state.catRetryTimer = null;
       populateFilters(out.filters);
       saveFilter();
       if (!out.cards.length) state.error = '页面取到了，但没认出影片卡片（网站模板可能改了或代理返回了验证页）';
@@ -753,20 +773,36 @@ async function loadCatalog(append = false) {
         state.cards.push(card);
         added++;
       }
-      state.pager = out.pager;
-      state.cat.page = out.pager?.current || fromUrl?.page || page;
-      // 连续 3 页没有新卡片就停，避免站点反复吐同一页时无限追加。
+      const total = Number(out.pager?.totalPages || 0);
+      state.pager = { ...out.pager, current: page,
+        next: out.pager.next || (total > 0 && page + 1 > total ? '' : buildListUrl({ ...state.cat, page: page + 1 })) };
+      state.cat.page = page;
+      // 连续 3 页没有新卡片、或已到已知总页数/硬上限才停；不给站方分页链接缺失判死刑。
       state.catMisses = added ? 0 : state.catMisses + 1;
-      state.catEnd = !out.pager?.next || state.catMisses >= 3;
+      state.catEnd = state.catMisses >= 3 || (total > 0 && page >= total) || page >= CAT_MAX_PAGE;
+      state.catFailAt = 0;
+      clearTimeout(state.catRetryTimer); state.catRetryTimer = null;
       if (!added && !state.catEnd) $('#cat-meta').textContent = `第 ${page} 页没有新影片，继续向下滚动`;
     }
   } catch (err) {
     logEvent('catalog', `频道第 ${page} 页抓取失败：${err.message}`, 'warn');
-    if (append) { state.catEnd = true; console.warn('追加下一页失败：', err.message); }
-    else { state.cards = []; state.error = err.message; }
+    if (append) {
+      state.catFailAt = Date.now();
+      state.catMisses++;
+      if (state.catMisses >= 3) state.catEnd = true;
+      // 退避结束后自动再试一次，用户不必为了一次桥超时再手动滚一下。
+      if (!state.catEnd && !state.catRetryTimer) {
+        state.catRetryTimer = setTimeout(() => {
+          state.catRetryTimer = null;
+          onSentinel([{ isIntersecting: true }]);
+        }, 3200);
+      }
+      console.warn('追加下一页失败：', err.message);
+    } else { state.cards = []; state.error = err.message; }
   } finally {
     state.busy = false;
     render();
+    if (state.view === 'catalog') setSentinelHint(state.catEnd ? '已经到底啦' : '继续向下滚动，自动加载更多…');
   }
 }
 
@@ -791,7 +827,8 @@ function renderCatalog() {
   $('#page-jump').value = String(pager?.current || state.cat.page);
   $('#page-jump').max = String(pager?.totalPages || 99999);
   $('#page-prev').disabled = !(pager?.prev || (pager?.current || 1) > 1);
-  $('#page-next').disabled = !pager?.next;
+  $('#page-next').disabled = state.catEnd;
+  $('#scroll-sentinel').classList.toggle('hidden', state.view !== 'catalog');
   if (state.error) {
     setEmpty('频道没加载出来', `${state.error}。检查「代理设置」里测通的模板，或点「刷新」重试。`);
     return;
@@ -969,7 +1006,8 @@ function onSentinel(entries) {
   state.moreTimer = setTimeout(() => {
     state.moreTimer = null;
     if (state.view === 'catalog') {
-      if (!state.busy && !state.catEnd && state.pager?.next) loadCatalog(true);
+      const page = catalogNextPage();
+      if (!state.busy && !state.catEnd && page && Date.now() - (state.catFailAt || 0) > 3000) loadCatalog(true, page);
     } else if (state.limit < filtered().length) {
       state.limit += 120;
       render();
@@ -980,10 +1018,11 @@ function initInfiniteScroll() {
   const sentinel = $('#scroll-sentinel');
   if (typeof IntersectionObserver === 'function') {
     new IntersectionObserver(onSentinel, { rootMargin: '800px 0px' }).observe(sentinel);
-  } else {
-    window.addEventListener('scroll', () => onSentinel([{ isIntersecting:
-      window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 800 }]), { passive: true });
   }
+  // 观察器只在「进入/离开」时触发；再加一个滚动兜底，卡片被屏蔽或高度不变时也能继续翻页。
+  window.addEventListener('scroll', () => onSentinel([{ isIntersecting:
+    window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 800 }]), { passive: true });
+  setSentinelHint('继续向下滚动，自动加载更多…');
 }
 
 function switchView(view) {
@@ -1000,12 +1039,27 @@ function switchView(view) {
 
 function modal(id, show) { $(id).classList.toggle('hidden', !show); }
 
+// 一条选集链接只属于一部片：详情页/缓存里混进别部剧的播放页时，宁可丢掉也不能串戏。
+function episodeBelongs(item, ep) {
+  const own = String(item?.siteId || '');
+  const parsed = ep?.href ? parseSiteUrl(ep.href) : null;
+  if (!own || !parsed || parsed.kind !== 'play') return true;
+  return String(parsed.id) === own;
+}
+function detailEpisodes(item) {
+  return (item?.episodes || []).filter((e) => episodeBelongs(item, e));
+}
+
 async function fetchDetail(metaUrl) {
   const parsed = parseSiteUrl(metaUrl);
   if (!parsed || parsed.kind !== 'detail') throw new Error('详情页地址不符合共青春影院规则');
   const html = await fetchViaProxy(parsed.canonical, `${parsed.origin}/`);
   const meta = extractMeta(html, parsed.canonical, parsed.site);
   if (!meta.title) throw new Error('详情页上没找到片名');
+  // 桥/代理万一回传了另一部片的详情页，选集已被 id 过滤清空；明确报错而不是显示别部剧的集数。
+  if (!meta.episodes.length && /\/(?:bofang|vodplay)\//i.test(html)) {
+    throw new Error('抓到的详情页没有本片的选集链接（可能是别部剧/验证页串页），请点卡片重试');
+  }
   return { meta, parsed };
 }
 
@@ -1016,7 +1070,7 @@ function previewItem(card, meta, parsed) {
     title: meta.title || card.title, cover: meta.cover || card.cover,
     description: meta.description || card.note, meta: meta.meta || {},
     origin: parsed.origin, detailUrl: parsed.canonical,
-    hex: '', prefix: '', episodes: meta.episodes || [], streams: {},
+    hex: '', prefix: '', episodes: detailEpisodes({ siteId: parsed.id, episodes: meta.episodes || [] }), streams: {},
     tags: [],
     progress: { ep: 1, pos: 0, dur: 0, updatedAt: 0 },
     addedAt: now, updatedAt: now, preview: true,
@@ -1044,6 +1098,12 @@ function openDetail(id) {
 }
 
 function openDetailItem(item, isLib) {
+  // 旧片库快照里可能存着别部剧的选集链接，进详情前统一按 siteId 洗一遍。
+  const before = (item.episodes || []).length;
+  item.episodes = detailEpisodes(item);
+  if (item.episodes.length !== before) logEvent('parse', `已剔除 ${before - item.episodes.length} 条其它影片的选集链接（${item.title}）`, 'warn');
+  // 播放器还开着上一部片时先收掉，避免旧 playCtx 的集数/线路混进新详情。
+  if (playCtx && playCtx.item?.id !== item.id) closePlayer();
   probeRun++;
   const sameItem = state.detail?.id === item.id;
   state.detail = item;
@@ -1063,6 +1123,7 @@ function openDetailItem(item, isLib) {
     <div class="kv"><a href="${esc(item.detailUrl)}" target="_blank" rel="noopener noreferrer">原站详情页 ↗</a> · ${isLib ? `加入 ${new Date(item.addedAt).toLocaleString('zh-CN')}` : '尚未加入片库'}</div>
     <div class="desc">${esc(item.description || '暂无简介')}</div>`;
   state.showDiagnostics = false;
+  logEvent('parse', `详情 ${item.title} · ${episodeStats(item).episodes} 集 / ${episodeStats(item).links} 个链接 · ${episodeStats(item).sources} 条线路`);
   syncDiagnostics(); epStatus('');
   if (!sameItem) state.source = '';
   renderEpisodes();
@@ -1073,14 +1134,15 @@ function openDetailItem(item, isLib) {
 function renderEpisodes() {
   const item = state.detail;
   if (!item) return;
-  const sources = [...new Set(item.episodes.map((e) => e.source || '默认'))];
+  const epsAll = detailEpisodes(item);
+  const sources = [...new Set(epsAll.map((e) => e.source || '默认'))];
   if (!sources.includes(state.source)) state.source = sources[0] || '';
   $('#ep-sources').innerHTML = sources.map((s) =>
     `<button class="${s === state.source ? 'on' : ''}" data-source="${esc(s)}">${esc(s)}</button>`).join('');
   $('#ep-sources').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
     state.source = b.dataset.source; renderEpisodes();
   }));
-  const eps = item.episodes.filter((e) => (e.source || '默认') === state.source);
+  const eps = epsAll.filter((e) => (e.source || '默认') === state.source);
   const st = episodeStats(item);
   $('#ep-count').textContent = `${eps.length} 集`;
   $('#ep-count').title = `本线路 ${eps.length} 集 · 全片 ${st.episodes} 集 / ${st.links} 个链接`;
@@ -1101,7 +1163,7 @@ function renderEpisodes() {
 // 选集一律以「选中的那一集」对象为准：播放地址反查曾把不同线路/相对地址错配到第 1 集。
 function findEpisode(item, ref) {
   if (!item) return null;
-  const eps = item.episodes || [];
+  const eps = detailEpisodes(item);
   if (ref && typeof ref === 'object') {
     if (eps.includes(ref)) return ref;
     if (ref.href) { const hit = eps.find((e) => e.href === ref.href); if (hit) return hit; }
@@ -1122,8 +1184,8 @@ function findEpisode(item, ref) {
 
 function episodeSequence(item, ep) {
   const source = ep?.source || state.source || '默认';
-  const list = (item?.episodes || []).filter((e) => (e.source || '默认') === source);
-  const base = list.length ? list : (item?.episodes || []);
+  const list = detailEpisodes(item).filter((e) => (e.source || '默认') === source);
+  const base = list.length ? list : detailEpisodes(item);
   const byEp = new Map();
   for (const e of base) if (!byEp.has(e.ep)) byEp.set(e.ep, e);
   return [...byEp.values()].sort((a, b) => a.ep - b.ep);
@@ -1143,8 +1205,8 @@ function renderPlayerEpisodes() {
   const lineName = String(ep?.source || ep?.sid || '默认');
   const lineAds = !!linePrefs[lineKey(item, ep)]?.ads;
   head.textContent = `选集 · 线路 ${lineName}${lineAds ? '（有广告）' : ''} · ${seq.length} 集`;
-  // 缓存进度、换源、广告标记都只在「选集」抽屉里显示，不浮在画面上；
-  // 重绘时把这几个固定元素原样放回去，避免进度条被重建、抽屉格子被挤压。
+  // 抽屉只负责选集与缓存两行状态；换源/广告标记在播放器内的独立面板。
+  // 重绘时把固定元素原样放回去，避免进度条被重建、抽屉格子被挤压。
   const fixed = [...(box.querySelectorAll?.('.pe-fixed') || [])];
   box.replaceChildren(head, ...fixed);
   renderPlayerSources();
@@ -1350,6 +1412,10 @@ async function resolvePlayPage(url, depth = 0, item = null) {
 // v4：v3 缓存里可能已经把第 1 集的地址写到 172/144 等集号名下，必须全部作废。
 const STREAMS_CACHE_V = 4;
 async function resolveEpisode(item, href) {
+  const parsedHref = parseSiteUrl(href);
+  if (parsedHref?.kind === 'play' && item?.siteId && String(parsedHref.id) !== String(item.siteId)) {
+    throw new Error(`播放地址属于别的影片（${parsedHref.id}），已拦下避免串戏`);
+  }
   const cached = item.streams?.[href];
   if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams)) {
     return { streams: cached.streams, next: cached.next || '' };
@@ -1377,7 +1443,8 @@ function syncLineBadge() {
   const ads = !!linePrefs[key]?.ads;
   const label = $('#player-line'), btn = $('#btn-line-ads');
   label.textContent = `线路 ${name}${ads ? ' · 有广告' : ''}`;
-  label.title = `当前播放线路 ${name}${ads ? '（已标记有广告，整条线路低优先度）' : ''}`;
+  label.title = `当前播放线路 ${name}${ads ? '（已标记有广告，整条线路低优先度）' : ''} · 点此换源`;
+  label.setAttribute('aria-label', `换源：当前 ${name} 线`);
   btn.classList.toggle('on', ads);
   btn.title = ads
     ? `取消 ${name} 线的广告标记（标记针对整条线路，不是单一一集）`
@@ -1385,7 +1452,7 @@ function syncLineBadge() {
   btn.setAttribute('aria-label', btn.title);
   syncPlayerAdsButton();
 }
-// 换源与标记广告都收进播放器的「选集」抽屉：不用退出影片、不用回详情页。
+// 换源与标记广告都在播放器内的独立面板：不用退出影片、不用回详情页，也不挤选集抽屉。
 // 每条线路给一行简短介绍：有没有被标记广告、验证到的分辨率/带宽、测速与成功率。
 function lineIntro(name, item, ep) {
   const p = linePrefs[lineKey(item, { ...ep, source: name })] || {};
@@ -1415,7 +1482,7 @@ function syncPlayerLineInfo(name = '') {
 }
 function playerLineNames() {
   const item = playCtx?.item || state.detail;
-  return [...new Set((item?.episodes || []).map((e) => e.source || '默认'))];
+  return [...new Set(detailEpisodes(item).map((e) => e.source || '默认'))];
 }
 function renderPlayerSources() {
   const box = $('#player-lines');
@@ -1424,30 +1491,54 @@ function renderPlayerSources() {
   const ep = playCtx?.ep || state.episode;
   const item = playCtx?.item || state.detail;
   const cur = String(ep?.source || ep?.sid || state.source || '默认');
+  const title = $('#plp-title');
+  if (title) title.textContent = `换源 · ${names.length} 条线路`;
   box.replaceChildren();
-  const cap = document.createElement('span');
-  cap.className = 'pe-caption';
-  cap.textContent = names.length ? '换源' : '换源 · 暂无其它线路';
-  box.appendChild(cap);
   for (const name of names) {
-    const b = document.createElement('button');
     const info = lineIntro(name, item, ep);
-    b.textContent = `${name} · ${info.short}`;
-    if (name === cur) b.classList.add('on');
-    if (info.ads) b.classList.add('ad-line');
-    b.title = `${info.full} · 点此播当前同一集（整条线路，不是单一一集）`;
-    b.addEventListener('mouseenter', () => syncPlayerLineInfo(name));
-    b.addEventListener('focus', () => syncPlayerLineInfo(name));
-    b.addEventListener('mouseleave', () => syncPlayerLineInfo());
-    b.addEventListener('blur', () => syncPlayerLineInfo());
-    b.addEventListener('click', () => switchPlayerSource(name));
-    box.appendChild(b);
+    const row = document.createElement('div');
+    row.className = `plp-row${name === cur ? ' on' : ''}${info.ads ? ' ad-line' : ''}`;
+    const use = document.createElement('button');
+    use.className = 'plp-use';
+    use.title = `${info.full} · 点此播当前同一集（整条线路，不是单一一集）`;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'plp-name';
+    nameEl.textContent = `${name}${name === cur ? ' · 当前' : ''}`;
+    const detailEl = document.createElement('span');
+    detailEl.className = 'plp-detail';
+    detailEl.textContent = `${info.quality} · ${info.speed} · ${info.ads ? '已标记有广告' : '无广告标记'} · ${info.rate}`;
+    use.appendChild(nameEl); use.appendChild(detailEl);
+    use.addEventListener('mouseenter', () => syncPlayerLineInfo(name));
+    use.addEventListener('focus', () => syncPlayerLineInfo(name));
+    use.addEventListener('mouseleave', () => syncPlayerLineInfo());
+    use.addEventListener('blur', () => syncPlayerLineInfo());
+    use.addEventListener('click', () => switchPlayerSource(name));
+    const flag = document.createElement('button');
+    flag.className = 'plp-flag';
+    flag.textContent = info.ads ? '取消广告标记' : '标记有广告';
+    flag.title = `${info.ads ? '取消' : '标记'} ${name} 整条线路有广告（不是单一一集）`;
+    flag.addEventListener('click', () => setLineAds(name, info.ads));
+    row.appendChild(use); row.appendChild(flag);
+    box.appendChild(row);
   }
   syncPlayerLineInfo();
   logEvent('lines', `换源面板 ${names.length} 条线路：${names.map((n) => {
     const i = lineIntro(n, item, ep);
     return `${n}(${i.quality}${i.ads ? '/有广告' : ''})`;
   }).join('、')}`);
+}
+// 面板里可给任意一条线路标记广告，不必先切过去；针对整条线路而不是单一一集。
+function setLineAds(name, ads) {
+  const item = playCtx?.item || state.detail;
+  if (!item) return toast('先打开一部片，再标记线路');
+  const key = lineKey(item, { source: name });
+  linePrefs[key] = { ...(linePrefs[key] || {}), ads: !ads, name };
+  saveLinePrefs();
+  state.lineChosenFor = ''; // 标记/取消都让下次选集重新按广告优先度评估
+  logEvent('ads', `${ads ? '取消' : '标记'} ${name} 整条线路有广告`);
+  renderPlayerSources(); syncLineBadge(); renderPlayerEpisodes();
+  toast(ads ? `已取消 ${name} 线的广告标记（整条线路）`
+    : `已把 ${name} 线整条标记为有广告，之后自动选路降低它的优先级`);
 }
 async function switchPlayerSource(name) {
   const item = playCtx?.item || state.detail;
@@ -1621,7 +1712,7 @@ async function resolveAndProbe(ep, item = state.detail, { probe = true } = {}) {
     throw new Error(`取到的播放页不是${ep.label || `第${ep.ep}集`}（下集链接指向第${jump.ep}集）`);
   }
   const streams = (out.streams || []).filter((s) => {
-    const owner = streamOwners.get(s.url);
+    const owner = streamOwners.get(streamOwnerKey(item, s.url));
     return !owner || owner === ep.href;
   });
   // 起播的关键路径只做身份校验，不做会在公共代理上卡住的严格分片探活；
@@ -1699,6 +1790,11 @@ function measureLinesInBackground(item, ep) {
 async function loadEpisode(ref, { autoPlay = true } = {}) {
   const item = state.detail;
   let ep = findEpisode(item, ref);
+  if (ep && !episodeBelongs(item, ep)) {
+    const msg = `选集失败：这一集的链接属于别的影片（${item.title}），已拦下避免串戏`;
+    logEvent('parse', msg, 'warn');
+    return toast(msg);
+  }
   if (!ep) {
     toast('选集失败：这一集没有对应的播放链接，可点「重新解析选集」');
     return null;
@@ -1825,13 +1921,14 @@ async function attachMedia(video, src, type, gen) {
 function play(item, ep, stream, plan = null, tried = new Set()) {
   if (!item || !ep || !stream) return;
   // 同一地址已被别的集播过就不能再用：换成本集尚未占用的一条，实在没有就停播并明说。
-  const owner = streamOwners.get(stream.url);
+  const owner = streamOwners.get(streamOwnerKey(item, stream.url));
   if (owner && owner !== ep.href) {
-    const alt = plan?.streams?.find((s) => !streamOwners.has(s.url) || streamOwners.get(s.url) === ep.href);
+    const alt = plan?.streams?.find((s) => !streamOwners.has(streamOwnerKey(item, s.url))
+      || streamOwners.get(streamOwnerKey(item, s.url)) === ep.href);
     if (!alt) { playerHint('这一集和别集解析到同一地址，已停播以免串集'); return; }
     stream = alt;
   }
-  streamOwners.set(stream.url, ep.href);
+  streamOwners.set(streamOwnerKey(item, stream.url), ep.href);
   stopPlayback();
   const number = Math.max(1, parseInt(ep.ep, 10) || 1);
   tried = new Set(tried); tried.add(stream.url);
@@ -1973,7 +2070,14 @@ async function playNext() {
 function togglePlayerEpisodes(force = null) {
   const box = $('#player-episodes');
   const show = force === null ? box.classList.contains('hidden') : force;
-  if (show) { renderPlayerEpisodes(); refreshCachedBadges(); }
+  if (show) { togglePlayerLines(false); renderPlayerEpisodes(); refreshCachedBadges(); }
+  box.classList.toggle('hidden', !show);
+}
+// 换源面板与选集抽屉互斥，各自占播放器右侧整块，不互相挤压。
+function togglePlayerLines(force = null) {
+  const box = $('#player-lines-panel');
+  const show = force === null ? box.classList.contains('hidden') : force;
+  if (show) { togglePlayerEpisodes(false); renderPlayerSources(); }
   box.classList.toggle('hidden', !show);
 }
 
@@ -2029,6 +2133,7 @@ function closePlayer() {
   exitCinema();
   modal('#modal-player', false);
   $('#player-episodes').classList.add('hidden');
+  $('#player-lines-panel').classList.add('hidden');
   state.cache = null; renderCacheMeter();
   renderEpisodes();
 }
@@ -2053,18 +2158,8 @@ async function toggleLineAds() {
   if (!item || !ep) return toast('先播放一集，再标记这条线路');
   const name = String(ep.source || ep.sid || '默认');
   const key = lineKey(item, ep);
-  const pref = linePrefs[key] || {};
-  const ads = pref.ads === true;
-  linePrefs[key] = { ...pref, ads: !ads, name };
-  saveLinePrefs();
-  state.lineChosenFor = '';
-  logEvent('ads', `${ads ? '取消' : '标记'} ${name} 整条线路有广告`);
-  syncLineBadge();
-  renderPlayerEpisodes();
-  toast(ads
-    ? `已取消 ${name} 线的广告标记（整条线路，不是单一一集）`
-    : `已把 ${name} 线整条标记为有广告，之后自动选路会降低它的优先级`);
-  renderPlayerSources();
+  const ads = linePrefs[key]?.ads === true;
+  setLineAds(name, ads);
   if (!ads && settings.autoLine) {
     const winner = await pickBestLine(item, ep);
     if (winner && winner.key !== key) {
@@ -2118,7 +2213,8 @@ $('#page-prev').addEventListener('click', () => {
   if (state.pager?.prev || (state.pager?.current || 1) > 1) changeFilter('page', Math.max(1, (state.pager.current || 1) - 1));
 });
 $('#page-next').addEventListener('click', () => {
-  if (state.pager?.next) changeFilter('page', (state.pager.current || 1) + 1);
+  // 「下一页」也走追加，不把已翻到的卡片清掉，配合无限翻页的手感。
+  if (!state.catEnd) loadCatalog(true);
 });
 $('#page-go').addEventListener('click', () => changeFilter('page', $('#page-jump').value));
 $('#page-jump').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#page-go').click(); });
@@ -2401,6 +2497,9 @@ bindScrollbarHints();
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
 $('#btn-next-ep').addEventListener('click', () => playNext());
 $('#btn-player-episodes').addEventListener('click', () => togglePlayerEpisodes());
+$('#player-line').addEventListener('click', () => togglePlayerLines());
+$('#btn-player-lines').addEventListener('click', () => togglePlayerLines());
+$('#plp-close').addEventListener('click', () => togglePlayerLines(false));
 
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => {
   const m = b.closest('.modal');
@@ -2415,6 +2514,8 @@ document.querySelectorAll('.modal').forEach((m) => m.addEventListener('click', (
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (document.fullscreenElement) return;
+  if (!$('#player-lines-panel').classList.contains('hidden')) { togglePlayerLines(false); return; }
+  if (!$('#player-episodes').classList.contains('hidden')) { togglePlayerEpisodes(false); return; }
   // 影院态下第一次 Esc 先退回普通面板，第二次才关播放器，避免误关。
   if ($('#modal-player').classList.contains('cinema')) { exitCinema(); return; }
   if (!$('#modal-player').classList.contains('hidden')) closePlayer();

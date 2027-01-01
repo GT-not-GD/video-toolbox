@@ -110,7 +110,7 @@ const state = { cache: null, nextPlan: null };
 const segmentOf = { 'asset:https://cdn/ep1.m3u8': ['https://cdn/ep1-1.ts', 'https://cdn/ep1-2.ts'],
   'asset:https://cdn/ep2.m3u8': ['https://cdn/ep2-1.ts', 'https://cdn/ep2-2.ts'] };
 const ctx = {
-  logEvent: () => {},
+  logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, URL, Response, AbortSignal, Math, Number, Object, Array, Promise, Error, JSON, String, Date,
   settings: { cacheMB: 10, playProxy: true },
   state, playCtx: { gen: 1 }, cacheToken: 1, $,

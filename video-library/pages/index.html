@@ -111,9 +111,13 @@
       <div id="player-episodes" class="player-episodes hidden">
         <div id="cache-meter" class="cache-meter pe-fixed"><span class="cache-label">分片预缓冲 · 等待本集清单</span><div class="cache-bar"><i></i></div></div>
         <div id="cache-done" class="pe-cache-done pe-fixed">已缓冲完：暂无（整集缓冲完会在这里列出）</div>
-        <div id="player-lines" class="pe-lines pe-fixed" aria-label="换源"></div>
-        <div id="player-lines-info" class="pe-line-info pe-fixed">当前线路：等待线路信息</div>
-        <button id="btn-player-ads" class="pe-ads pe-fixed" type="button" title="标记当前线路有广告（整条线路，不是单一一集）">标记这条线路有广告</button>
+      </div>
+      <!-- 换源独立面板：每条线路一行完整信息，不和 173 集棋盘挤在同一个抽屉里 -->
+      <div id="player-lines-panel" class="player-lines-panel hidden">
+        <div class="plp-head"><b id="plp-title">换源</b><button id="plp-close" class="plp-close" type="button" title="关闭换源" aria-label="关闭换源">×</button></div>
+        <div id="player-lines-info" class="pe-line-info">当前线路：等待线路信息</div>
+        <button id="btn-player-ads" class="pe-ads" type="button" title="标记当前线路有广告（整条线路，不是单一一集）">标记这条线路有广告</button>
+        <div id="player-lines" class="plp-list"></div>
       </div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
       <div class="player-controls" id="player-controls" aria-label="播放控制">
@@ -127,10 +131,13 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM17 9c1.5 1.5 1.5 4.5 0 6"/></svg>
         </button>
         <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
-        <span id="player-line" class="line-label" title="当前播放线路">线路 —</span>
+        <button id="player-line" class="line-label" type="button" title="当前播放线路 · 点此换源">线路 —</button>
         <div class="player-tools" aria-label="选集、广告标记与全屏">
           <button id="btn-player-episodes" class="tool" type="button" title="选集" aria-label="选集">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <button id="btn-player-lines" class="tool" type="button" title="换源：查看全部线路" aria-label="换源：查看全部线路">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12M3 12h12M3 17h12M17 7l4 5-4 5"/></svg>
           </button>
           <button id="btn-next-ep" class="tool" type="button" title="下一集：自动解析并播放" aria-label="下一集">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l10 7-10 7zM18 5v14"/></svg>

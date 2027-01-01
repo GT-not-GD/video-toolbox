@@ -76,7 +76,7 @@ const item = { id: 'lib-1', title: '测试片', site: 'gqc', siteId: '7', episod
 
 const fastTimeout = (fn, ms) => setTimeout(fn, Math.min(ms || 0, 1));
 const ctx = {
-  logEvent: () => {},
+  logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
   Math, Array, Object, Promise, setTimeout: fastTimeout, clearTimeout, setInterval, clearInterval,
   document, $, window: { Hls: null },

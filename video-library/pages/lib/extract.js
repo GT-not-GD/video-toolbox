@@ -363,6 +363,9 @@ export function extractMeta(html, baseUrl, site) {
 
   const episodes = [];
   const seen = new Set();
+  // 详情页里的「相关推荐 / 猜你喜欢」常带别部剧的播放页链接，旧版把它们也当成选集，
+  // 于是别部剧的集数、线路编号会混进这部片的选集/换源列表。只认本片 id 的播放页。
+  const own = parseSiteUrl(baseUrl);
   for (const tag of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
     const href = attr(tag[0], 'href');
     if (!href || /^javascript:|#/i.test(href.trim())) continue;
@@ -370,6 +373,7 @@ export function extractMeta(html, baseUrl, site) {
     if (!abs) continue;
     const parsed = parseSiteUrl(abs);
     if (!parsed || parsed.site !== site || parsed.kind !== 'play') continue;
+    if (own?.kind === 'detail' && parsed.id !== own.id) continue;
     if (seen.has(abs)) continue;
     seen.add(abs);
     episodes.push({
