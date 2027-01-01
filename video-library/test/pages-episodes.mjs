@@ -159,6 +159,21 @@ assert.ok(!guarded.streams.some((s) => s.url === epUrl(2)), '别集地址要挡�
   ctx.fetchViaProxy = async () => `<script>var player_aaaa={"nid":1,"link":"/bofang/102611-6-1.html","url":"${epUrl(1)}"};</script>`;
   delete bigItem.streams[bigEps[1].href];
   await assert.rejects(() => resolveAndProbe(bigEps[1], bigItem), /取到的播放页是第1集，不是第172集/);
+  // 真实的 MacCMS 配置：nid=当前集数序号、link=本集播放页，nid_num 可能是总集数，
+  // 不能把 206 误当集号；本集 iframe 的 url= 与列表共存时优先本集地址。
+  ctx.fetchViaProxy = async () => `${plainScript(172)}
+<script>var player_aaaa={"nid":172,"nid_num":206,"link":"/bofang/102611-6-172.html","url":"${epUrl(172)}","jump":"/bofang/102611-6-173.html"};</script>
+<iframe src="https://play.gqc.ink/player/ec.php?url=${epUrl(172)}&jump=${encodeURIComponent(nextUrl(172))}"></iframe>`;
+  delete bigItem.streams[bigEps[1].href];
+  const macPlan = await resolveAndProbe(bigEps[1], bigItem);
+  assert.equal(extractStreams(await ctx.fetchViaProxy(), bigEps[1].href).pageEp, 172);
+  assert.equal(macPlan.best.url, epUrl(172), 'nid_num 是总集数时不能误判串页');
+  // 列表里明确标成别集的地址，即使出现在 iframe 里也不能当本集地址。
+  ctx.fetchViaProxy = async () => `${plainScript(172)}
+<iframe src="https://play.gqc.ink/player/ec.php?url=${epUrl(1)}"></iframe>`;
+  delete bigItem.streams[bigEps[1].href];
+  const mismatch = await resolveAndProbe(bigEps[1], bigItem);
+  assert.equal(mismatch.best.url, epUrl(172), 'iframe 里写着第 1 集地址时改按播放列表取本集');
   ctx.fetchViaProxy = async (url) => {
     const m = /\/bofang\/102611-6-(\d+)\.html/.exec(url);
     if (!m) throw Error('假上游没有 ' + url);

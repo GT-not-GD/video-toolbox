@@ -904,14 +904,14 @@ async function resolvePlayPage(url, depth = 0) {
   }
   const parsed = parseSiteUrl(url);
   // 播放器配置自己写明的集号都不对时，桥/标签页回传了别的集，宁可报错也不播错集。
-  if (depth === 0 && parsed?.kind === 'play' && out.pageEp && out.pageEp !== parsed.ep) {
+  if (depth === 0 && parsed?.kind === 'play' && out.pageEp > 0 && out.pageEp <= 1000 && out.pageEp !== parsed.ep) {
     throw new Error(`取到的播放页是第${out.pageEp}集，不是第${parsed.ep}集（桥或缓存串页）`);
   }
   const list = out.playlist || [];
   const explicit = list.filter((x) => x.explicit !== false);
   const entry = parsed?.kind === 'play' ? explicit.find((x) => x.ep === parsed.ep) : null;
   // 出现在播放列表里、却属于别的集的地址，一律不算本集地址。
-  const otherEp = (u) => list.find((x) => x.url === u && x.ep !== parsed?.ep);
+  const otherEp = (u) => list.find((x) => x.url === u && x.explicit && x.ep !== parsed?.ep);
   let chosen = null;
   const cur = (out.current || [])[0];
   if (cur && !otherEp(cur.url)) chosen = { ...cur, current: true, referer: url };
