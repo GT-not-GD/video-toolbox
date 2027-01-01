@@ -3,6 +3,7 @@ import { Store } from './store.js';
 import { SITES, parseSiteUrl, makeKey, buildPlayUrl } from './lib/sites.js';
 import { extractMeta, extractStreams } from './lib/extract.js';
 import { GQC_ORIGIN, DEFAULT_CATALOG, buildListUrl, parseCatalog, parseListPath } from './catalog.js';
+import { cacheBudgetBytes, cacheBudgetMB, cacheSegments, cacheUsage, clearCache, openCache, segmentUrls, DEFAULT_CACHE_MB, MAX_CACHE_MB } from './cache.js';
 
 const $ = (s) => document.querySelector(s);
 const SCOPE = new URL('./', import.meta.url).href;
@@ -35,7 +36,9 @@ const state = {
   catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
  lineBusy: false, lineChosenFor: '', lineChosen: '',
+  showDiagnostics: false, cache: null,
 };
+let cacheToken = 0;
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
 let playGen = 0, hintTimer = null;
 let probeRun = 0, lastProgressSyncAt = 0;
@@ -189,7 +192,7 @@ async function cloudSync(manual = false) {
 }
 
 function loadSettings() {
-  const base = { tpl: DEFAULT_TPL, fallbacks: DEFAULT_FALLBACKS.slice(), playProxy: true, autoLine: false };
+  const base = { tpl: DEFAULT_TPL, fallbacks: DEFAULT_FALLBACKS.slice(), playProxy: true, autoLine: false, cacheMB: DEFAULT_CACHE_MB };
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (!raw) return base;
@@ -198,6 +201,7 @@ function loadSettings() {
       fallbacks: Array.isArray(raw.fallbacks) ? raw.fallbacks.filter((x) => typeof x === 'string' && x.includes('{url}')).slice(0, 4) : base.fallbacks,
       playProxy: raw.playProxy !== false,
       autoLine: raw.autoLine === true,
+      cacheMB: cacheBudgetMB(raw.cacheMB ?? DEFAULT_CACHE_MB),
     };
   } catch { return base; }
 }
@@ -339,6 +343,133 @@ async function ensureSW() {
     .then(() => true)
     .catch((err) => { console.warn('SW 注册失败：', err); return false; });
   return swReady;
+}
+
+/* ── 分片预缓冲：按集顺序缓存 m3u8 分片，本集缓存完自动接下一集 ── */
+function cacheLabel(c) {
+  if (!settings.cacheMB) return '分片预缓冲：关（在「代理设置」里开启）';
+  if (!c) return `预缓冲 · 上限 ${settings.cacheMB} MB · 等待本集清单`;
+  const mb = (n) => `${Math.round(n / 1024 / 1024)} MB`;
+  const pct = c.total ? Math.min(100, Math.round(c.done / c.total * 100)) : 0;
+  return `${c.label} ${c.done}/${c.total} 片 · ${mb(c.bytes)}/${mb(c.budget)}${c.note ? ` · ${c.note}` : ` · ${pct}%`}`;
+}
+function renderCacheMeter() {
+  const box = $('#cache-meter');
+  if (!box) return;
+  const c = state.cache;
+  const label = box.querySelector('.cache-label');
+  if (label) label.textContent = cacheLabel(c);
+  else box.textContent = cacheLabel(c);
+  const pct = c?.total ? Math.min(100, Math.round(c.done / c.total * 100)) : 0;
+  const bar = box.querySelector('.cache-bar > i');
+  if (bar) bar.style.width = `${pct}%`;
+  const info = $('#cache-usage');
+  if (info && !$('#modal-settings').classList.contains('hidden')) info.textContent = cacheLabel(c);
+}
+async function refreshCacheUsage() {
+  try {
+    const usage = await cacheUsage(await openCache());
+    const info = $('#cache-usage');
+    if (info) info.textContent = `${cacheLabel(state.cache)}（缓存内 ${usage.entries} 片）`;
+  } catch { /* Cache Storage 不可用时静默 */ }
+}
+
+// 每次起播重置进度并开一条新的缓存任务；换集/关播放器会由 token 与 gen 作废旧任务。
+function startSegmentCache(plan) {
+  const gen = playCtx?.gen;
+  state.cache = null;
+  renderCacheMeter();
+  if (!settings.cacheMB || !settings.playProxy || !plan?.best || plan.best.type !== 'm3u8'
+      || typeof caches === 'undefined') return;
+  const token = ++cacheToken;
+  runSegmentCache(plan, gen, token).catch((err) => console.warn('分片预缓冲失败：', err.message));
+}
+async function runSegmentCache(plan, gen, token) {
+  let cache;
+  try { cache = await openCache(); } catch { return; }
+  const alive = () => token === cacheToken && gen === playCtx?.gen;
+  if (!alive()) return;
+  const budget = cacheBudgetBytes(settings.cacheMB);
+  const usage = await cacheUsage(cache);
+  if (!alive()) return;
+  const label = () => plan.ep.label || `第${plan.ep.ep}集`;
+  const src = assetUrl(plan.best.url, plan.best.referer || plan.ep.href);
+  let urls;
+  try { urls = await segmentUrls(src); } catch (err) {
+    state.cache = { label: label(), done: 0, total: 0, bytes: usage.bytes, budget, note: `清单读取失败：${err.message}` };
+    renderCacheMeter(); return;
+  }
+  if (!alive() || !urls.length || usage.bytes >= budget) {
+    state.cache = { label: label(), done: 0, total: urls.length, bytes: usage.bytes, budget,
+      note: usage.bytes >= budget ? '已达上限，可点「清空缓存」' : '没有可缓存的分片' };
+    renderCacheMeter(); return;
+  }
+  // 从当前播放位置附近开始，已缓存的直接跳过，避免和正在播的分片抢带宽。
+  const video = $('#video'), dur = Number(video.duration);
+  const start = Number.isFinite(dur) && dur > 0
+    ? Math.max(0, Math.floor(video.currentTime / dur * urls.length) - 1) : 0;
+  state.cache = { label: label(), done: Math.min(start, urls.length), total: urls.length,
+    bytes: usage.bytes, budget, note: '本集' };
+  renderCacheMeter();
+  const progress = (p) => {
+    if (!alive()) return;
+    state.cache = { ...state.cache, ...p, label: label(), budget, note: '本集' };
+    renderCacheMeter();
+  };
+  const out = await cacheSegments(urls, { cache, budget, startIndex: start, usedBytes: usage.bytes,
+    concurrency: 2, onProgress: progress, shouldStop: () => !alive() });
+  if (!alive()) return;
+  state.cache = { label: label(), done: out.done, total: out.total, bytes: out.bytes, budget,
+    note: out.stopped ? '已达上限' : '本集已缓冲完' };
+  renderCacheMeter();
+  // 本集缓冲完 → 如有下一集，先备好它的播放计划（片尾可直接无缝衔接），再接着缓存分片。
+  const next = nextEpisode(plan.item, plan.ep);
+  if (!next || out.stopped) return;
+  let nextPlan = state.nextPlan && state.nextPlan.ep.ep === next.ep ? state.nextPlan : null;
+  if (!nextPlan) {
+    try { nextPlan = await resolveAndProbe(next, plan.item); } catch { return; }
+  }
+  if (!alive() || !nextPlan?.best) return;
+  if (!state.nextPlan || state.nextPlan.ep.ep !== next.ep) {
+    state.nextPlan = nextPlan;
+    warmNext(nextPlan); // 片头也有一小段即时缓冲，衔接时不黑屏
+    $('#btn-next-ep').classList.add('ready');
+  }
+  let nextUrls;
+  try { nextUrls = await segmentUrls(assetUrl(nextPlan.best.url, nextPlan.best.referer || nextPlan.ep.href)); }
+  catch { return; }
+  if (!alive() || !nextUrls.length) return;
+  const used = await cacheUsage(cache);
+  if (!alive() || used.bytes >= budget) return;
+  const nextLabel = nextPlan.ep.label || `第${nextPlan.ep.ep}集`;
+  state.cache = { label: nextLabel, done: 0, total: nextUrls.length, bytes: used.bytes, budget, note: '下一集' };
+  renderCacheMeter();
+  const nextOut = await cacheSegments(nextUrls, { cache, budget, usedBytes: used.bytes, concurrency: 2,
+    onProgress: (p) => {
+      if (!alive()) return;
+      state.cache = { ...state.cache, ...p, label: nextLabel, budget, note: '下一集' };
+      renderCacheMeter();
+    }, shouldStop: () => !alive() });
+  if (!alive()) return;
+  state.cache = { label: nextLabel, done: nextOut.done, total: nextOut.total, bytes: nextOut.bytes,
+    budget, note: nextOut.stopped ? '已达上限' : '下一集已缓冲完' };
+  renderCacheMeter();
+}
+
+/* 详情默认只留封面、简介与选集；线路评分/地址诊断收进可展开的「诊断」。 */
+function syncDiagnostics() {
+  const on = state.showDiagnostics === true;
+  $('#line-ranking').classList.toggle('hidden', !on);
+  $('#stream-list').classList.toggle('hidden', !on);
+  $('#diagnostics').classList.toggle('hidden', !on);
+  const btn = $('#btn-diagnostics');
+  btn.classList.toggle('on', on);
+  btn.textContent = on ? '收起诊断' : '诊断';
+}
+function epStatus(text) {
+  const el = $('#ep-status');
+  el.textContent = text || '';
+  el.classList.toggle('hidden', !text);
 }
 
 function coverSrc(item) {
@@ -713,7 +844,8 @@ function openDetailItem(item, isLib) {
     <div class="kv">${esc(siteName(item.site))} · ${esc(item.meta?.year || '')} ${esc(item.meta?.category || '')} ${esc(item.meta?.region || '')} · ${episodeStats(item).episodes} 集 / ${episodeStats(item).links} 个链接</div>
     <div class="kv"><a href="${esc(item.detailUrl)}" target="_blank" rel="noopener noreferrer">原站详情页 ↗</a> · ${isLib ? `加入 ${new Date(item.addedAt).toLocaleString('zh-CN')}` : '尚未加入片库'}</div>
     <div class="desc">${esc(item.description || '暂无简介')}</div>`;
-  $('#stream-list').classList.add('hidden');
+  state.showDiagnostics = false;
+  syncDiagnostics(); epStatus('');
   if (!sameItem) state.source = '';
   renderEpisodes();
   renderPlayerEpisodes();
@@ -731,7 +863,9 @@ function renderEpisodes() {
     state.source = b.dataset.source; renderEpisodes();
   }));
   const eps = item.episodes.filter((e) => (e.source || '默认') === state.source);
-  $('#ep-count').textContent = `本线路 ${eps.length} 集 · 全片 ${episodeStats(item).episodes} 集 / ${item.episodes.length} 个链接`;
+  const st = episodeStats(item);
+  $('#ep-count').textContent = `${eps.length} 集`;
+  $('#ep-count').title = `本线路 ${eps.length} 集 · 全片 ${st.episodes} 集 / ${st.links} 个链接`;
   const box = $('#ep-list');
   box.replaceChildren();
   for (const ep of eps) {
@@ -1089,18 +1223,18 @@ async function measureLines(item, ep) {
 function renderLineRanking(item, ranked) {
   const box = $('#line-ranking');
   if (!box) return;
-  box.classList.remove('hidden');
   box.replaceChildren();
   const head = document.createElement('div');
   head.className = 'dim';
-  head.textContent = '线路评分：先确认可播，再比速度与画质；标记有广告后整条线路降为低优先度';
+  head.textContent = '线路评分（诊断）';
   box.appendChild(head);
   for (const r of ranked) {
     const row = document.createElement('div');
     row.className = `line-row${r.stream && r.score > 0 ? '' : ' bad'}`;
     const info = document.createElement('span');
     const q = r.height ? `${r.height}p` : r.bandwidth ? `${Math.round(r.bandwidth / 100000) / 10}Mbps` : '画质未知';
-    info.textContent = `${r.name} · ${r.label}${r.ms ? ` · ${r.ms}ms` : ''} · ${q} · 评分 ${Math.round(r.score)}`;
+    info.textContent = `${r.name} · ${r.label} · ${q} · ${Math.round(r.score)} 分`;
+    info.title = `${r.name} · ${r.label}${r.ms ? ` · ${r.ms}ms` : ''} · ${q} · 评分 ${Math.round(r.score)}`;
     const ads = linePrefs[r.key]?.ads === true;
     const flag = document.createElement('button');
     flag.textContent = ads ? '取消广告标记' : '标记有广告';
@@ -1125,6 +1259,7 @@ function renderLineRanking(item, ranked) {
     row.append(info, flag, use);
     box.appendChild(row);
   }
+  syncDiagnostics();
 }
 // 只在开启自动、或用户手动点「整合线路」时跑一次，结果沿用为「一条路线」。
 async function pickBestLine(item, ep) {
@@ -1132,7 +1267,8 @@ async function pickBestLine(item, ep) {
   state.lineBusy = true;
   try {
     const box = $('#line-ranking');
-    if (box) { box.classList.remove('hidden'); box.textContent = '正在验证各线路是否可播 / 测速 / 读清晰度…'; }
+    state.showDiagnostics = true; syncDiagnostics();
+    if (box) box.textContent = '正在验证各线路是否可播 / 测速 / 读清晰度…';
     const ranked = await measureLines(item, ep);
     renderLineRanking(item, ranked);
     const winner = ranked.find((r) => r.stream && r.score > 0);
@@ -1173,7 +1309,6 @@ async function resolveAndProbe(ep, item = state.detail) {
 
 function renderStreamList(plan) {
   const box = $('#stream-list');
-  box.classList.remove('hidden');
   box.replaceChildren();
   const info = document.createElement('div');
   info.className = 'dim';
@@ -1181,22 +1316,25 @@ function renderStreamList(plan) {
   const passed = plan.results.filter((r) => r.cls === 'ok').length;
   const origin = plan.streams[0]?.source || '';
   info.textContent = plan.streams.length
-    ? `${plan.ep.label || `第${plan.ep.ep}集`}：该线路唯一的播放地址 · ${passed ? '可用' : '探活失败'}${host ? ` · ${host}` : ''}${origin ? ` · 来源 ${origin}` : ''}`
-    : '没解析出本集的播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
+    ? `${plan.ep.label || `第${plan.ep.ep}集`} · ${passed ? '可用' : '探活失败'}${host ? ` · ${host}` : ''}`
+    : '没解析出本集的播放地址，点「重新解析选集」重试。';
+  info.title = origin ? `来源 ${origin}` : '';
   box.appendChild(info);
   plan.streams.forEach((s, i) => {
     const b = document.createElement('button');
     b.className = 'stream-row';
     const r = plan.results[i] || { cls: 'warn', label: '未知' };
-    b.append(`[${s.type.toUpperCase()}] ${s.current ? '本集地址' : '未确认地址'} · ${s.source} · ${s.url}`,
-      Object.assign(document.createElement('span'), {
-        className: `probe ${r.cls}`,
-        textContent: `${r.cls === 'ok' || r.cls === 'untested' ? '✓' : '✗'} ${r.label}${r.detail ? ` · ${r.detail}` : ''}`,
-      }));
+    const text = `${s.source || '默认'} · ${r.cls === 'ok' || r.cls === 'untested' ? '✓' : '✗'} ${r.label}`;
+    b.append(text, Object.assign(document.createElement('span'), {
+      className: `probe ${r.cls}`,
+      textContent: `${r.cls === 'ok' || r.cls === 'untested' ? '✓' : '✗'} ${r.label}${r.detail ? ` · ${r.detail}` : ''}`,
+    }));
+    b.title = `[${s.type.toUpperCase()}] ${s.url}`;
     if (r.cls !== 'ok' && r.cls !== 'untested') b.classList.add('probe-bad');
     b.addEventListener('click', () => play(plan.item, plan.ep, s, plan));
     box.appendChild(b);
   });
+  syncDiagnostics();
 }
 
 async function loadEpisode(ref, { autoPlay = true } = {}) {
@@ -1227,12 +1365,13 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
   playerHint(`正在解析 ${ep.label || `第${ep.ep}集`}…`, 3000);
   const run = ++probeRun;
   const box = $('#stream-list');
-  box.classList.remove('hidden');
   box.innerHTML = `<span class="dim">正在解析${esc(ep.label || `第 ${ep.ep} 集`)}的播放地址…</span>`;
+  epStatus(`正在解析 ${ep.label || `第${ep.ep}集`}…`);
   try {
     const plan = await resolveAndProbe(ep);
     if (run !== probeRun) return null;
     renderStreamList(plan);
+    epStatus(`${ep.label || `第${ep.ep}集`} · ${plan.best ? '已就绪' : '没有可用线路'} · ${ep.source || ep.sid || '默认'}线`);
     if (!plan.best) {
       playerHint(`${ep.label || `第${ep.ep}集`} 没有可用线路，可在「选集」里换一集或换线路`);
       return plan;
@@ -1242,6 +1381,7 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
   } catch (err) {
     if (run !== probeRun) return null;
     box.replaceChildren();
+    epStatus(`${ep.label || `第${ep.ep}集`} · 解析失败：${err.message}`);
     const msg = document.createElement('div');
     msg.className = 'dim';
     msg.textContent = `${ep.label || `第${ep.ep}集`} 解析失败：${err.message}`;
@@ -1358,6 +1498,7 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   clearInterval(progressTimer);
   progressTimer = setInterval(saveProgress, 10000);
   renderEpisodes(); renderPlayerEpisodes();
+  startSegmentCache(plan);
 }
 
 function onLoadedMetadata() {
@@ -1504,6 +1645,7 @@ function saveProgress() {
 }
 
 function stopPlayback() {
+  cacheToken++; // 换集/关播放器立即作废在跑的预缓冲任务
   clearInterval(progressTimer);
   progressTimer = null;
   const video = $('#video');
@@ -1526,6 +1668,7 @@ function closePlayer() {
   exitCinema();
   modal('#modal-player', false);
   $('#player-episodes').classList.add('hidden');
+  state.cache = null; renderCacheMeter();
   renderEpisodes();
 }
 
@@ -1539,6 +1682,8 @@ function syncAutoLineButton() {
 }
 syncAutoLineButton();
 syncLineBadge();
+syncDiagnostics();
+renderCacheMeter();
 // 播放器内直接标记广告：作用于「整条线路」，不是单一一集；标记后立刻重新自动选路。
 $('#btn-line-ads').addEventListener('click', async () => {
   const ep = playCtx?.ep || state.episode;
@@ -1612,8 +1757,9 @@ $('#btn-settings').addEventListener('click', () => {
   $('#set-tpl').value = settings.tpl;
   $('#set-tpls').value = settings.fallbacks.join('\n');
   $('#set-playproxy').checked = settings.playProxy;
+  $('#set-cachemb').value = String(settings.cacheMB);
   $('#set-result').classList.add('hidden');
-  renderSyncInfo();
+  renderSyncInfo(); refreshCacheUsage();
   modal('#modal-settings', true);
 });
 $('#set-test').addEventListener('click', async () => {
@@ -1648,6 +1794,7 @@ $('#set-reset').addEventListener('click', () => {
   $('#set-tpl').value = DEFAULT_TPL;
   $('#set-tpls').value = DEFAULT_FALLBACKS.join('\n');
   $('#set-playproxy').checked = true;
+  $('#set-cachemb').value = String(DEFAULT_CACHE_MB);
 });
 $('#set-save').addEventListener('click', () => {
   const tpl = $('#set-tpl').value.trim();
@@ -1657,8 +1804,11 @@ $('#set-save').addEventListener('click', () => {
     fallbacks: $('#set-tpls').value.split('\n').map((s) => s.trim()).filter((s) => /^https:\/\/[^/]+\//i.test(s) && s.includes('{url}')).slice(0, 4),
     playProxy: $('#set-playproxy').checked,
     autoLine: settings.autoLine === true,
+    cacheMB: cacheBudgetMB($('#set-cachemb').value),
   };
   saveSettings();
+  if (playCtx) startSegmentCache(playCtx.plan); // 改上限立即按新预算继续缓存
+  renderCacheMeter();
   render();
   modal('#modal-settings', false);
   toast('设置已保存');
@@ -1690,6 +1840,17 @@ $('#btn-add-library').addEventListener('click', () => {
   modal('#modal-detail', false);
   render();
   toast(out.reason === 'blacklisted' ? '这部片在黑名单里' : '已加入片库，去「我的片库」管理');
+});
+$('#btn-diagnostics').addEventListener('click', () => {
+  state.showDiagnostics = !state.showDiagnostics;
+  syncDiagnostics();
+});
+$('#btn-cache-clear').addEventListener('click', async () => {
+  await clearCache();
+  cacheToken++;
+  state.cache = null;
+  renderCacheMeter(); refreshCacheUsage();
+  toast('已清空分片缓存');
 });
 $('#btn-fetch-ep').addEventListener('click', async () => {
   if (!state.detail?.detailUrl) return;

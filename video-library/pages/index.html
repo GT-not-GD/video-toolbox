@@ -55,7 +55,10 @@
       <label>备用模板（每行一个，按顺序重试）</label>
       <textarea id="set-tpls" rows="3" spellcheck="false"></textarea>
       <label class="check"><input id="set-playproxy" type="checkbox" checked> 播放与封面也走代理（Service Worker 改写 m3u8）</label>
-      <div class="row"><button id="set-test">测试代理</button><button id="set-reset">恢复默认</button></div>
+      <label class="inline">分片预缓冲上限（MB，0 = 关闭，最大 2000）<input id="set-cachemb" type="number" min="0" max="2000" step="50" value="300"></label>
+      <p class="dim small">本集分片按播放顺序缓存完，若还有下一集会接着缓存，片尾直接无缝连播；播放时优先读这份缓存。缓存留在本浏览器，不进 Drive。</p>
+      <div class="row"><button id="set-test">测试代理</button><button id="set-reset">恢复默认</button><button id="btn-cache-clear">清空缓存</button></div>
+      <pre id="cache-usage" class="result"></pre>
       <pre id="set-result" class="result hidden"></pre>
       <label>同步信息</label>
       <pre id="sync-info" class="result"></pre>
@@ -76,12 +79,16 @@
           <button id="btn-line-test" title="验证所有线路能否播放、比较速度与画质，自动选最佳">整合线路 · 测速选最佳</button>
           <button id="btn-line-auto" title="选集时自动验证线路并沿用最佳的一条">自动最佳线路：关</button>
           <button id="btn-fetch-ep">重新解析选集</button>
+          <button id="btn-diagnostics" title="展开线路评分与地址诊断">诊断</button>
         </div>
       </div>
+      <div id="ep-status" class="ep-status hidden"></div>
       <div id="ep-sources" class="ep-sources"></div>
-      <div id="line-ranking" class="line-ranking hidden"></div>
       <div id="ep-list" class="ep-list"></div>
-      <div id="stream-list" class="stream-list hidden"></div>
+      <div id="diagnostics" class="diagnostics">
+        <div id="line-ranking" class="line-ranking hidden"></div>
+        <div id="stream-list" class="stream-list hidden"></div>
+      </div>
     </div>
     <div class="panel-foot">
       <button id="btn-add-library" class="primary hidden">加入片库</button>
@@ -98,6 +105,7 @@
     <div class="panel-body player-body">
       <video id="video" playsinline></video>
       <div id="player-hint" class="player-hint hidden"></div>
+      <div id="cache-meter" class="cache-meter"><span class="cache-label">分片预缓冲 · 等待本集清单</span><div class="cache-bar"><i></i></div></div>
       <div id="player-episodes" class="player-episodes hidden"></div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
       <div class="player-controls" id="player-controls" aria-label="播放控制">

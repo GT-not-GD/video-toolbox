@@ -237,6 +237,16 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(css, /@supports \(-moz-appearance: none\)/);
   assert.doesNotMatch(css, /^\* \{ scrollbar-width: thin; \}$/m);
   assert.match(app, /BRIDGE_TIMEOUT = 75000/);
+  // 详情精简：诊断可折叠、集数短文案、地址只在 title 里；缓存进度与上限可见。
+  assert.match(html, /id="btn-diagnostics"/);
+  assert.match(html, /id="ep-status"/);
+  assert.match(html, /id="cache-meter"/);
+  assert.match(html, /id="set-cachemb"/);
+  assert.match(app, /function syncDiagnostics/);
+  assert.match(app, /function startSegmentCache/);
+  assert.match(app, /from '.\/cache\.js'/);
+  assert.match(css, /\.cache-bar > i/);
+  assert.match(css, /-webkit-line-clamp: 2/);
   assert.match(css, /\.scrolling::-webkit-scrollbar-thumb/);
   assert.doesNotMatch(html, /id="detail-tags"|id="btn-save-detail"|标签（逗号分隔）/);
   assert.doesNotMatch(app, /#detail-tags|btn-save-detail/);

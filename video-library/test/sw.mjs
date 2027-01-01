@@ -61,4 +61,24 @@ assert.equal((await dispatch(`${ASSET}?url=ftp%3A%2F%2Fx.com%2Fa.ts`)).status, 4
 assert.equal((await dispatch(`${ASSET}?url=&tpl=x`)).status, 400);
 assert.equal((await dispatch(`${ASSET}?url=${encodeURIComponent('https://x.com/a.ts')}&tpl=http%3A%2F%2Fevil.com%2F%3Furl%3D%7Burl%7D`)).status, 400);
 assert.equal(await dispatch('https://other.origin/x'), null);
-console.log('Service Worker 通过：m3u8 改写、URI 属性、自定义模板与 referer、二进制透传、参数校验、跨域忽略');
+
+// 分片缓存：第一次走上游并写入 Cache Storage，第二次直接命中，不再打上游。
+const store = new Map();
+ctx.caches = { open: async () => ({
+  match: async (r) => store.get(r.url) || null,
+  put: async (r, res) => store.set(r.url, res),
+  keys: async () => [...store.keys()].map((url) => ({ url })),
+  delete: async (r) => store.delete(r.url),
+}) };
+const segUrl = `${ASSET}?url=${encodeURIComponent('https://cdn.example.com/hls/cached.ts')}`;
+const before = calls.length;
+const first = await dispatch(segUrl);
+assert.equal(calls.length, before + 1);
+assert.deepEqual([...new Uint8Array(await first.arrayBuffer())], [1, 2, 3, 4]);
+assert.equal(first.headers.get('content-length'), '4');
+assert.ok(store.has(segUrl), '分片应写进缓存');
+const cached = await dispatch(segUrl);
+assert.equal(calls.length, before + 1, '命中缓存不能再打上游');
+assert.deepEqual([...new Uint8Array(await cached.arrayBuffer())], [1, 2, 3, 4]);
+
+console.log('Service Worker 通过：m3u8 改写、URI 属性、自定义模板与 referer、二进制透传、参数校验、跨域忽略、分片缓存命中');

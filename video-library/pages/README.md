@@ -76,6 +76,18 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 另外要分清两种「404」：如果报错是 `影片站页面抓取失败：…（代理的 403/404 是 WAF 拦截，不是地址失效）`，那是**抓播放页 HTML** 的用户脚本桥没通、回落的 CORS 代理/Worker 被 WAF 挡了，跟 m3u8 地址无关。此时打开一个共青春影院标签页、确认工具箱 v3.35.48+ 已启用并刷新本页即可；`fetchViaProxy()` 会先重 ping 桥再重试一次，桥的超时也从 30 秒放宽到 75 秒，容纳 GM→接力→后台标签页等验证（最长 45 秒）→再接力整条链。代理的 403/404 结果只写进诊断，不再伪装成「地址失效」。
 
+## 详情保持简单：诊断折叠
+
+详情弹窗默认只显示封面、两行简介、线路切换、`173 集` 这样的简短集数、选集棋盘，以及一行 `#ep-status` 状态（如「第172集 · 已就绪 · GX线」）。线路评分与地址诊断收在 `#diagnostics` 里，点「诊断」才展开；线路行是单行省略号、完整评分放 `title`，地址行只写「线路 · 可用」，完整 m3u8 放 `title`。这一来不会因为几行长长的诊断文字把选集棋盘挤变形，也不会让整块详情滚来滚去。「整合线路 · 测速选最佳」会自动展开诊断看结果，之后再点「收起诊断」即可。
+
+## 分片预缓冲与无缝连播
+
+**允许缓冲多少：`代理设置 → 分片预缓冲上限（MB）`，默认 300 MB，填 0 关闭，最大 2000 MB；「清空缓存」可立即清掉。** 300 MB 按实测主清单 `BANDWIDTH=800000`（约 0.8 Mbps）算，约等于一整集 28 分钟（≈170 MB）再加下一集前半段；想缓存两整集就填 600 MB 以上。播放本身也会经 Service Worker 顺手缓存分片，所以这个上限是「主动预缓冲」的预算，播放器即时需要的分片不受它限制；缓存条目另有 1600 片的硬上限，超出淘汰最旧的。缓存只在本浏览器 Cache Storage（`vtb-segments-v1`），不进 Drive、不写 localStorage。
+
+链路是 `app.js` 的 `runSegmentCache()` + `pages/cache.js` + `sw.js`：起播后读 m3u8（主清单最多跟一跳 variant），按集顺序、并发 2、低优先级地 `fetch` 每片并写进 Cache Storage；已缓存的直接跳过，从当前播放位置附近开始，避免和正在播的分片抢带宽。`sw.js` 在 hls.js 请求分片时先 `cache.match()`，命中就不打上游。**本集分片全部缓冲完后，如果有下一集会先备好下一集的播放计划（`resolveAndProbe` + `warmNext` 的片头即时缓冲），再接着缓存下一集的分片**，片尾 `onEnded()` 直接 `playPrepared()` 无缝衔接，不用等解析。换集 / 关播放器 / 改上限都会用 `cacheToken` 作废旧任务；预算满、清单读不到或分片失败都不会影响正在播的那一集。
+
+进度在播放器右上角 `#cache-meter` 常显，形如「第172集 34/86 片 · 68 MB/300 MB · 本集」，下面有一条细进度条；切到下一集时会变成「第173集 … · 下一集」，`代理设置` 里还有「缓存内 N 片」的占用统计。
+
 ## 选集身份与串集防护
 
 站方播放页里既有本集地址，也有整部剧的播放列表（MacCMS 的 `play_list`），旧版把候选地址截前 8 条再挑第一条可用，于是每一集都拿到第 1 集那条 `m3u8`——外部详情选集、播放器内选集、「下一集」全都播同一集。
@@ -117,11 +129,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 13 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合
+npm test                      # 14 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
-`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
+`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
 
 `index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 

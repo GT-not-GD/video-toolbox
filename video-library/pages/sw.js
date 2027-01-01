@@ -5,6 +5,8 @@
 
 const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const ASSET = '__vtb__/asset';
+const SEG_CACHE = 'vtb-segments-v1';
+const SEG_LIMIT = 1600;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -14,7 +16,7 @@ self.addEventListener('fetch', (e) => {
   if (u.origin !== self.location.origin) return;
   const prefix = new URL(ASSET, self.registration.scope).pathname;
   if (u.pathname !== prefix) return;
-  e.respondWith(handle(u, e.request));
+  e.respondWith(handle(u, e));
 });
 
 function proxied(abs, tpl, referer, scope) {
@@ -41,7 +43,8 @@ function rewrite(text, base, tpl, referer, scope) {
   }).join('\n') + '\n';
 }
 
-async function handle(u, req) {
+async function handle(u, e) {
+  const req = e.request;
   let target;
   try {
     target = new URL(u.searchParams.get('url') || '');
@@ -54,6 +57,12 @@ async function handle(u, req) {
     return new Response('代理模板无效', { status: 400 });
   }
   const referer = u.searchParams.get('referer') || '';
+  // 分片命中本地缓存就直接回，播放与本集/下一集预缓冲共用同一份缓存。
+  const cache = typeof caches !== 'undefined' ? await caches.open(SEG_CACHE).catch(() => null) : null;
+  if (cache) {
+    const hit = await cache.match(e.request).catch(() => null);
+    if (hit) return hit;
+  }
   const upstream = tpl
     .replace('{url}', encodeURIComponent(target.href))
     .replace('{referer}', encodeURIComponent(referer || target.origin + '/'));
@@ -78,12 +87,21 @@ async function handle(u, req) {
       },
     });
   }
-  return new Response(body, {
+  const out = new Response(body, {
     status: 200,
     headers: {
       'Content-Type': res.headers.get('content-type') || 'application/octet-stream',
+      'Content-Length': String(body.byteLength),
       'Cache-Control': 'public, max-age=3600',
       'Access-Control-Allow-Origin': '*',
     },
   });
+  if (cache) {
+    try {
+      await cache.put(req, out.clone());
+      const keys = await cache.keys();
+      for (let i = 0; i < keys.length - SEG_LIMIT; i++) await cache.delete(keys[i]);
+    } catch { /* 配额不足时不影响本次播放 */ }
+  }
+  return out;
 }
