@@ -86,24 +86,39 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .ep-sources { display: flex; gap: 6px; flex-wrap: wrap; }
 .ep-sources button { padding: 4px 10px; font-size: 12px; }
 .ep-sources button.on { border-color: var(--accent); color: var(--accent); }
-.ep-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 7px; max-height: 260px; overflow-y: auto; }
-.ep-list button { font-size: 12px; padding: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 7px; max-height: 260px; overflow-y: auto; scrollbar-gutter: stable; }
+.ep-list button { font-size: 12px; padding: 6px; min-height: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-list button.watched { color: var(--dim); border-color: #26303d; }
 .ep-list button.current { border-color: var(--accent2); color: var(--accent2); }
-.stream-list { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+/* 详情弹窗：选集棋盘不被下方地址诊断区挤压，也不因滚动条出现而改列宽 */
+.detail-body { scrollbar-gutter: stable; }
+.detail-body > * { flex: 0 0 auto; }
+.stream-list { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; max-height: 116px; overflow-y: auto; scrollbar-gutter: stable; }
 .stream-list button { text-align: left; font-size: 12px; word-break: break-all; }
 .player-body { padding: 0; background: #000; }
 #video { width: 100%; max-height: 76vh; background: #000; display: block; }
-/* 播放器下方不再放常驻详情行；短提示浮在画面上方且不吃鼠标事件，不遮挡原生控制条 */
+/* 短提示浮在画面上方且不吃鼠标事件，不遮挡自绘控制条 */
 .player-hint { position: absolute; top: 60px; left: 18px; z-index: 3; pointer-events: none; max-width: min(520px, 70%); padding: 6px 11px; font-size: 12px; color: var(--text); background: rgba(0,0,0,.72); border: 1px solid var(--line); border-radius: 6px; }
-.player-episodes { position: absolute; top: 56px; right: 12px; bottom: 76px; z-index: 5; width: min(300px, 62%); overflow-y: auto; background: rgba(14,18,26,.95); border: 1px solid var(--line); border-radius: 9px; padding: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; align-content: start; }
+.player-episodes { position: absolute; top: 56px; right: 12px; bottom: 58px; z-index: 5; width: min(300px, 62%); overflow-y: auto; background: rgba(14,18,26,.95); border: 1px solid var(--line); border-radius: 9px; padding: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; align-content: start; }
 .player-episodes .pe-head { grid-column: 1 / -1; font-size: 12px; color: var(--dim); }
 .player-episodes button { font-size: 12px; padding: 5px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-episodes button.on { border-color: var(--accent); color: var(--accent); }
 .player-body { position: relative; }
-/* 选集 / 下一集 / 网页全屏：贴在原生进度条那一行的小 icon，不吃拖动事件 */
-.player-tools { position: absolute; left: 0; right: 0; bottom: 38px; z-index: 4; display: flex; justify-content: flex-end; gap: 5px; padding: 0 12px; pointer-events: none; }
-.player-tools button.tool { pointer-events: auto; width: 24px; height: 24px; padding: 3px; display: flex; align-items: center; justify-content: center; line-height: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(8,10,14,.46); color: #e7ecf4; opacity: .62; }
+/* 自绘控制条占真实布局高度，视频与按钮不再互相挤压、不再和原生控件重叠 */
+.player-controls { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: rgba(8,10,14,.94); border-top: 1px solid var(--line); z-index: 4; }
+.player-controls .ctl { width: 26px; height: 26px; flex: 0 0 auto; padding: 3px; display: flex; align-items: center; justify-content: center; line-height: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(8,10,14,.46); color: #e7ecf4; opacity: .72; cursor: pointer; }
+.player-controls .ctl:hover, .player-controls .ctl:focus-visible { opacity: 1; border-color: var(--accent); }
+.player-controls svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.player-controls #btn-play .ico-pause { display: none; }
+.player-controls #btn-play.on .ico-play { display: none; }
+.player-controls #btn-play.on .ico-pause { display: block; }
+.player-controls #btn-mute.on { opacity: .5; }
+.player-controls input[type="range"] { accent-color: var(--accent); cursor: pointer; height: 18px; margin: 0; }
+.player-controls #seek { flex: 1 1 auto; min-width: 60px; }
+.player-controls #volume { flex: 0 0 auto; width: 70px; }
+.player-controls .time { flex: 0 0 auto; font-size: 11px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.player-tools { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+.player-tools button.tool { width: 24px; height: 24px; padding: 3px; display: flex; align-items: center; justify-content: center; line-height: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(8,10,14,.46); color: #e7ecf4; opacity: .62; }
 .player-tools button.tool:hover, .player-tools button.tool:focus-visible { opacity: 1; border-color: var(--accent); background: rgba(8,10,14,.85); }
 .player-tools svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .player-tools #btn-fullscreen .ico-out { display: none; }
@@ -156,4 +171,11 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
 #modal-player.cinema .player-body { flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 0; gap: 0; }
 #modal-player.cinema #video { flex: 1 1 auto; height: 100%; max-height: none; object-fit: contain; }
 #modal-player.cinema .player-hint { top: 68px; }
-#modal-player.cinema .player-episodes { top: 64px; }
+#modal-player.cinema .player-episodes { top: 64px; bottom: 58px; }
+#modal-player.cinema .player-controls { background: rgba(0,0,0,.78); }
+#modal-player.cinema #video { flex: 1 1 0; height: 0; min-height: 0; }
+@media (max-width: 620px) {
+  .player-controls { gap: 5px; padding: 7px 8px; }
+  .player-controls #volume { width: 46px; }
+  .player-controls #seek { min-width: 40px; }
+}

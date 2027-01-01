@@ -1547,6 +1547,78 @@ $('#btn-delete').addEventListener('click', () => {
   toast('已删除');
 });
 
+// ── 自绘播放器控制条 ─────────────────────────────────────────────────────────
+// 原生 <video controls> 是浏览器 shadow DOM，没法往里插按钮；改成一条自己的控制栏，
+// 播放/进度/音量与选集、下一集、网页全屏、浏览器全屏全在同一行，彼此不重叠。
+function bindPlayerControls() {
+  const video = $('#video');
+  const play = $('#btn-play'), seek = $('#seek'), vol = $('#volume'), mute = $('#btn-mute');
+  const now = $('#time-now'), dur = $('#time-dur'), nativeFs = $('#btn-native-fs');
+  let dragging = false;
+  const syncPlay = () => {
+    play.classList.toggle('on', !video.paused);
+    play.title = video.paused ? '播放' : '暂停';
+    play.setAttribute('aria-label', play.title);
+  };
+  const syncTime = () => {
+    const d = Number.isFinite(video.duration) ? video.duration : 0;
+    now.textContent = fmtTime(video.currentTime || 0);
+    dur.textContent = fmtTime(d);
+    if (!dragging) seek.value = d ? String(Math.round((video.currentTime || 0) / d * 1000)) : '0';
+  };
+  const syncVolume = () => {
+    const quiet = video.muted || video.volume === 0;
+    vol.value = String(quiet ? 0 : video.volume);
+    mute.classList.toggle('on', quiet);
+    mute.title = quiet ? '取消静音' : '静音';
+    mute.setAttribute('aria-label', mute.title);
+  };
+  const togglePlay = () => {
+    if (video.paused) {
+      const p = video.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } else video.pause();
+  };
+  for (const [ev, fn] of [['play', syncPlay], ['pause', syncPlay], ['timeupdate', syncTime],
+    ['loadedmetadata', syncTime], ['durationchange', syncTime], ['volumechange', syncVolume]]) {
+    video.addEventListener(ev, fn);
+  }
+  video.addEventListener('click', togglePlay);
+  play.addEventListener('click', togglePlay);
+  seek.addEventListener('pointerdown', () => { dragging = true; });
+  seek.addEventListener('change', () => { dragging = false; });
+  document.addEventListener('pointerup', () => { dragging = false; });
+  seek.addEventListener('input', () => {
+    const d = Number.isFinite(video.duration) ? video.duration : 0;
+    if (d) video.currentTime = Number(seek.value) / 1000 * d;
+  });
+  vol.addEventListener('input', () => {
+    video.volume = Number(vol.value);
+    video.muted = Number(vol.value) === 0;
+  });
+  mute.addEventListener('click', () => { video.muted = !video.muted; });
+  nativeFs.addEventListener('click', () => {
+    // 真全屏只由用户点这个按钮申请，进场铺满（enterCinema）绝不自动申请；
+    // fullscreenchange 会把浏览器全屏与网页全屏按钮的状态绑在一起。
+    if (document.fullscreenElement) leaveFullscreen();
+    else {
+      const p = $('#modal-player').requestFullscreen?.();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ($('#modal-player').classList.contains('hidden')) return;
+    // 焦点在控制条按钮/滑块上时交给控件自己处理，避免空格触发两次播放/暂停。
+    if (/^(?:BUTTON|INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) return;
+    if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
+    else if (e.key === 'ArrowRight') video.currentTime = Math.min(video.currentTime + 10, video.duration || 0);
+    else if (e.key === 'ArrowLeft') video.currentTime = Math.max(video.currentTime - 10, 0);
+    else if (e.key === 'm') video.muted = !video.muted;
+  });
+  syncPlay(); syncTime(); syncVolume();
+}
+
+bindPlayerControls();
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
 $('#btn-next-ep').addEventListener('click', () => playNext());
 $('#btn-player-episodes').addEventListener('click', () => togglePlayerEpisodes());
