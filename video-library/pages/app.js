@@ -107,19 +107,37 @@ function bridgeFetch(target, referer = '', timeout = BRIDGE_TIMEOUT) {
   });
 }
 // 脚本通知「正在开真实标签页过验证 / 已通过」：不再让页面在验证完成时还卡在超时错误上。
+const VERIFY_STATUS_TEXT = '正在等待浏览器验证（完成后自动重试）…';
+let verifyStatusShown = false, verifyStatusPrev = '';
+function clearVerifyStatus() {
+  const el = $('#ep-status');
+  // 只在还留着这句提示时才清，别抹掉期间更新的「第N集 · 已就绪 / 解析失败」。
+  if (verifyStatusShown && el?.textContent === VERIFY_STATUS_TEXT) epStatus(verifyStatusPrev || '');
+  verifyStatusShown = false;
+}
 function onBridgeStatus(d) {
   const phase = String(d.phase || '');
   if (phase === 'verifying') {
     bridgeVerifying = true;
     bridgeWarm = false;
     extendBridgeTimers(BRIDGE_VERIFY_TIMEOUT);
+    logEvent('bridge', `开始等浏览器验证（origin ${d.origin || '未知'}）`);
+    // 已经在看片时，这次验证多半是目录/下一集预取的后台任务，不要在详情里报「卡住」。
+    if (playCtx) return;
     if (!bridgeStatusShown) { bridgeStatusShown = true; toast('正在等待浏览器验证，完成后会自动重试'); }
-    if (!$('#modal-detail').classList.contains('hidden')) epStatus('正在等待浏览器验证（完成后自动重试）…');
+    if (!$('#modal-detail').classList.contains('hidden')) {
+      verifyStatusPrev = $('#ep-status').textContent;
+      verifyStatusShown = true;
+      epStatus(VERIFY_STATUS_TEXT);
+    }
     return;
   }
   if (phase !== 'ready' && phase !== 'failed') return;
   bridgeVerifying = false;
   bridgeStatusShown = false;
+  clearVerifyStatus();
+  logEvent('bridge', `浏览器验证${phase === 'ready' ? '完成' : '未完成'}${d.error ? `（${d.error}）` : ''}`,
+    phase === 'failed' ? 'warn' : 'info');
   if (phase === 'failed') {
     extendBridgeTimers(BRIDGE_FAST_TIMEOUT);
     toast('浏览器验证未完成，稍后可再试');
@@ -132,7 +150,8 @@ function onBridgeStatus(d) {
   if (f && Date.now() - f.at < 180000) retryAfterVerification(f);
 }
 function retryAfterVerification(f) {
-  toast('浏览器验证完成，正在自动重试');
+  logEvent('retry', '验证完成后自动重试之前超时的操作');
+  toast(playCtx ? '浏览器验证完成，后台请求已恢复' : '浏览器验证完成，正在自动重试');
   if (state.view === 'catalog' && !state.cards.length && !state.busy) { loadCatalog(); return; }
   if (f.epHref && state.detail && !playCtx && state.episode?.href === f.epHref) {
     loadEpisode(state.episode);
@@ -277,7 +296,63 @@ function saveFilter() {
 
 function templates() { return [settings.tpl, ...settings.fallbacks]; }
 
+/* ── 诊断日志：只留本页内存，用户主动导出，绝不上传 ──
+   记录桥/验证、抓取失败、选路、广告标记、解析与缓存结果，方便把一份 txt 交给排查。 */
+const LOG_LIMIT = 400;
+const logLines = [];
+function logEvent(kind, detail = '', level = 'info') {
+  const text = String(detail || '').slice(0, 500), at = Date.now();
+  const last = logLines[logLines.length - 1];
+  // 同一条消息在 1.5 秒内重复出现（例如抽屉反复重绘）只记一次，别把日志刷满。
+  if (last && last.kind === kind && last.detail === text && at - last.at < 1500) return;
+  logLines.push({ at, level, kind, detail: text });
+  if (logLines.length > LOG_LIMIT) logLines.splice(0, logLines.length - LOG_LIMIT);
+  renderLogView();
+}
+function logText(e) {
+  return `${new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })} [${e.level}] ${e.kind} · ${e.detail}`;
+}
+function renderLogView() {
+  const box = $('#log-view');
+  if (!box || $('#modal-settings').classList.contains('hidden')) return;
+  box.textContent = logLines.slice(-14).map(logText).join('\n') || '暂无日志';
+  box.scrollTop = box.scrollHeight;
+}
+function logExportText() {
+  const head = [
+    '视频工具箱 · Pages 版诊断日志',
+    `导出时间：${new Date().toISOString()}`,
+    `页面：${location.href}`,
+    `脚本桥：${bridgeVersion ? `已连接 v${bridgeVersion}` : '未检测到'}（需要工具箱 v3.35.50+）`,
+    `浏览器：${navigator.userAgent}`,
+    `设置：缓存上限 ${settings.cacheMB} MB · 播放代理 ${settings.playProxy ? '开' : '关'} · 自动最佳线路 ${settings.autoLine ? '开' : '关'}`,
+    `环境：${navigator.serviceWorker ? 'Service Worker 可用' : 'Service Worker 不可用'} · ${typeof caches !== 'undefined' ? 'Cache Storage 可用' : 'Cache Storage 不可用'}`,
+    `共 ${logLines.length} 条（环形上限 ${LOG_LIMIT} 条，刷新页面即清空；日志不上传、不进 Drive）`,
+    '──────────────────────────────────────────',
+  ];
+  return head.join('\n') + '\n' + logLines.map(logText).join('\n');
+}
+function logFileName() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `vtb-log-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.txt`;
+}
+function downloadLog() {
+  const url = URL.createObjectURL(new Blob([logExportText()], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = logFileName();
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('诊断日志已导出（只在本机，不上传）');
+}
+async function copyLog() {
+  try {
+    await navigator.clipboard.writeText(logExportText());
+    toast('诊断日志已复制，可直接粘贴给排查');
+  } catch { toast('复制失败，请点「导出日志」'); }
+}
+
 function toast(msg) {
+  logEvent('ui', msg);
   const el = $('#toast');
   el.textContent = msg;
   el.classList.remove('hidden');
@@ -364,6 +439,7 @@ async function fetchViaProxyRaw(target, referer = '') {
       return text;
     } catch (err) {
       errors.push(`用户脚本桥: ${err.message}`);
+      logEvent('bridge', `桥抓取失败 ${target}：${err.message}`, 'warn');
       window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
       // 验证期间超时的那一次要记下来：脚本发 ready 后自动重试，不用用户刷新或再点一次。
       if (bridgeVerifying || /无响应/.test(err.message)) {
@@ -382,7 +458,10 @@ async function fetchViaProxyRaw(target, referer = '') {
       if (!/<html|<!doctype/i.test(text)) throw new Error('响应不是页面');
       return text;
     } catch (err) {
-      errors.push(`${new URL(tpl).hostname}: ${err.message}`);
+      let host = tpl;
+      try { host = new URL(tpl).hostname; } catch { /* 坏模板也记下来 */ }
+      errors.push(`${host}: ${err.message}`);
+      logEvent('proxy', `${host}: ${err.message}（403/404 多为 WAF 拦截）`, 'warn');
     }
   }
   const hint = bridgeHost
@@ -551,6 +630,8 @@ async function runSegmentCache(plan, gen, token) {
   state.cache = { key: epKey, urls, complete: firstDone, label: label(), done: out.done, total: out.total,
     bytes: out.bytes, budget,
     note: out.stopped ? '已达上限' : out.failed ? `本集完（${out.failed} 片失败）` : '本集已缓冲完' };
+  logEvent('cache', `${label()} ${state.cache.note} · ${out.done}/${out.total} 片 · ${Math.round(out.bytes / 1024 / 1024)} MB`,
+    out.failed || out.stopped ? 'warn' : 'info');
   renderCacheMeter();
   // 本集缓冲完 → 如有下一集，先备好它的播放计划（片尾可直接无缝衔接），再接着缓存分片。
   const next = nextEpisode(plan.item, plan.ep);
@@ -587,6 +668,8 @@ async function runSegmentCache(plan, gen, token) {
   state.cache = { key: nextKey, urls: nextUrls, complete: nextDone,
     label: nextLabel, done: nextOut.done, total: nextOut.total, bytes: nextOut.bytes,
     budget, note: nextOut.stopped ? '已达上限' : nextOut.failed ? `下一集完（${nextOut.failed} 片失败）` : '下一集已缓冲完' };
+  logEvent('cache', `${nextLabel} ${state.cache.note} · ${nextOut.done}/${nextOut.total} 片 · ${Math.round(nextOut.bytes / 1024 / 1024)} MB`,
+    nextOut.failed || nextOut.stopped ? 'warn' : 'info');
   renderCacheMeter();
 }
 
@@ -678,6 +761,7 @@ async function loadCatalog(append = false) {
       if (!added && !state.catEnd) $('#cat-meta').textContent = `第 ${page} 页没有新影片，继续向下滚动`;
     }
   } catch (err) {
+    logEvent('catalog', `频道第 ${page} 页抓取失败：${err.message}`, 'warn');
     if (append) { state.catEnd = true; console.warn('追加下一页失败：', err.message); }
     else { state.cards = []; state.error = err.message; }
   } finally {
@@ -1302,6 +1386,33 @@ function syncLineBadge() {
   syncPlayerAdsButton();
 }
 // 换源与标记广告都收进播放器的「选集」抽屉：不用退出影片、不用回详情页。
+// 每条线路给一行简短介绍：有没有被标记广告、验证到的分辨率/带宽、测速与成功率。
+function lineIntro(name, item, ep) {
+  const p = linePrefs[lineKey(item, { ...ep, source: name })] || {};
+  const height = Number(p.height) || 0, bw = Number(p.bandwidth) || 0, ms = Number(p.ms) || 0;
+  const quality = height ? `${height}p${bw ? `（${Math.round(bw / 100000) / 10} Mbps）` : ''}`
+    : bw ? `${Math.round(bw / 100000) / 10} Mbps` : '画质未验证';
+  const speed = ms ? `${ms} ms` : '未测速';
+  const ads = p.ads === true ? '已标记有广告' : '无广告标记';
+  const rate = Number.isFinite(Number(p.okRate)) ? `成功率 ${Math.round(Number(p.okRate) * 100)}%` : '未验证可播';
+  return {
+    short: `${quality.replace(/（.*?）/, '')} · ${p.ads === true ? '有广告' : '无广告'}`,
+    full: `${name} 线 · ${quality} · ${speed} · ${ads} · ${rate}`,
+    ads: p.ads === true, quality, speed, rate,
+  };
+}
+function syncPlayerLineInfo(name = '') {
+  const box = $('#player-lines-info');
+  if (!box) return;
+  const item = playCtx?.item || state.detail;
+  const ep = playCtx?.ep || state.episode;
+  const cur = name || String(ep?.source || ep?.sid || state.source || '默认');
+  const info = lineIntro(cur, item, ep);
+  const auto = settings.autoLine ? ` · 自动最佳线路：开${state.lineChosenFor === item?.id ? `（已选 ${cur}）` : ''}` : '';
+  const tip = `${name ? '预备切换' : '当前线路'}：${info.full}${auto}；标记与验证都针对整条线路，点线路播当前同一集`;
+  box.textContent = tip;
+  box.title = tip;
+}
 function playerLineNames() {
   const item = playCtx?.item || state.detail;
   return [...new Set((item?.episodes || []).map((e) => e.source || '默认'))];
@@ -1320,13 +1431,23 @@ function renderPlayerSources() {
   box.appendChild(cap);
   for (const name of names) {
     const b = document.createElement('button');
-    b.textContent = name;
+    const info = lineIntro(name, item, ep);
+    b.textContent = `${name} · ${info.short}`;
     if (name === cur) b.classList.add('on');
-    if (linePrefs[lineKey(item, { ...ep, source: name })]?.ads) b.classList.add('ad-line');
-    b.title = `切到 ${name} 线路，播当前同一集（整条线路，不是单一一集）`;
+    if (info.ads) b.classList.add('ad-line');
+    b.title = `${info.full} · 点此播当前同一集（整条线路，不是单一一集）`;
+    b.addEventListener('mouseenter', () => syncPlayerLineInfo(name));
+    b.addEventListener('focus', () => syncPlayerLineInfo(name));
+    b.addEventListener('mouseleave', () => syncPlayerLineInfo());
+    b.addEventListener('blur', () => syncPlayerLineInfo());
     b.addEventListener('click', () => switchPlayerSource(name));
     box.appendChild(b);
   }
+  syncPlayerLineInfo();
+  logEvent('lines', `换源面板 ${names.length} 条线路：${names.map((n) => {
+    const i = lineIntro(n, item, ep);
+    return `${n}(${i.quality}${i.ads ? '/有广告' : ''})`;
+  }).join('、')}`);
 }
 async function switchPlayerSource(name) {
   const item = playCtx?.item || state.detail;
@@ -1338,6 +1459,7 @@ async function switchPlayerSource(name) {
   state.source = name;
   state.lineChosenFor = item.id; // 手动换源优先，别被后台测速立刻改回去
   state.lineChosen = lineKey(item, target);
+  logEvent('line', `换源 ${String(ep.source || ep.sid || '默认')} → ${name}（第${ep.ep}集，整条线路）`);
   renderEpisodes(); renderPlayerSources(); syncLineBadge();
   await loadEpisode(target);
   toast(`已换到 ${name} 线 · 同一集 ${ep.label || `第${ep.ep}集`}`);
@@ -1443,6 +1565,7 @@ function renderLineRanking(item, ranked) {
       linePrefs[r.key] = { ...(linePrefs[r.key] || {}), ads: !ads, name: r.name };
       saveLinePrefs();
       renderLineRanking(item, lineRanking(ranked));
+      renderPlayerSources();
       if (!ads && state.lineChosenFor === item.id) state.lineChosenFor = ''; // 下次选集重新选路
       toast(ads ? `已取消 ${r.name} 的广告标记` : `已把 ${r.name} 整条线路设为低优先度`);
     });
@@ -1477,6 +1600,7 @@ async function pickBestLine(item, ep) {
       state.lineChosenFor = item.id;
       state.lineChosen = winner.key;
       renderEpisodes(); renderPlayerEpisodes(); syncLineBadge();
+      logEvent('line', `整合线路选最佳 ${winner.name} · ${winner.label} · ${lineIntro(winner.name, item, ep).quality}`);
       playerHint(`已选最佳线路 ${winner.name} · ${winner.label}`, 3500);
     }
     return winner || null;
@@ -1560,13 +1684,15 @@ function measureLinesInBackground(item, ep) {
   state.lineBusy = true;
   measureLines(item, ep).then((ranked) => {
     const winner = ranked.find((r) => r.stream && r.score > 0);
-    if (!winner) return;
-    state.source = winner.ep.source || state.source;
-    state.lineChosenFor = item.id;
-    state.lineChosen = winner.key;
-    renderEpisodes(); renderPlayerEpisodes();
-    if (!playCtx) { syncLineBadge(); toast(`后台已选最佳线路 ${winner.name}`); }
-  }).catch((err) => console.warn('后台线路测速失败：', err.message))
+    if (winner) {
+      state.source = winner.ep.source || state.source;
+      state.lineChosenFor = item.id;
+      state.lineChosen = winner.key;
+      renderEpisodes(); renderPlayerEpisodes();
+      if (!playCtx) { syncLineBadge(); toast(`后台已选最佳线路 ${winner.name}`); }
+    }
+    logEvent('line', `后台测速完成，最佳 ${winner?.name || '无'} · ${lineIntro(winner?.name || '', item, ep).quality}`);
+  }).catch((err) => { logEvent('line', `后台线路测速失败：${err.message}`, 'warn'); console.warn('后台线路测速失败：', err.message); })
     .finally(() => { state.lineBusy = false; });
 }
 
@@ -1612,6 +1738,7 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
     if (autoPlay) play(plan.item, plan.ep, plan.best, plan);
     return plan;
   } catch (err) {
+    logEvent('episode', `${ep.label || `第${ep.ep}集`} 解析失败：${err.message}`, 'warn');
     if (run !== probeRun) return null;
     box.replaceChildren();
     epStatus(`${ep.label || `第${ep.ep}集`} · 解析失败：${err.message}`);
@@ -1747,6 +1874,7 @@ function onVideoError() {
   onPlaybackError(v.error ? `视频错误 ${v.error.code}` : '视频加载失败');
 }
 function onPlaybackError(msg) {
+  logEvent('play', `播放出错 ${msg}，尝试本集其它线路`, 'warn');
   const ctx = playCtx;
   if (!ctx) return;
   const pool = ctx.plan?.streams || [];
@@ -1917,6 +2045,7 @@ syncAutoLineButton();
 syncLineBadge();
 syncDiagnostics();
 renderCacheMeter();
+logEvent('init', 'Pages 版已加载');
 // 播放器内直接标记广告：作用于「整条线路」，不是单一一集；标记后立刻重新自动选路。
 async function toggleLineAds() {
   const ep = playCtx?.ep || state.episode;
@@ -1929,6 +2058,7 @@ async function toggleLineAds() {
   linePrefs[key] = { ...pref, ads: !ads, name };
   saveLinePrefs();
   state.lineChosenFor = '';
+  logEvent('ads', `${ads ? '取消' : '标记'} ${name} 整条线路有广告`);
   syncLineBadge();
   renderPlayerEpisodes();
   toast(ads
@@ -1945,6 +2075,13 @@ async function toggleLineAds() {
 }
 $('#btn-line-ads').addEventListener('click', () => toggleLineAds());
 $('#btn-player-ads').addEventListener('click', () => toggleLineAds());
+$('#btn-log-export').addEventListener('click', () => downloadLog());
+$('#btn-log-copy').addEventListener('click', () => copyLog());
+$('#btn-log-clear').addEventListener('click', () => {
+  logLines.length = 0;
+  logEvent('log', '日志已手动清空');
+  renderLogView();
+});
 $('#btn-line-auto').addEventListener('click', () => {
   settings.autoLine = !settings.autoLine;
   saveSettings();
@@ -1995,7 +2132,7 @@ $('#btn-settings').addEventListener('click', () => {
   $('#set-playproxy').checked = settings.playProxy;
   $('#set-cachemb').value = String(settings.cacheMB);
   $('#set-result').classList.add('hidden');
-  renderSyncInfo(); refreshCacheUsage(); refreshCachedBadges();
+  renderSyncInfo(); refreshCacheUsage(); refreshCachedBadges(); renderLogView();
   modal('#modal-settings', true);
 });
 $('#set-test').addEventListener('click', async () => {

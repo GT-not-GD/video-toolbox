@@ -78,6 +78,7 @@ const state = {
   cache: null, cacheTracks: new Map(),
 };
 const ctx = {
+  logEvent: () => {},
   console, URL, String, Number, Object, Array, Set, Map, Promise, Error, JSON, Math, Date,
   document: { createElement: () => new El('div') }, $,
   localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
@@ -100,10 +101,12 @@ assert.equal(drawer.children[0].classList.contains('pe-head'), true);
 assert.deepEqual(drawer.children.slice(1, 5), [meter, done, lines, ads], '固定行要原样保留');
 assert.equal(drawer.children.length, 5 + 3, '3 集按钮 + 4 个固定行 + 表头');
 assert.equal(lines.children.length, 3, '换源：标题 + GX + FB');
-assert.equal(lines.children[1].textContent, 'GX');
+assert.equal(lines.children[1].textContent, 'GX · 画质未验证 · 无广告');
+assert.match(lines.children[1].title, /画质未验证.*整条线路/);
 assert.equal(lines.children[1].classList.contains('on'), true, '当前线路高亮');
 assert.match(ads.textContent, /标记 GX 线有广告/);
 assert.match(ads.title, /整条线路/);
+assert.match($('#player-lines-info').textContent, /当前线路：GX 线/);
 assert.equal(drawer.children[5].dataset.cacheKey, 'lib-7:GX:1');
 assert.equal(drawer.children[6].dataset.cacheKey, 'lib-7:GX:2');
 

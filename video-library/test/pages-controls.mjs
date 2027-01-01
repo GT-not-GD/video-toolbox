@@ -70,6 +70,7 @@ const document = {
 };
 const timers = [];
 const ctx = {
+  logEvent: () => {},
   $: (sel) => els.get(String(sel).replace('#', '')),
   document,
   leaveFullscreen: () => { leaveCalls++; },

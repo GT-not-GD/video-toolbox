@@ -30,6 +30,7 @@ const lines = [
 const item = { id: 'lib-7', title: '测试片', episodes: lines };
 const linePrefs = { '7:GX': { ads: true }, '7:FB': { okRate: 0.9, ms: 120 } };
 const ctx = {
+  logEvent: () => {},
   console, Error, String, Number, Object, Array, Math, Promise, Date, JSON,
   document: { createElement: () => new El() }, $,
   settings: { autoLine: true },

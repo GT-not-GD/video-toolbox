@@ -88,6 +88,14 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 现在脚本模块 Q 在 `autoTab()` 开页和成功/失败时分别 `postMessage({kind:'status',phase:'verifying'|'ready'|'failed'})`。页面的 `onBridgeStatus()` 收到 `verifying` 会用 `extendBridgeTimers(BRIDGE_VERIFY_TIMEOUT = 90000)` 把在途请求的超时延长、提示「正在等待浏览器验证，完成后会自动重试」；收到 `ready` 就置 `bridgeWarm = true`，并调用 `retryAfterVerification()` 把此前因验证超时失败的操作自动重跑一次：目录页没卡片就重新 `loadCatalog()`，详情里失败的那一集（记录 `epHref` 且尚未起播）就重新 `loadEpisode()`。所以验证通过后会自己接着走，不需要刷新或再点一次；`fetchViaProxyRaw()` 在验证期间超时时还会记下 `verifyFailed`，只有它才会触发自动重试。刚验证完的 20 秒是宽限期（`bridgeGraceUntil`），新请求给 45 秒而不是 12 秒，因为脚本侧的 GM 8 秒 + 接力 8 秒可能刚好占满快超时；宽限期过后仍是「暖桥 12 秒快失败」。若验证预算耗尽，脚本发 `failed`，页面把在途超时收回 12 秒并提示稍后再试，不会挂 90 秒。
 
+## 播放器内的线路简介、验证状态与诊断日志
+
+**换线路时有简单介绍**：`选集` 抽屉的 `#player-lines` 每个按钮不只写线路名，还带 `1080p · 无广告` / `480p · 有广告` 这样的短标签；鼠标移上去或键盘聚焦时，下面 `#player-lines-info` 一行给出「当前线路/预备切换：GX 线 · 1080p（8 Mbps）· 220 ms · 无广告标记 · 成功率 65% · 自动最佳线路：开」，完整文字也在 `title` 里。数据来自 `linePrefs`（`siteId:source` 的整条线路偏好），由 `measureLines()` 严格探活、量测耗时和读主清单分辨率/带宽后写入；没测过的线路会老实写「画质未验证 · 未测速 · 未验证可播」，不会编一个分辨率。开着「自动最佳线路」时后台测速结束会 `renderPlayerEpisodes()` 刷新这些介绍，标记/取消广告也会立刻刷新。这一行固定 32px 高、可横向滚动，173 集棋盘不受影响。
+
+**「正在等待浏览器验证」不再在看片时出现**：这句 `#ep-status` 旧行为任何 `verifying` 都写，验证完成后也不清，于是一边在影院态看片、一边详情页还挂着「等待验证」。现在 `onBridgeStatus()` 检测到 `playCtx`（已有画面在播）就只记日志、不弹 toast、不写详情状态；`ready`/`failed` 时 `clearVerifyStatus()` 只在状态行仍是那句提示时恢复之前的内容（如「第1集 · 已就绪 · GX线」），期间更新过的「解析失败」等状态不会被抹掉。看片期间的验证多半是目录/下一集预取的后台任务，没必要扰民。
+
+**可以导出日志**：`代理设置` 底部有「诊断日志」区，`<pre id="log-view">` 显示最近 14 条，旁边「导出日志 / 复制日志 / 清空日志」。`logEvent(kind, detail, level)` 是 400 条环形内存缓冲（刷新即清空，**不写 localStorage、不进 Drive、不上传**），记录：验证开始/完成/失败、桥抓取与代理模板失败（含 WAF 403/404 提示）、频道/选集解析失败、换源与广告标记、后台测速/最佳线路、播放错误换线路、每集缓冲完毕与失败片数、UI toast。导出为 `vtb-log-YYYYMMDD-HHMMSS.txt`，开头有时间、页面地址、脚本桥版本、浏览器 UA、缓存上限/播放代理/自动线路设置与 SW/Cache Storage 可用性，随后是带时间戳的逐条事件。**日志里可能有影片站 URL（抓取失败会带目标地址），导出是你自己点、下载到本机，交给排查前可自行删减。** 这样出问题不用再靠截图猜，回一份 txt 就能看出卡在哪一步。
+
 ## 详情保持简单：诊断折叠
 
 详情弹窗默认只显示封面、两行简介、线路切换、`173 集` 这样的简短集数、选集棋盘，以及一行 `#ep-status` 状态（如「第172集 · 已就绪 · GX线」）。线路评分与地址诊断收在 `#diagnostics` 里，点「诊断」才展开；线路行是单行省略号、完整评分放 `title`，地址行只写「线路 · 可用」，完整 m3u8 放 `title`。这一来不会因为几行长长的诊断文字把选集棋盘挤变形，也不会让整块详情滚来滚去。「整合线路 · 测速选最佳」会自动展开诊断看结果，之后再点「收起诊断」即可。
@@ -131,6 +139,8 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 全站滚动条是 6px 细条、透明轨道、滑块平时隐形，滚动/悬停时淡入（`bindScrollbarHints()` 临时加 `.scrolling` 约 700ms）。注意 Chrome 121+ 只要标准属性 `scrollbar-width`/`scrollbar-color` 非 `auto` 就会**忽略** `::-webkit-scrollbar-*` 伪类、画出系统默认的白色滚动条，所以标准属性只放在 `@supports (-moz-appearance: none)`（Firefox）里，Chrome 走 WebKit 伪类；v3.35.50 修掉了「还是白白一条」。
 
+播放器里换源按钮的简介（分辨率/带宽、测速、成功率、广告标记）来自同一份 `linePrefs`，需要数字时开「自动最佳线路」或点「整合线路 · 测速选最佳」；详见「播放器内的线路简介、验证状态与诊断日志」。
+
 播放器里也能直接标记：控制条显示「线路 X（有广告）」徽标与 `#btn-line-ads` 按钮，标题写明当前线路，选集抽屉头写明线路名与广告状态；抽屉里另有一枚带文字的 `#btn-player-ads`（「标记 X 线有广告（整条线路）」/「取消 …」），不用去找控制条上会自动隐藏的小 icon。**换源同样在播放器里完成**：抽屉的 `#player-lines` 一行列出所有线路，当前线路高亮、被标记广告的线路显示为橙色，点另一条就 `switchPlayerSource()` 把 `state.source`/`lineChosenFor` 设好并 `loadEpisode()` 播**当前同一集**的该线路地址（不是回到第 1 集、也不是只改默认线路），手动换源优先于后台测速。这一行可横向滚动，固定 32px 高，不会把 173 集的棋盘压扁。点广告按钮标记的是**整条线路**（按 `siteId:source` 存偏好），不是单一一集；开启「自动最佳线路」时标记后会立刻重新评估并切到同一集的更佳线路，取消标记则恢复这条线路的优先级。全站滚动条统一为 6px 细条、平时隐形，滚动/悬停时才淡入（`bindScrollbarHints()` 给滚动元素临时加 `.scrolling`），Firefox 走 `scrollbar-color`。
 
 ## 数据与隐私
@@ -143,11 +153,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 17 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存
+npm test                      # 18 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
-`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-player-lines-cache.mjs` 用真源码 + 假 DOM 验证抽屉内换源播同一集、整线广告标记可切换、缓存账本按 Cache Storage 真实条目给出「已缓冲完哪几集」并在淘汰后撤销标记；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
+`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-player-lines-cache.mjs` 用真源码 + 假 DOM 验证抽屉内换源播同一集、整线广告标记可切换、缓存账本按 Cache Storage 真实条目给出「已缓冲完哪几集」并在淘汰后撤销标记；`test/pages-log.mjs` 把日志模块、桥状态段与换源简介段的**真源码**放进 vm，验证分辨率/广告简介、看片时不写「正在等待浏览器验证」、验证完成/失败恢复集状态，以及日志环形上限、视图、导出/复制的环境头与内容；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
 
 `index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 

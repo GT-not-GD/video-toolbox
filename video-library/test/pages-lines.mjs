@@ -78,6 +78,7 @@ const streamOf = (e) => ({ type: 'm3u8', source: '本集播放器', current: tru
 let resolveCalls = 0;
 const resolvedHrefs = [];
 const ctx = {
+  logEvent: () => {},
   console, URL, Uint8Array, TextDecoder, Date, Error, JSON, Math, Number, Object, String, Array, Set, Map, Promise,
   setTimeout: (fn) => { fn(); return 0; }, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
   document, $, localStorage,

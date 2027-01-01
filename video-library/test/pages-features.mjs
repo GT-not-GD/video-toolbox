@@ -28,6 +28,7 @@ const assetUrl = (target, referer = '') =>
 let calls = [];
 let rules = [];
 const ctx = {
+  logEvent: () => {},
   console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
   PROBE_TIMEOUT: 6000,
   assetUrl,
