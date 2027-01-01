@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.48
+// @version      3.35.49
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1408,7 +1408,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.48';
+    : '3.35.49';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11343,10 +11343,10 @@ return IndexedLedger;
     var QUEUE = 'vtb_bridge_jobs_v1';
     var SYNC_NOW = 'vtb_bridge_sync_now_v1';
     var MAX_TEXT = 3 * 1024 * 1024;
-    var GM_TIMEOUT = 12000;
-    var RELAY_TIMEOUT = 12000;
+    var GM_TIMEOUT = 8000;
+    var RELAY_TIMEOUT = 8000;
     var PEER_TTL = 90000;
-    var AUTOTAB_GAP = 20000;
+    var AUTOTAB_GAP = 5000;
     var AUTOTAB_VERIFY_MS = 45000; // 后台标签页完成 Cloudflare 验证的总预算（背景标签页会被限速）
     var OP_SCHEMA = 'vtb-sync-snapshot-v1';
     var PROG_SCHEMA = 'vtb-progress-snapshot-v1';
@@ -11429,7 +11429,7 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.48'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.49'));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
@@ -11501,25 +11501,36 @@ return IndexedLedger;
           });
       }
       return attempt().then(
-        function (out) { closeTab(); return out; },
+        function (out) { closeTab(); return { href: u.href, out: out }; },
         function (e) { closeTab(); throw e; }
       );
+    }
+    /* 同域名只跑一条「验证 + 接力」链：8 条线路/大量并发请求共用一次浏览器验证，
+       不会出现 N 个请求各开一次标签页、各等 45 秒再集体超时的 404 风暴。
+       只共享验证过程，不共享别的请求的 HTML —— 每个请求仍按自己的 URL 取内容。 */
+    var warmups = {};
+    function verifyOnce(u, e) {
+      var k = u.origin;
+      if (warmups[k]) return warmups[k];
+      var p = autoTab(u).catch(function (t) {
+        // 防重开窗口内已有验证标签页在跑：等它就绪后用自己的 URL 再接力一次。
+        if (!/后台标签页刚开过/.test(String(t && t.message || t))) throw t;
+        return waitForPeer(u, Date.now() + AUTOTAB_VERIFY_MS).then(function () { return relayFetch(u); })
+          .then(function (out) { return { href: u.href, out: out }; });
+      });
+      warmups[k] = p;
+      var clear = function () { if (warmups[k] === p) delete warmups[k]; };
+      p.then(clear, clear);
+      return p.catch(function (t) { throw Error(String(e && e.message || e) + ' → ' + String(t && t.message || t)); });
     }
     function fetchWithFallbacks(u, referer) {
       return gmFetch(u.href, referer)
         .catch(function () { return relayFetch(u); })
         .catch(function (e) {
-          return autoTab(u).catch(function (t) {
-            // 同域名已有验证标签页在跑（20 秒防重开）：等它就绪后，用本任务自己的 URL 再接力，
-            // 不复用别的请求的 HTML，避免串页/串集；也不要因此直接掉到会被 WAF 挡的公共代理。
-            if (/后台标签页刚开过/.test(String(t && t.message || t))) {
-              return waitForPeer(u, Date.now() + AUTOTAB_VERIFY_MS)
-                .then(function () { return relayFetch(u); })
-                .catch(function (w) {
-                  throw Error(String(e && e.message || e) + ' → ' + String(t && t.message || t) + ' → ' + String(w && w.message || w));
-                });
-            }
-            throw Error(String(e && e.message || e) + ' → ' + String(t && t.message || t));
+          return verifyOnce(u, e).then(function (warm) {
+            // 触发验证的那个请求直接用验证产物；别的请求重跑 GM/接力取自己的 URL。
+            if (warm && warm.href === u.href) return warm.out;
+            return gmFetch(u.href, referer).catch(function () { return relayFetch(u); });
           });
         });
     }
@@ -11685,7 +11696,7 @@ return IndexedLedger;
       heartbeat();
       try { win.addEventListener('load', heartbeat); } catch (_) {}
       try { if (document.addEventListener) document.addEventListener('DOMContentLoaded', heartbeat); } catch (_) {}
-      setInterval(heartbeat, 5000);
+      setInterval(heartbeat, 2000);
       if (typeof GM_addValueChangeListener === 'function') {
         function drainJobs() {
           if (!pageReady()) return; // 验证页不接任务，也不写「失败」结果把链路提前判死。
@@ -11745,7 +11756,7 @@ return IndexedLedger;
         // 验证通过后浏览器会重新加载站点页：新文档主动清一次挂起的任务，别等下一次队列变更。
         drainJobs();
         try { win.addEventListener('load', drainJobs); } catch (_) {}
-        setInterval(drainJobs, 4000);
+        setInterval(drainJobs, 1000);
         // 网页写进 v1 池/进度快照后立刻唤醒站点同步，不必等 60 秒轮询。
         GM_addValueChangeListener(SYNC_NOW, function (_k, _old, v, remote) {
           if (!remote || !v || typeof v !== 'object') return;

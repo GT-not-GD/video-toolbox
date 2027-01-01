@@ -286,25 +286,27 @@ assert.match(app, /未确认 · 页面脚本/);
 assert.match(app, /脚本地址第\$\{parsed\.ep\}条/);
 assert.match(app, /\$\{passed \? '可用' : '探活失败'\}/);
 assert.match(app, /b\.title = `\[\$\{s\.type\.toUpperCase\(\)\}\] \$\{s\.url\}`/);
-assert.match(app, /BRIDGE_TIMEOUT = 75000/);
+assert.match(app, /BRIDGE_TIMEOUT = 45000/);
+assert.match(app, /BRIDGE_FAST_TIMEOUT = 12000/);
 assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');
 assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404 必须给出可操作的诊断');
 
-// 7. 抓播放页 HTML 的真实失败路径：桥失败 → 重 ping 重试 → 代理 403/404 → 给出可操作诊断。
+// 7. 抓播放页 HTML：桥单飞验证、失败立即报错不喷公共代理；同 URL 并发合并成一次。
 {
-  const fStart = app.indexOf('// 影片站 HTML 被 WAF');
+  const fStart = app.indexOf('// 同一 URL 的并发');
   const fEnd = app.indexOf('function assetUrl', fStart);
   assert.ok(fStart > 0 && fEnd > fStart, '未找到 fetchViaProxy 源码');
   const pings = [];
-  let bridgeCalls = 0, proxyCalls = 0, bridgeSucceedsOn = 0;
+  let bridgeCalls = 0, proxyCalls = 0, bridgeSucceedsOn = 0, delay = 0;
   const fctx = {
-    URL, Error, String, Array, Object, Promise, AbortSignal,
-    BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 75000,
+    URL, Error, String, Array, Object, Promise, AbortSignal, Map,
+    BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 45000, BRIDGE_FAST_TIMEOUT: 12000,
     BRIDGE_HOSTS: [/^(?:www\.)?gqc2\.top$/i],
-    bridgeVersion: 1,
+    bridgeVersion: 1, bridgeWarm: false, htmlPending: new Map(),
     window: { postMessage: (m) => pings.push(m) },
     bridgeFetch: async () => {
       bridgeCalls++;
+      if (delay) await new Promise((r) => setTimeout(r, delay));
       if (bridgeSucceedsOn && bridgeCalls === bridgeSucceedsOn) return '<!doctype html><html>播放页</html>';
       throw Error('用户脚本桥无响应');
     },
@@ -319,21 +321,24 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   const target = 'https://gqc2.top/bofang/102611-6-1.html';
   await assert.rejects(() => fetchViaProxy(target, 'https://gqc2.top/'), (err) => {
     assert.match(err.message, /影片站页面抓取失败/);
-    assert.match(err.message, /工具箱 v3\.35\.48\+ 已启用后刷新本页/);
+    assert.match(err.message, /工具箱 v3\.35\.49\+/);
     assert.match(err.message, /代理的 403\/404 是 WAF 拦截，不是地址失效/);
-    assert.match(err.message, /用户脚本桥（重试）/);
-    assert.match(err.message, /HTTP 404/);
+    assert.match(err.message, /用户脚本桥:/);
+    assert.doesNotMatch(err.message, /HTTP 404/, '桥在时不该再打必被 WAF 拦的公共代理');
     return true;
   });
-  assert.equal(bridgeCalls, 2, '桥失败后要重试一次');
-  assert.equal(pings.length, 1, '重试前要重新 ping 桥');
+  assert.equal(bridgeCalls, 1, '不再重复打两次桥');
+  assert.equal(pings.length, 1, '桥失败后重新 ping');
   assert.equal(pings[0].kind, 'ping');
-  assert.equal(proxyCalls, 2, '桥不通才回落代理模板');
+  assert.equal(proxyCalls, 0, '桥在却失败时不回落代理模板');
 
-  // 桥在第二轮恢复时直接返回页面，不再产生 404 噪声。
-  bridgeCalls = 0; proxyCalls = 0; bridgeSucceedsOn = 2;
-  assert.equal(await fetchViaProxy(target, 'https://gqc2.top/'), '<!doctype html><html>播放页</html>');
+  // 桥恢复后直接返回页面，且同 URL 并发只走一次桥。
+  bridgeCalls = 0; proxyCalls = 0; bridgeSucceedsOn = 1; delay = 20;
+  const both = await Promise.all([fetchViaProxy(target, 'https://gqc2.top/'), fetchViaProxy(target, 'https://gqc2.top/')]);
+  assert.deepEqual(both, ['<!doctype html><html>播放页</html>', '<!doctype html><html>播放页</html>']);
+  assert.equal(bridgeCalls, 1, '同 URL 并发合并成一次');
   assert.equal(proxyCalls, 0);
+  assert.equal(fctx.bridgeWarm, true, '成功后走快速超时');
 }
 
 console.log('Pages 选集身份通过：整剧播放列表不当成本集线路、每集解析出自己的地址、错页与旧缓存不串集');
