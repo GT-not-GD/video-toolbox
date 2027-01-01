@@ -68,7 +68,7 @@ async function handle(u, e) {
     .replace('{referer}', encodeURIComponent(referer || target.origin + '/'));
   let res;
   try {
-    res = await fetch(upstream, { redirect: 'follow', signal: AbortSignal.timeout(25000) });
+    res = await fetch(upstream, { redirect: 'follow', signal: AbortSignal.timeout(12000) });
   } catch (err) {
     return new Response(`代理请求失败：${err.message}`, { status: 502, headers: { 'Access-Control-Allow-Origin': '*' } });
   }

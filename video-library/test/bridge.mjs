@@ -16,9 +16,9 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.48$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.49$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.48';/);
+assert.match(source, /: '3\.35\.49';/);
 assert.match(source, /function closeNow\(/);
 assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
@@ -39,9 +39,11 @@ assert.match(bridgeCode, /var AUTOTAB_VERIFY_MS = 45000;/);
 assert.match(bridgeCode, /function pageReady\(\)/);
 assert.match(bridgeCode, /function drainJobs\(\)/);
 assert.match(bridgeCode, /function attempt\(\)/);
-assert.match(bridgeCode, /var AUTOTAB_GAP = 20000;/);
+assert.match(bridgeCode, /var AUTOTAB_GAP = 5000;/);
 assert.match(bridgeCode, /function closeTab\(\)/);
-assert.match(bridgeCode, /function \(out\) \{ closeTab\(\); return out; \}/);
+assert.match(bridgeCode, /function \(out\) \{ closeTab\(\); return \{ href: u\.href, out: out \}; \}/);
+assert.match(bridgeCode, /function verifyOnce\(/);
+assert.match(bridgeCode, /var warmups = \{\}/);
 assert.match(app, /async function openContinue/);
 assert.match(app, /function episodeStats/);
 assert.match(app, /async function probeStream/);
@@ -260,6 +262,38 @@ class Harness {
   assert.equal(res.ok, true, res.error);
   assert.equal(h.opened.length, 0, '防重开窗口内不该再开第二个验证标签页');
   assert.ok(siteTab.win.location.pathname === other);
+}
+
+// 场景二之六：并发多个不同 URL 只共用一次验证标签页，且各自回传自己的 HTML（不串页）。
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  const challenge = '<!doctype html><html><head><title>Just a moment...</title></head><body>'
+    + 'checking your browser cdn-cgi/challenge ' + 'x'.repeat(200) + '</body></html>';
+  const paths = ['/vodshow/dongman--hits---------.html', '/bofang/7-1-1.html', '/bofang/7-1-2.html'];
+  let verifyTab = null;
+  h.onOpen = (url) => {
+    verifyTab = h.tab({ host: 'gqc2.top', pathname: new URL(url).pathname, site: 'gqc', gmXhr,
+      html: challenge,
+      fetchImpl: async (u) => ({ ok: true, status: 200, text: async () =>
+        `<!doctype html><html><body>${'<a href="/neirong/102611.html">x</a>'.repeat(8)}<b>${u}</b></body></html>` }) });
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  paths.forEach((path, i) => h.send(pages,
+    { __vtbBridge: 1, kind: 'req', id: `v${i}`, url: `https://gqc2.top${path}` }));
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(h.opened.length, 1, '同域名并发只开一个验证标签页');
+  assert.deepEqual(h.closed, [], '验证未完成不能关页');
+  verifyTab.document.documentElement.outerHTML = HTML;
+  for (const fn of verifyTab.handlers.load || []) fn();
+  await h.waitFor(() => paths.every((_, i) => pages.posted.some((m) => m.kind === 'res' && m.id === `v${i}`)), 6000);
+  paths.forEach((path, i) => {
+    const res = pages.posted.find((m) => m.kind === 'res' && m.id === `v${i}`);
+    assert.equal(res.ok, true, res.error);
+    assert.match(res.text, /neirong/);
+    if (i > 0) assert.match(res.text, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), '每个请求只能拿到自己 URL 的内容');
+  });
+  assert.equal(h.closed.length, 1, '验证结束后只关自己开的那一页');
 }
 
 // 场景三：白名单外域名直接拒绝，不会被当任意代理用

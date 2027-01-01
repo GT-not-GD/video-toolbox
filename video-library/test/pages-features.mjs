@@ -236,7 +236,12 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   // Chrome 121+ 见到标准 scrollbar-width/color 就会忽略 ::-webkit-scrollbar-*，标准属性必须只在 Firefox 生效。
   assert.match(css, /@supports \(-moz-appearance: none\)/);
   assert.doesNotMatch(css, /^\* \{ scrollbar-width: thin; \}$/m);
-  assert.match(app, /BRIDGE_TIMEOUT = 75000/);
+  assert.match(app, /BRIDGE_TIMEOUT = 45000/);
+  assert.match(app, /BRIDGE_FAST_TIMEOUT = 12000/);
+  assert.match(app, /function measureLinesInBackground/);
+  assert.match(app, /function guessLineEpisode/);
+  assert.match(app, /\{ probe: false \}/, '起播关键路径不做严格分片探活');
+  assert.match(app, /function fetchViaProxyRaw/);
   // 详情精简：诊断可折叠、集数短文案、地址只在 title 里；缓存进度与上限可见。
   assert.match(html, /id="btn-diagnostics"/);
   assert.match(html, /id="ep-status"/);

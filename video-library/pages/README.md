@@ -6,7 +6,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 | 服务端版做的事 | Pages 版怎么做的 |
 | --- | --- |
-| 抓两站 HTML | **用户脚本桥**（工具箱 v3.35.48+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取；403 时让同站标签页回传已渲染 DOM 或用它自己的 `fetch` 接力，都没有就后台开一个真实标签页完成浏览器验证；最后才回落 CORS 代理模板 |
+| 抓两站 HTML | **用户脚本桥**（工具箱 v3.35.49+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取；403 时让同站标签页回传已渲染 DOM 或用它自己的 `fetch` 接力，都没有就后台开一个真实标签页完成浏览器验证；最后才回落 CORS 代理模板 |
 | HLS 代理 + m3u8 改写 + Referer | `sw.js`（Service Worker）拦截 `__vtb__/asset`，取上游并把分片/子列表/`#EXT-X-KEY URI` 改写成同域地址；hls.js 1.7.4 从 `vendor/hls.min.js` 本地加载 |
 | `data/library.json` 与导出恢复 | `localStorage` 的 `vtb_library_v1` + **Google Drive 自动同步**（同一条用户脚本桥，复用工具箱已有的 `drive.file` 授权） |
 
@@ -17,7 +17,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 ## 启动与验证
 
 1. 打开 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`（Pages 从 `main` 根目录发布，推上去后约 1 分钟生效），检查默认停在「发现」页。浏览器需 Chrome / Edge 等支持 Service Worker 的 HTTPS 环境；页面不再显示状态栏文案。
-2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.48+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。
+2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.49+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。
 3. 点「代理设置」→「测试代理」。检查第一行是 `✓ 用户脚本桥 → 共青春影院列表 N 字节，含影片链接`；后面 `✓ 主机名 → HTTP 200, N 字节` 是代理模板的探针（本仓库 README）。第一行不通时按下面「抓取通道与代理模板」排查。
 4. 回「发现」页，等列表出现。检查 `已追加到第 1 / 762 页 · 共 36569 个影片 · 已加载 N 部` 这类计数；向下滚动到底会自动追加下一页，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则页面会写明失败原因。列表页用懒加载属性放封面，`catalog.js` 的 `pickCover()` 会读 `data-original`、`data-src`、背景图 `url(...)`；点开详情时用 `og:image` 回填卡片封面。
 5. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，检查卡片跟着换并从第 1 页重新无限追加；点「暂时恢复屏蔽」检查被屏蔽的影片带琥珀描边回来，点卡片上的「解除屏蔽」撤销，刷新后恢复隐藏。
@@ -52,9 +52,9 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 ## 抓取通道与代理模板
 
-`fetchViaProxy()` 的顺序：目标域名在两站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由同站标签页先试着回传当前页面 DOM，再用 `win.fetch(..., {credentials:'include'})` 与 GM 出口接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，12 秒超时）。全都不行时 `GM_openInTab` 后台开一个真实标签页，让浏览器自己完成 Cloudflare 验证，脚本只取现成 DOM，不去解挑战；同一域名 20 秒内只开一次。v3.35.47 起 `tab.close()` 只关**自己开的**这个验证标签页，不动用户已开的站点标签页。
+`fetchViaProxy()` 的顺序：目标域名在两站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由同站标签页先试着回传当前页面 DOM，再用 `win.fetch(..., {credentials:'include'})` 与 GM 出口接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，8 秒超时）。全都不行时 `GM_openInTab` 后台开一个真实标签页，让浏览器自己完成 Cloudflare 验证，脚本只取现成 DOM，不去解挑战；同一域名 5 秒内只开一次，且 v3.35.49 起由 `verifyOnce()` 让并发请求共用**一次**验证。v3.35.47 起 `tab.close()` 只关**自己开的**这个验证标签页，不动用户已开的站点标签页。
 
-**验证标签页为什么曾经「太快关掉」（v3.35.48 修复）**：Cloudflare 验证页和站点同一个域名，模块 Q 在 `@run-at document-start` 就会执行，旧版立刻写心跳，Pages 以为标签页已就绪 → 接力拿到验证页 HTML 判失败 → 马上 `close()`，此时验证还没做完；同域名 20 秒防重开又挡住下一次尝试，于是桥一直不通、回落公共代理全 403/404，看起来就是「全部又 404 了」。背景标签页还会被浏览器限速，旧的 15 秒等待也太短。现在站点标签页用 `pageReady()`（`htmlLike(document.documentElement.outerHTML)`）判定：**只有站点 DOM 真出现**才写心跳、才接队列任务；验证页既不写心跳也不写「失败」结果。`waitForPeer()` / `autoTab()` 有 45 秒验证预算并不断重试接力，只有拿到内容或预算耗尽才关标签页；页面重新加载后 `drainJobs()` 会主动清挂起任务，不必等下一次队列变更。防重开窗口内到达的其它请求不会炸开第二个标签页，而是等就绪后**用自己的 URL** 再接力一次（不复用别的请求 HTML，避免串页/串集）。桥超时同步放宽到 75 秒。GM 返回的 Cloudflare 验证页会被 `htmlLike()` 判为无效并转入接力。所以桥不通时先确认：工具箱已更新到 v3.35.48+、本页刷新过、并开着该站标签页。
+**验证标签页为什么曾经「太快关掉」（v3.35.48 修复）**：Cloudflare 验证页和站点同一个域名，模块 Q 在 `@run-at document-start` 就会执行，旧版立刻写心跳，Pages 以为标签页已就绪 → 接力拿到验证页 HTML 判失败 → 马上 `close()`，此时验证还没做完；同域名 20 秒防重开又挡住下一次尝试，于是桥一直不通、回落公共代理全 403/404，看起来就是「全部又 404 了」。背景标签页还会被浏览器限速，旧的 15 秒等待也太短。现在站点标签页用 `pageReady()`（`htmlLike(document.documentElement.outerHTML)`）判定：**只有站点 DOM 真出现**才写心跳、才接队列任务；验证页既不写心跳也不写「失败」结果。`waitForPeer()` / `autoTab()` 有 45 秒验证预算并不断重试接力，只有拿到内容或预算耗尽才关标签页；页面重新加载后 `drainJobs()` 会主动清挂起任务，不必等下一次队列变更。防重开窗口内到达的其它请求不会炸开第二个标签页，而是等就绪后**用自己的 URL** 再接力一次（不复用别的请求 HTML，避免串页/串集）。桥超时从 30 秒放宽到 75 秒（v3.35.48），v3.35.49 收敛为首个请求 45 秒、之后 12 秒。GM 返回的 Cloudflare 验证页会被 `htmlLike()` 判为无效并转入接力。所以桥不通时先确认：工具箱已更新到 v3.35.49+、本页刷新过、并开着该站标签页。
 
 模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。默认 `https://api.allorigins.win/raw?url={url}`，备用 `https://corsproxy.io/?url={url}` 与 `https://api.codetabs.com/v1/proxy?quest={url}`。公共代理不转发 Referer、会限流、常被目标站或代理自身拦截；2026-12-31 实测三个公共代理对共青春影院的 HTML 全不通，所以别指望它们做主通道。
 
@@ -74,7 +74,13 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 播放列表的写法不止「第NN集$地址#…」：还支持 `$$$` 分隔的多线路、没有集号标签的纯地址列表、`[{name:"第17集",url:"…"}]` 结构化数组，以及**普通脚本里一整个 m3u8 地址数组**（用户实测「页面候选 172 条」就属于这种，数组顺序即集号顺序）。**没有集号标签时，MacCMS 的 `nid` 就是列表里的第几条**，`resolvePlayPage()` 会按位置取本集（要求列表从第 1 条连续，或 `pageEp`/下集链接旁证），不会因为「没找到该集条目」而让每一集都解析失败；普通脚本必须长得像一份列表才收，避免把播放器配置里的单条地址误认成「列表第 1 条」。若提取器没能认出数组，客户端还有一层兜底：候选顺序 + 选集列表数量吻合（或 `pageEp`/下集链接旁证）时按 `nid` 取第 N 条，地址行标注「脚本地址第N条」；页面只有唯一一条不属于列表的地址时允许当「未确认 · 页面脚本」使用。仍然无解时，错误信息会带上「播放列表 N 条/带集号 M 条/按顺序 K 条，页面候选 X 条，框架 Y 个」的诊断数量，便于回报。
 
-另外要分清两种「404」：如果报错是 `影片站页面抓取失败：…（代理的 403/404 是 WAF 拦截，不是地址失效）`，那是**抓播放页 HTML** 的用户脚本桥没通、回落的 CORS 代理/Worker 被 WAF 挡了，跟 m3u8 地址无关。此时打开一个共青春影院标签页、确认工具箱 v3.35.48+ 已启用并刷新本页即可；`fetchViaProxy()` 会先重 ping 桥再重试一次，桥的超时也从 30 秒放宽到 75 秒，容纳 GM→接力→后台标签页等验证（最长 45 秒）→再接力整条链。代理的 403/404 结果只写进诊断，不再伪装成「地址失效」。
+另外要分清两种「404」：如果报错是 `影片站页面抓取失败：…（代理的 403/404 是 WAF 拦截，不是地址失效）`，那是**抓播放页 HTML** 的浏览器验证没过，跟 m3u8 地址无关。v3.35.49 起桥在却失败时**不再回落必被 WAF 拦的 CORS 代理**（以前会喷一串 403/404 并拖几十秒），只重 ping 一次桥并给出可操作提示；打开一个共青春影院标签页、确认工具箱 v3.35.49+ 已启用并刷新本页即可。
+
+## 为什么慢 / 怎么变快（v3.35.49）
+
+1. **验证单飞**：模块 Q 的 `verifyOnce()` 按 `origin` 记忆一条「GM → 同站接力 → 后台验证标签页」链。同一域名的并发请求共享这次验证，只共享验证过程，**每个请求仍按自己的 URL 取内容**（不串页/串集）。心跳 2 秒、任务清理 1 秒，GM/接力超时 8 秒，防重开窗口 5 秒，验证预算仍 45 秒（背景标签页会被限速）。
+2. **网页快点开**：`cloudSync()` 延后 4 秒，云端同步不与首屏目录 / 首次验证 / 起播抢同一条桥。
+3. **快拿权限、快开视频**：`fetchViaProxy()` 把同 URL 并发/短时重复请求合并成一次；首个桥请求给 45 秒容纳一次验证，之后一律 12 秒快速失败。`loadEpisode()` 不再 `await pickBestLine()` 等 8 条线路测速（就是那句「正在验证各线路是否可播 / 测速 / 读清晰度…」卡住的原因）：`guessLineEpisode()` 用已有评分立即挑一条起播，`measureLinesInBackground()` 后台测速（最多 4 条、并发 2、`PROBE_TIMEOUT` 3.5 秒），结果只影响后续选集；`resolveAndProbe(ep, {probe:false})` 在起播关键路径只做串集身份校验，跳过会打公共代理的严格分片探活。公共代理超时 20 → 8 秒，SW 上游 25 → 12 秒。
 
 ## 详情保持简单：诊断折叠
 
@@ -115,7 +121,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 - 「自动最佳线路」开关写进 `settings.autoLine`：开启后本片第一次选集跑一次评估并锁定最佳线路，之后所有入口（详情选集、续看、下一集、片尾预取）都沿用这条线路的同一集号，不必每集重打所有播放页。手动「用这条」也能直接切换。
 - 评分面板与广告标记目前只存本浏览器（不进 Drive 快照）；清晰度只能读主清单声明的带宽/分辨率，无法判断实际编码质量或片中广告。
 
-全站滚动条是 6px 细条、透明轨道、滑块平时隐形，滚动/悬停时淡入（`bindScrollbarHints()` 临时加 `.scrolling` 约 700ms）。注意 Chrome 121+ 只要标准属性 `scrollbar-width`/`scrollbar-color` 非 `auto` 就会**忽略** `::-webkit-scrollbar-*` 伪类、画出系统默认的白色滚动条，所以标准属性只放在 `@supports (-moz-appearance: none)`（Firefox）里，Chrome 走 WebKit 伪类；v3.35.48 修掉了「还是白白一条」。
+全站滚动条是 6px 细条、透明轨道、滑块平时隐形，滚动/悬停时淡入（`bindScrollbarHints()` 临时加 `.scrolling` 约 700ms）。注意 Chrome 121+ 只要标准属性 `scrollbar-width`/`scrollbar-color` 非 `auto` 就会**忽略** `::-webkit-scrollbar-*` 伪类、画出系统默认的白色滚动条，所以标准属性只放在 `@supports (-moz-appearance: none)`（Firefox）里，Chrome 走 WebKit 伪类；v3.35.49 修掉了「还是白白一条」。
 
 播放器里也能直接标记：控制条显示「线路 X（有广告）」徽标与 `#btn-line-ads` 按钮，标题写明当前线路，选集抽屉头写明线路名与广告状态。点广告按钮标记的是**整条线路**（按 `siteId:source` 存偏好），不是单一一集；开启「自动最佳线路」时标记后会立刻重新评估并切到同一集的更佳线路，取消标记则恢复这条线路的优先级。全站滚动条统一为 6px 细条、平时隐形，滚动/悬停时才淡入（`bindScrollbarHints()` 给滚动元素临时加 `.scrolling`），Firefox 走 `scrollbar-color`。
 
@@ -129,11 +135,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 14 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲
+npm test                      # 15 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
-`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
+`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
 
 `index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 

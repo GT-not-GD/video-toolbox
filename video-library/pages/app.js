@@ -12,13 +12,16 @@ const FILTER_KEY = 'vtb_catalog_v1';
 const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
 const BRIDGE_TAG = '__vtbBridge';
-const BRIDGE_TIMEOUT = 75000; // gmFetch→接力→后台标签页等 Cloudflare 验证（最长 45 秒）→再接力
+const BRIDGE_TIMEOUT = 45000; // 首个请求容纳一次浏览器验证（脚本侧同域名单飞）
+const BRIDGE_FAST_TIMEOUT = 12000; // 验证过之后的正常请求，慢就是不通，别拖着玩家
+let bridgeWarm = false;
+const htmlPending = new Map();
 const SYNC_TIMEOUT = 90000;
 const SYNC_KEY = 'vtb_sync_v1';
 const SYNC_INTERVAL = 60000;
 const SYNC_DEBOUNCE = 4000;
 const SYNC_MIN_GAP = 30000;
-const PROBE_TIMEOUT = 6000, PROBE_CONCURRENCY = 3, PROGRESS_SYNC_GAP = 30000;
+const PROBE_TIMEOUT = 3500, PROBE_CONCURRENCY = 3, PROGRESS_SYNC_GAP = 30000;
 const NEXT_LEAD = 60; // 距片尾 60 秒就开始在后台解析并预缓冲下一集
 const BRIDGE_HOSTS = [
   /^(?:www\.)?gqc2\.top$/i,
@@ -36,7 +39,7 @@ const state = {
   catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
  lineBusy: false, lineChosenFor: '', lineChosen: '',
-  showDiagnostics: false, cache: null,
+  showDiagnostics: false, cache: null, lineMeasureFor: '',
 };
 let cacheToken = 0;
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
@@ -50,7 +53,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.48+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.49+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -157,8 +160,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    setSyncStatus('失败', '未检测到视频工具箱 v3.35.48+ 的同步桥');
-    if (manual) toast('未检测到视频工具箱 v3.35.48+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.49+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.49+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -294,25 +297,34 @@ function proxyHref(target, tpl, referer) {
     .replace('{referer}', encodeURIComponent(referer || new URL(target).origin + '/'));
 }
 
-// 影片站 HTML 被 WAF 挡机房 IP：只有用户脚本桥能取，公共代理/Worker 一律 403/404。
-// 桥不通时别把那串 404 当「地址失效」，要说清该做什么，并先重 ping + 重试一次桥。
+// 同一 URL 的并发/短时重复请求合并成一次，别让 8 条线路把桥打成一堆重复的验证和接力。
 async function fetchViaProxy(target, referer = '') {
+  const key = `${target}|${referer}`;
+  if (htmlPending.has(key)) return htmlPending.get(key);
+  const p = fetchViaProxyRaw(target, referer).finally(() => htmlPending.delete(key));
+  htmlPending.set(key, p);
+  return p;
+}
+// 影片站 HTML 被 WAF 挡机房 IP：只有用户脚本桥能取，公共代理/Worker 一律 403/404。
+// 桥在却失败时直接报错，不再拿一串必被 WAF 拦的 404 当「地址失效」。
+async function fetchViaProxyRaw(target, referer = '') {
   const errors = [];
   let bridgeHost = false;
   try { bridgeHost = BRIDGE_HOSTS.some((re) => re.test(new URL(target).hostname)); } catch { /* 非白名单域名直接走代理模板 */ }
   if (bridgeVersion && bridgeHost) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
-      try {
-        return await bridgeFetch(target, referer, attempt ? BRIDGE_TIMEOUT / 2 : BRIDGE_TIMEOUT);
-      } catch (err) {
-        errors.push(`用户脚本桥${attempt ? '（重试）' : ''}: ${err.message}`);
-      }
+    try {
+      const text = await bridgeFetch(target, referer, bridgeWarm ? BRIDGE_FAST_TIMEOUT : BRIDGE_TIMEOUT);
+      bridgeWarm = true;
+      return text;
+    } catch (err) {
+      errors.push(`用户脚本桥: ${err.message}`);
+      window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
+      throw new Error(`影片站页面抓取失败：工具箱 v3.35.49+ 已启用的话，等浏览器验证完成再重试（公共代理的 403/404 是 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
     }
   }
   for (const tpl of templates()) {
     try {
-      const res = await fetch(proxyHref(target, tpl, referer), { signal: AbortSignal.timeout(20000) });
+      const res = await fetch(proxyHref(target, tpl, referer), { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = decodeBody(await res.arrayBuffer(), res.headers.get('content-type'));
       if (text.length < 100) throw new Error('响应过短，可能被代理拦截');
@@ -323,7 +335,7 @@ async function fetchViaProxy(target, referer = '') {
     }
   }
   const hint = bridgeHost
-    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.48+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
+    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.49+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
     : '抓取通道全部失败';
   throw new Error(`${hint} → ${errors.join(' | ')}`);
 }
@@ -427,7 +439,7 @@ async function runSegmentCache(plan, gen, token) {
   if (!next || out.stopped) return;
   let nextPlan = state.nextPlan && state.nextPlan.ep.ep === next.ep ? state.nextPlan : null;
   if (!nextPlan) {
-    try { nextPlan = await resolveAndProbe(next, plan.item); } catch { return; }
+    try { nextPlan = await resolveAndProbe(next, plan.item, { probe: false }); } catch { return; }
   }
   if (!alive() || !nextPlan?.best) return;
   if (!state.nextPlan || state.nextPlan.ep.ep !== next.ep) {
@@ -1158,7 +1170,7 @@ function syncLineBadge() {
   btn.setAttribute('aria-label', btn.title);
 }
 const LINE_PREFS_KEY = 'vtb_line_prefs_v1';
-const LINE_LIMIT = 8;
+const LINE_LIMIT = 4; // 后台测速最多看 4 条，别让 8 条线路把桥打满
 let linePrefs = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(LINE_PREFS_KEY) || '{}');
@@ -1191,7 +1203,7 @@ function lineRanking(rows, prefs = linePrefs) {
 // 并发抓各线路本集的播放页（每页仍只解出一个地址），再逐条严格探活。
 async function measureLines(item, ep) {
   const lines = (item?.episodes || []).filter((e) => e.ep === ep?.ep).slice(0, LINE_LIMIT);
-  const rows = await mapLimit(lines, 3, async (e) => {
+  const rows = await mapLimit(lines, 2, async (e) => {
     const key = lineKey(item, e);
     const row = { key, name: String(e.source || e.sid || '默认'), ep: e, cls: 'bad', label: '', stream: null };
     try {
@@ -1283,7 +1295,7 @@ async function pickBestLine(item, ep) {
   } finally { state.lineBusy = false; }
 }
 
-async function resolveAndProbe(ep, item = state.detail) {
+async function resolveAndProbe(ep, item = state.detail, { probe = true } = {}) {
   if (!item || !ep) return null;
   const out = await resolveEpisode(item, ep.href);
   // 播放器给的「下集」链接若在所选集之前，说明桥/缓存回传了别的集，宁可报错也不播错集。
@@ -1300,7 +1312,11 @@ async function resolveAndProbe(ep, item = state.detail) {
     const owner = streamOwners.get(s.url);
     return !owner || owner === ep.href;
   });
-  const results = await mapLimit(streams, PROBE_CONCURRENCY, (s) => probeStream(s, ep.href));
+  // 起播的关键路径只做身份校验，不做会在公共代理上卡住的严格分片探活；
+  // 后台预取仍可 probe:true，诊断区则由后台补跑。
+  const results = probe
+    ? await mapLimit(streams, PROBE_CONCURRENCY, (s) => probeStream(s, ep.href))
+    : streams.map(() => ({ cls: 'untested', label: '未探活（直接起播）' }));
   const usable = streams.map((s, i) => ({ s, r: results[i] || {} }))
     .filter((x) => x.r.cls === 'ok' || x.r.cls === 'untested');
   const best = (usable.find((x) => x.s.current) || usable[0])?.s || null;
@@ -1337,6 +1353,35 @@ function renderStreamList(plan) {
   syncDiagnostics();
 }
 
+// 起播优先：自动线路不再等 8 条线路全量测速。先用已有评分立刻挑一条开播，
+// 测速评分放到后台，结果只影响之后的选择，不打断正在看的一集。
+function guessLineEpisode(item, ep) {
+  const same = (item?.episodes || []).filter((e) => e.ep === ep.ep);
+  if (!same.length) return ep;
+  const score = (e) => {
+    const p = linePrefs[lineKey(item, e)] || {};
+    const rate = Number.isFinite(Number(p.okRate)) ? Number(p.okRate) : 0.5;
+    return (p.ads === true ? -1000 : 0) + rate * 60 - (Number(p.ms) || 0) / 100
+      + (Number(p.height) || 0) / 200 + ((e.source || '默认') === (state.source || '默认') ? 5 : 0);
+  };
+  return same.slice().sort((a, b) => score(b) - score(a))[0] || ep;
+}
+function measureLinesInBackground(item, ep) {
+  if (state.lineBusy || state.lineMeasureFor === item.id) return;
+  state.lineMeasureFor = item.id;
+  state.lineBusy = true;
+  measureLines(item, ep).then((ranked) => {
+    const winner = ranked.find((r) => r.stream && r.score > 0);
+    if (!winner) return;
+    state.source = winner.ep.source || state.source;
+    state.lineChosenFor = item.id;
+    state.lineChosen = winner.key;
+    renderEpisodes(); renderPlayerEpisodes();
+    if (!playCtx) { syncLineBadge(); toast(`后台已选最佳线路 ${winner.name}`); }
+  }).catch((err) => console.warn('后台线路测速失败：', err.message))
+    .finally(() => { state.lineBusy = false; });
+}
+
 async function loadEpisode(ref, { autoPlay = true } = {}) {
   const item = state.detail;
   let ep = findEpisode(item, ref);
@@ -1344,11 +1389,11 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
     toast('选集失败：这一集没有对应的播放链接，可点「重新解析选集」');
     return null;
   }
-  // 「整合线路」开启时，只在本片第一次选集验证全部线路并切到最佳那一条；之后沿用，
-  // 下一集 / 片尾预取都走这条统一路线，不必每集重新打一遍所有线路的播放页。
-  if (settings.autoLine && !state.lineBusy && state.lineChosenFor !== item.id) {
-    const winner = await pickBestLine(item, ep);
-    if (winner?.ep) ep = findEpisode(item, { ep: ep.ep, source: winner.ep.source || '默认' }) || ep;
+  // 「整合线路」开启时：先用已有评分挑一条立刻起播，全量测速放后台；
+  // 测完后续选集/下一集/预取都沿用最佳线路，不必每集重打所有播放页。
+  if (settings.autoLine && state.lineChosenFor !== item.id) {
+    ep = guessLineEpisode(item, ep);
+    measureLinesInBackground(item, ep);
   } else if (settings.autoLine && state.lineChosenFor === item.id) {
     // 已整合为一条路线：任何入口（详情选集、续看、下一集）都沿用最佳线路的同一集号。
     ep = findEpisode(item, { ep: ep.ep, source: state.source }) || ep;
@@ -1368,7 +1413,7 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
   box.innerHTML = `<span class="dim">正在解析${esc(ep.label || `第 ${ep.ep} 集`)}的播放地址…</span>`;
   epStatus(`正在解析 ${ep.label || `第${ep.ep}集`}…`);
   try {
-    const plan = await resolveAndProbe(ep);
+    const plan = await resolveAndProbe(ep, undefined, { probe: false });
     if (run !== probeRun) return null;
     renderStreamList(plan);
     epStatus(`${ep.label || `第${ep.ep}集`} · ${plan.best ? '已就绪' : '没有可用线路'} · ${ep.source || ep.sid || '默认'}线`);
@@ -1543,7 +1588,7 @@ async function prefetchNext() {
   const gen = playCtx.gen;
   state.prefetching = true;
   try {
-    const plan = await resolveAndProbe(next, playCtx.item);
+    const plan = await resolveAndProbe(next, playCtx.item, { probe: false });
     if (!playCtx || playCtx.gen !== gen || !plan?.best) { state.nextFailed = Date.now(); return; }
     warmNext(plan);
     state.nextPlan = plan;
@@ -1777,7 +1822,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.48+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.49+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }
@@ -2061,5 +2106,6 @@ window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
 setTimeout(() => bridgeReadyResolve(), 1200);
 await bridgeReady;
 switchView('catalog');
-cloudSync();
+// 云端同步不与首屏目录 / 首次验证 / 起播抢同一条桥，稍后再跑。
+setTimeout(() => cloudSync(), 4000);
 setInterval(() => cloudSync(), SYNC_INTERVAL);
