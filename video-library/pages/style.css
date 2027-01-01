@@ -123,9 +123,21 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .diagnostics .line-ranking { border-top: 0; padding-top: 0; max-height: 130px; }
 .diagnostics .stream-list { border-top: 0; padding-top: 0; }
 /* 播放器内的缓存进度：右上角小条，不与标题、提示或控制条重叠 */
-/* 缓存进度收进播放器「选集」抽屉，不再浮在画面上 */
-.player-episodes .cache-meter { grid-column: 1 / -1; position: static; max-width: none; padding: 0 0 4px; font-size: 11px; color: var(--dim); background: none; border: 0; border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 缓存进度收进播放器「选集」抽屉，不再浮在画面上；换源/广告标记/已缓冲集也都在抽屉里 */
+.player-episodes .pe-fixed { grid-column: 1 / -1; }
+.player-episodes .cache-meter { position: static; max-width: none; padding: 0 0 4px; font-size: 11px; color: var(--dim); background: none; border: 0; border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-episodes .cache-bar { margin-top: 3px; }
+.player-episodes .pe-cache-done { font-size: 11px; line-height: 1.35; color: var(--accent2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-episodes .pe-lines { display: flex; align-items: center; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+.player-episodes .pe-lines::-webkit-scrollbar { display: none; }
+.player-episodes .pe-lines .pe-caption { flex: 0 0 auto; font-size: 11px; color: var(--dim); }
+.player-episodes .pe-lines button { flex: 0 0 auto; padding: 3px 7px; min-height: 26px; font-size: 11px; }
+.player-episodes .pe-lines button.on { border-color: var(--accent); color: var(--accent); }
+.player-episodes .pe-lines button.ad-line { color: #e0a24a; }
+.player-episodes .pe-ads { justify-self: start; padding: 3px 8px; min-height: 26px; font-size: 11px; color: var(--dim); }
+.player-episodes .pe-ads.on { border-color: #e0a24a; color: #e0a24a; }
+.player-episodes button.cached { border-color: var(--accent2); color: var(--accent2); }
+.player-episodes button.caching { border-style: dashed; border-color: var(--dim); }
 .cache-bar { height: 3px; margin-top: 5px; background: #2a3342; border-radius: 3px; overflow: hidden; }
 .cache-bar > i { display: block; height: 100%; width: 0; background: var(--accent2); transition: width .3s ease; }
 @media (max-width: 620px) { .player-hint { max-width: 42%; } }

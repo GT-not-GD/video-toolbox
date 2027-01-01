@@ -106,7 +106,10 @@
       <video id="video" playsinline></video>
       <div id="player-hint" class="player-hint hidden"></div>
       <div id="player-episodes" class="player-episodes hidden">
-        <div id="cache-meter" class="cache-meter"><span class="cache-label">分片预缓冲 · 等待本集清单</span><div class="cache-bar"><i></i></div></div>
+        <div id="cache-meter" class="cache-meter pe-fixed"><span class="cache-label">分片预缓冲 · 等待本集清单</span><div class="cache-bar"><i></i></div></div>
+        <div id="cache-done" class="pe-cache-done pe-fixed">已缓冲完：暂无（整集缓冲完会在这里列出）</div>
+        <div id="player-lines" class="pe-lines pe-fixed" aria-label="换源"></div>
+        <button id="btn-player-ads" class="pe-ads pe-fixed" type="button" title="标记当前线路有广告（整条线路，不是单一一集）">标记这条线路有广告</button>
       </div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
       <div class="player-controls" id="player-controls" aria-label="播放控制">

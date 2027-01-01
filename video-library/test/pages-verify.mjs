@@ -77,8 +77,9 @@ fire({ kind: 'status', phase: 'ready' });
 assert.equal(episodeCalls, 1, '要自动重试同一集');
 
 // 5. 缓存进度确实收进「选集」抽屉，不再浮在画面上。
-assert.match(html, /id="player-episodes" class="player-episodes hidden">\s*<div id="cache-meter"/);
-assert.match(css, /\.player-episodes \.cache-meter \{ grid-column: 1 \/ -1; position: static/);
+assert.match(html, /id="player-episodes" class="player-episodes hidden">\s*<div id="cache-meter" class="cache-meter pe-fixed"/);
+assert.match(css, /\.player-episodes \.pe-fixed \{ grid-column: 1 \/ -1; \}/);
+assert.match(css, /\.player-episodes \.cache-meter \{ position: static/);
 assert.doesNotMatch(css, /#modal-player\.cinema \.cache-meter/);
 assert.match(app, /function onBridgeStatus/);
 assert.match(app, /function retryAfterVerification/);
