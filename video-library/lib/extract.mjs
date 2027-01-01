@@ -154,7 +154,7 @@ function playlistEntries(strs, base, requireList = false) {
     const list = [];
     mediaCandidates(rest, base, list, '播放列表');
     if (!list.length) queryMedia(rest, base, list, '播放列表');
-    return list.find((x) => isMedia(x.url)) || null;
+    return list.filter((x) => isMedia(x.url));
   };
   for (const raw of strs) {
     for (const block of String(raw).replace(/\\\//g, '/').split(/\${3}/)) {
@@ -164,13 +164,21 @@ function playlistEntries(strs, base, requireList = false) {
       if (requireList && !/\${3}/.test(String(raw)) && parts.length < 2
         && !parts.some((q) => /\d+\s*(?:集|话|期|ep)/i.test(q.split('$')[0] || ''))) continue;
       for (const part of parts) {
-        const hit = mediaOf(part);
-        if (!hit || seen.has(hit.url)) continue;
-        seen.add(hit.url);
-        pos++;
+        // 一个片段里可能就是整份地址数组（没有「第NN集$」标签，也没有 # 分隔）：
+        // 每条地址都按顺序落成一条播放列表项，顺序号即 MacCMS 的 nid。
+        const hits = mediaOf(part);
         const label = part.split('$')[0] || '';
         const em = /(\d+)\s*(?:集|话|期|ep)/i.exec(label) || /^\s*(\d{1,4})\s*$/.exec(label);
-        out.push({ pos, label, ep: em ? Number(em[1]) : pos, url: hit.url, type: hit.type, explicit: !!em });
+        for (const hit of hits) {
+          if (seen.has(hit.url)) continue;
+          seen.add(hit.url);
+          pos++;
+          // 片段里有多条地址时，标签里的集号不足以给每条归属，一律按位置算。
+          out.push({
+            pos, label, ep: em && hits.length === 1 ? Number(em[1]) : pos,
+            url: hit.url, type: hit.type, explicit: !!em && hits.length === 1,
+          });
+        }
       }
     }
   }
