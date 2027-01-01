@@ -233,6 +233,10 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /function bindScrollbarHints/);
   assert.match(css, /controls-hidden \.player-controls/);
   assert.match(css, /\*::-webkit-scrollbar \{ width: 6px/);
+  // Chrome 121+ 见到标准 scrollbar-width/color 就会忽略 ::-webkit-scrollbar-*，标准属性必须只在 Firefox 生效。
+  assert.match(css, /@supports \(-moz-appearance: none\)/);
+  assert.doesNotMatch(css, /^\* \{ scrollbar-width: thin; \}$/m);
+  assert.match(app, /BRIDGE_TIMEOUT = 75000/);
   assert.match(css, /\.scrolling::-webkit-scrollbar-thumb/);
   assert.doesNotMatch(html, /id="detail-tags"|id="btn-save-detail"|标签（逗号分隔）/);
   assert.doesNotMatch(app, /#detail-tags|btn-save-detail/);
