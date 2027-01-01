@@ -16,9 +16,9 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.45$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.46$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.45';/);
+assert.match(source, /: '3\.35\.46';/);
 assert.match(source, /function closeNow\(/);
 assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
@@ -34,6 +34,9 @@ assert.match(bridgeCode, /respond\(dom, 200, 'dom'\)/);
 assert.match(bridgeCode, /async function syncBlock/);
 assert.match(bridgeCode, /async function syncProgress/);
 assert.match(bridgeCode, /VTB_BLACKLIST\.syncNow/);
+assert.match(bridgeCode, /if \(!htmlLike\(t\)\) return null;/);
+assert.match(bridgeCode, /if \(\+\+n >= 30\) return reject\(Error\('后台标签页未就绪'\)\);/);
+assert.match(bridgeCode, /var AUTOTAB_GAP = 20000;/);
 assert.match(app, /async function openContinue/);
 assert.match(app, /function episodeStats/);
 assert.match(app, /async function probeStream/);
@@ -125,6 +128,22 @@ class Harness {
   assert.equal(res.id, 'a1');
   assert.equal(res.ok, true);
   assert.match(res.text, /\/neirong\/102611\.html/);
+}
+
+// 场景一之二：GM 200 但返回 Cloudflare 验证页 → 不能当播放页 HTML，交给同站标签页接力
+{
+  const h = new Harness();
+  const challenge = '<!doctype html><html><head><title>Just a moment...</title></head><body>'
+    + 'checking your browser cdn-cgi/challenge ' + 'x'.repeat(200) + '</body></html>';
+  const gmXhr = (o) => o.onload({ status: 200, responseText: challenge });
+  h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc', gmXhr });
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(pages, { __vtbBridge: 1, kind: 'req', id: 'a2', url: 'https://gqc2.top/bofang/102611-6-1.html' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'res' && m.id === 'a2'));
+  const res = pages.posted.find((m) => m.kind === 'res' && m.id === 'a2');
+  assert.equal(res.ok, true, res.error);
+  assert.match(res.text, /neirong/);
+  assert.doesNotMatch(res.text, /Just a moment/);
 }
 
 // 场景二：GM 403 → 同站标签页接力（页面自己的 fetch，带 cookie）

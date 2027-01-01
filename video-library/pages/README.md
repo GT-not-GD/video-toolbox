@@ -6,7 +6,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 | 服务端版做的事 | Pages 版怎么做的 |
 | --- | --- |
-| 抓两站 HTML | **用户脚本桥**（工具箱 v3.35.45+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取；403 时让同站标签页回传已渲染 DOM 或用它自己的 `fetch` 接力，都没有就后台开一个真实标签页完成浏览器验证；最后才回落 CORS 代理模板 |
+| 抓两站 HTML | **用户脚本桥**（工具箱 v3.35.46+ 的模块 Q）：`GM_xmlhttpRequest` 从浏览器出口取；403 时让同站标签页回传已渲染 DOM 或用它自己的 `fetch` 接力，都没有就后台开一个真实标签页完成浏览器验证；最后才回落 CORS 代理模板 |
 | HLS 代理 + m3u8 改写 + Referer | `sw.js`（Service Worker）拦截 `__vtb__/asset`，取上游并把分片/子列表/`#EXT-X-KEY URI` 改写成同域地址；hls.js 1.7.4 从 `vendor/hls.min.js` 本地加载 |
 | `data/library.json` 与导出恢复 | `localStorage` 的 `vtb_library_v1` + **Google Drive 自动同步**（同一条用户脚本桥，复用工具箱已有的 `drive.file` 授权） |
 
@@ -17,7 +17,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 ## 启动与验证
 
 1. 打开 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`（Pages 从 `main` 根目录发布，推上去后约 1 分钟生效），检查默认停在「发现」页。浏览器需 Chrome / Edge 等支持 Service Worker 的 HTTPS 环境；页面不再显示状态栏文案。
-2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.45+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。
+2. 确认已安装/更新 [视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js) 到 **v3.35.46+**（设置抽屉「诊断」里看脚本版本），然后刷新本页。
 3. 点「代理设置」→「测试代理」。检查第一行是 `✓ 用户脚本桥 → 共青春影院列表 N 字节，含影片链接`；后面 `✓ 主机名 → HTTP 200, N 字节` 是代理模板的探针（本仓库 README）。第一行不通时按下面「抓取通道与代理模板」排查。
 4. 回「发现」页，等列表出现。检查 `已追加到第 1 / 762 页 · 共 36569 个影片 · 已加载 N 部` 这类计数；向下滚动到底会自动追加下一页，卡片有封面、片名、角标（如 `2023更新至196集`）；没有则页面会写明失败原因。列表页用懒加载属性放封面，`catalog.js` 的 `pickCover()` 会读 `data-original`、`data-src`、背景图 `url(...)`；点开详情时用 `og:image` 回填卡片封面。
 5. 换频道（动漫/电影/连续剧/综艺/短剧）、排序（人气/时间/评分）、类型/地区/年代，检查卡片跟着换并从第 1 页重新无限追加；点「暂时恢复屏蔽」检查被屏蔽的影片带琥珀描边回来，点卡片上的「解除屏蔽」撤销，刷新后恢复隐藏。
@@ -52,7 +52,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 ## 抓取通道与代理模板
 
-`fetchViaProxy()` 的顺序：目标域名在两站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由同站标签页先试着回传当前页面 DOM，再用 `win.fetch(..., {credentials:'include'})` 与 GM 出口接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，12 秒超时）。全都不行时 `GM_openInTab` 后台开一个真实标签页，让浏览器自己完成 Cloudflare 验证，脚本等心跳后取现成 DOM，不去解挑战；同一域名 60 秒内只开一次。所以桥不通时先确认：工具箱已更新到 v3.35.45+、本页刷新过。
+`fetchViaProxy()` 的顺序：目标域名在两站白名单内且桥可用 → 用户脚本桥；否则按代理模板顺序重试。桥的模块 Q 在 `video-toolbox.user.js`：Pages 页用 `win.postMessage` 收发 `__vtbBridge` 消息，脚本用 `GM_xmlhttpRequest`（`@connect *`）从浏览器出口取；403 或拿不到 cookie 时把任务写进脚本管理器存储，由同站标签页先试着回传当前页面 DOM，再用 `win.fetch(..., {credentials:'include'})` 与 GM 出口接力（心跳键 `vtb_bridge_peer_<origin>`，90 秒有效，队列 `vtb_bridge_jobs_v1`，12 秒超时）。全都不行时 `GM_openInTab` 后台开一个真实标签页，让浏览器自己完成 Cloudflare 验证，脚本等心跳最多 15 秒后取现成 DOM，不去解挑战；同一域名 20 秒内只开一次。GM 返回的 Cloudflare 验证页会被 `htmlLike()` 判为无效并转入接力。所以桥不通时先确认：工具箱已更新到 v3.35.46+、本页刷新过、并开着该站标签页。
 
 模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。默认 `https://api.allorigins.win/raw?url={url}`，备用 `https://corsproxy.io/?url={url}` 与 `https://api.codetabs.com/v1/proxy?quest={url}`。公共代理不转发 Referer、会限流、常被目标站或代理自身拦截；2026-12-31 实测三个公共代理对共青春影院的 HTML 全不通，所以别指望它们做主通道。
 
@@ -66,12 +66,18 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 **两条实情**：公共代理能否取到站页面取决于当天代理和目标站的状态；Service Worker 目前把上游响应当整块 `ArrayBuffer` 缓冲再返回（分片通常几 MB），超大分片会占内存，且不做 `Range`/`206` 透传。要完整的流式转发与 Referer 控制，用本地 `npm start` 版或自建 Worker。
 
+## 一条线路的一集只有一个地址
+
+共青春影院的播放页会把**整部剧的播放列表**（所有集数、往往还含各线路）和**本集播放器地址**一起塞进页面脚本。旧实现把所有像 `m3u8` 的字符串收成候选再截前 8 条，于是「第 N 集」的地址列表其实是前 8 集的地址——不是这一集的 8 条线路，这也是换集恒播同一集的根因。现在 `resolvePlayPage()` 严格**只返回一条**：本集播放器配置 / iframe 的 `url=` 参数优先，其次按播放页 URL 的集号取整剧列表里那一条，再退到 `<video|source>` 标签或页面候选（标「未确认」），最后只试一个播放器框架。缓存带 `v: 3`，旧版缓存里那 8 条整剧列表地址自动作废。
+
+另外要分清两种「404」：如果报错是 `影片站页面抓取失败：…（代理的 403/404 是 WAF 拦截，不是地址失效）`，那是**抓播放页 HTML** 的用户脚本桥没通、回落的 CORS 代理/Worker 被 WAF 挡了，跟 m3u8 地址无关。此时打开一个共青春影院标签页、确认工具箱 v3.35.46+ 已启用并刷新本页即可；`fetchViaProxy()` 会先重 ping 桥再重试一次，桥的超时也从 30 秒放宽到 60 秒，容纳 GM→接力→后台标签页→再接力整条链。代理的 403/404 结果只写进诊断，不再伪装成「地址失效」。
+
 ## 选集身份与串集防护
 
 站方播放页里既有本集地址，也有整部剧的播放列表（MacCMS 的 `play_list`），旧版把候选地址截前 8 条再挑第一条可用，于是每一集都拿到第 1 集那条 `m3u8`——外部详情选集、播放器内选集、「下一集」全都播同一集。
 
 - `extractStreams()` 现在额外返回 `current`（本集地址）、`playlist`（`{ep,url}` 整剧列表）与 `next`（`jump`/`link_next` 下集链接）：从 `player_aaaa` 等播放器配置的 `url`/`link` 字段、`<iframe src>` 的 `url=` 参数（含 URL 编码）里认本集地址，非严格 JSON 配置再从脚本的 `url=` 赋值兜底；`play_list` 等整剧列表打上 `playlist: true` 并按「第NN集$地址」解析出集号，`<video|source>` 标签打上 `trusted: true`。
-- `resolvePlayPage()` 先按播放页 URL 的集号从 `playlist` 里取本集那一条，认出 `current` 就只留本集地址与 trusted 标签，不再请求 `play.gqc.ink` 这类不在桥白名单里的播放器壳；认不出才退回页面候选与 iframe 递归。`resolveEpisode()` 的缓存带 `v: 2`，旧版缓存自动作废。
+- `resolvePlayPage()` 先按播放页 URL 的集号从 `playlist` 里取本集那一条，全程只保留一条地址；连播放器壳的递归也只试一个框架且失败不影响主流程。`resolveEpisode()` 的缓存带 `v: 3`，v1/v2 旧版缓存自动作废。
 - `resolveAndProbe()` 先用 `jump` 交叉校验集号：下集链接落在所选集或更早，说明桥/标签页回传了错集，删缓存并明确报错；再用 `streamOwners`（地址 → 集链接）把已被别集播过的地址挡在探活之前，优先选 `current`，才选其他可用线路。
 - `play()` 起播时登记地址归属并再次拦截串集；`loadEpisode()` 换集先 `stopPlayback()` 停掉旧画面，所以解析失败也不会继续播上一集。`renderStreamList()` 写明「第 N 集 · 本集 N 条线路 · 首选域名」，短提示也带上集号与 CDN 域名。
 
