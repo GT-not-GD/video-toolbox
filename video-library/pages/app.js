@@ -886,8 +886,8 @@ function mediaBytes(bytes) {
 }
 
 // 一条线路的一集只有 1 个播放地址。播放页里的整部剧播放列表、其它线路/集数的
-// 地址只是模板数据，绝不能列成「本集的 8 条线路」。优先级：本集播放器 → 列表按集号
-// → video 标签 → 页面候选（标未确认）→ 播放器框架；全程最多保留一条。
+// 地址只是模板数据，绝不能列成「本集的 8 条线路」，更不能取列表第一条当本集。
+// 只认三样：本集播放器/iframe 的 url=、播放列表里按集号标出的那一条、video 标签。
 async function resolvePlayPage(url, depth = 0) {
   if (depth > 1) return { streams: [], current: [], next: '' };
   let html;
@@ -903,28 +903,39 @@ async function resolvePlayPage(url, depth = 0) {
     throw new Error('拿到的不是播放页（可能被 WAF 或代理拦截），请打开该站标签页后重试');
   }
   const parsed = parseSiteUrl(url);
-  const entry = parsed?.kind === 'play' ? (out.playlist || []).find((x) => x.ep === parsed.ep) : null;
-  let chosen = (out.current || [])[0];
-  if (chosen) chosen = { ...chosen, current: true, referer: url };
-  else if (entry) chosen = { url: entry.url, type: entry.type || 'm3u8', source: '本集播放列表', current: true, referer: url };
-  if (!chosen) {
-    const tag = out.streams.find((s) => s.trusted);
-    if (tag) chosen = { ...tag, current: true, referer: url };
+  // 播放器配置自己写明的集号都不对时，桥/标签页回传了别的集，宁可报错也不播错集。
+  if (depth === 0 && parsed?.kind === 'play' && out.pageEp && out.pageEp !== parsed.ep) {
+    throw new Error(`取到的播放页是第${out.pageEp}集，不是第${parsed.ep}集（桥或缓存串页）`);
+  }
+  const list = out.playlist || [];
+  const explicit = list.filter((x) => x.explicit !== false);
+  const entry = parsed?.kind === 'play' ? explicit.find((x) => x.ep === parsed.ep) : null;
+  // 出现在播放列表里、却属于别的集的地址，一律不算本集地址。
+  const otherEp = (u) => list.find((x) => x.url === u && x.ep !== parsed?.ep);
+  let chosen = null;
+  const cur = (out.current || [])[0];
+  if (cur && !otherEp(cur.url)) chosen = { ...cur, current: true, referer: url };
+  else if (entry) {
+    chosen = { url: entry.url, type: entry.type || 'm3u8', source: `本集播放列表 · 第${entry.ep}集`, current: true, referer: url };
   }
   if (!chosen) {
-    const s = out.streams.find((x) => !x.playlist);
-    if (s) chosen = { ...s, current: false, referer: url, source: `未确认 · ${s.source}` };
+    const tag = out.streams.find((s) => s.trusted && !otherEp(s.url));
+    if (tag) chosen = { ...tag, current: true, referer: url };
   }
   if (!chosen && out.iframes.length) {
     const frame = out.iframes[0];
     const sub = await resolvePlayPage(frame.url, depth + 1);
     if (sub.streams.length) chosen = { ...sub.streams[0], referer: frame.url };
   }
+  // 不再拿「页面脚本候选第一条」兜底：那条正是整剧列表里的第 1 集地址。
+  if (!chosen && depth === 0 && parsed?.kind === 'play') {
+    throw new Error(`没解析出第${parsed.ep}集的地址（页面只有整剧播放列表，且没找到该集条目）`);
+  }
   return { streams: chosen ? [chosen] : [], current: chosen && chosen.current ? [chosen] : [], next };
 }
 
-// v3：每集只留一个地址，旧缓存里那 8 条整剧列表地址必须作废。
-const STREAMS_CACHE_V = 3;
+// v4：v3 缓存里可能已经把第 1 集的地址写到 172/144 等集号名下，必须全部作废。
+const STREAMS_CACHE_V = 4;
 async function resolveEpisode(item, href) {
   const cached = item.streams?.[href];
   if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams)) {
@@ -970,8 +981,9 @@ function renderStreamList(plan) {
   info.className = 'dim';
   const host = plan.best?.url ? (() => { try { return new URL(plan.best.url).hostname; } catch { return ''; } })() : '';
   const passed = plan.results.filter((r) => r.cls === 'ok').length;
+  const origin = plan.streams[0]?.source || '';
   info.textContent = plan.streams.length
-    ? `${plan.ep.label || `第${plan.ep.ep}集`}：该线路唯一的播放地址 · ${passed ? '可用' : '探活失败'}${host ? ` · ${host}` : ''}`
+    ? `${plan.ep.label || `第${plan.ep.ep}集`}：该线路唯一的播放地址 · ${passed ? '可用' : '探活失败'}${host ? ` · ${host}` : ''}${origin ? ` · 来源 ${origin}` : ''}`
     : '没解析出本集的播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
   box.appendChild(info);
   plan.streams.forEach((s, i) => {
