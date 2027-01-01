@@ -113,6 +113,7 @@ const ctx = {
   },
   resolveAndProbe: async (ep) => ({ item, ep, streams: [streamOf(ep)], results: [{ cls: 'ok' }], best: streamOf(ep), next: '' }),
   renderStreamList: () => {},
+  syncDiagnostics: () => {}, epStatus: () => {},
   play: () => {},
   stopPlayback: () => {},
   probeRun: 0,

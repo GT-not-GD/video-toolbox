@@ -88,6 +88,8 @@ const ctx = {
   ensureSW: async () => true,
   renderEpisodes: () => {},
   renderPlayerEpisodes: () => {},
+  startSegmentCache: () => {}, renderCacheMeter: () => {}, syncDiagnostics: () => {}, epStatus: () => {},
+  cacheToken: 0,
   findEpisode: (it, ref) => typeof ref === 'object' && ref ? ref : (it?.episodes || []).find((e) => e.href === ref) || null,
   episodeSequence: (it, ep) => (it?.episodes || []).filter((e) => (e.source || '默认') === (ep?.source || ctx.state.source || '默认'))
     .reduce((out, e) => (out.some((x) => x.ep === e.ep) ? out : [...out, e]), []).sort((a, b) => a.ep - b.ep),
