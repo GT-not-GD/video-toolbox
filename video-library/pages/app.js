@@ -38,6 +38,8 @@ const state = {
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
 let playGen = 0, hintTimer = null;
 let probeRun = 0, lastProgressSyncAt = 0;
+// 一条播放地址只属于一集：别的集已经播过它，就不能再拿它当本集线路（防整剧播放列表串集）。
+const streamOwners = new Map();
 let bridgeVersion = 0, syncing = false, syncNeedsConnect = false, syncTimer = null, lastSyncAt = 0;
 let syncMeta = loadSyncMeta();
 const bridgePending = new Map(), syncPending = new Map();
@@ -874,40 +876,75 @@ function mediaBytes(bytes) {
   return nestedPlaylist(b);
 }
 
+// 只取「本页这一集」的地址：播放器配置的 url / iframe 的 url= 参数优先，
+// 整部剧的播放列表（play_list）属于选集清单，绝不能当成本集线路。
 async function resolvePlayPage(url, depth = 0) {
-  if (depth > 2) return { streams: [] };
+  if (depth > 2) return { streams: [], current: [], next: '' };
   let html;
   try {
     html = await fetchViaProxy(url, new URL(url).origin + '/');
   } catch (err) {
-    if (depth > 0) return { streams: [] };
+    if (depth > 0) return { streams: [], current: [], next: '' };
     throw err;
   }
   const out = extractStreams(html, url);
-  const streams = out.streams.slice(0, 8).map((s) => ({ ...s, referer: url }));
-  for (const frame of out.iframes.slice(0, 3)) {
-    const sub = await resolvePlayPage(frame.url, depth + 1);
-    streams.push(...sub.streams.map((s) => ({ ...s, referer: frame.url })));
-    if (streams.length >= 8) break;
+  let cur = (out.current || []).map((s) => ({ ...s, referer: url, current: true }));
+  // 页面只给整剧播放列表时，按播放页 URL 里的集号取本集那一条，别再取列表第一条。
+  const parsed = parseSiteUrl(url);
+  const entry = parsed?.kind === 'play' ? (out.playlist || []).find((x) => x.ep === parsed.ep) : null;
+  if (entry && !cur.some((c) => c.url === entry.url)) {
+    cur = [...cur, { url: entry.url, type: entry.type || 'm3u8', source: '本集播放列表', current: true, referer: url }];
   }
-  return { streams: streams.slice(0, 8) };
+  const backup = out.streams.filter((s) => !s.playlist && !cur.some((c) => c.url === s.url))
+    .map((s) => ({ ...s, referer: url }));
+  // 认出本集地址时只留本集地址与页面上的 video/source 标签，别把别的集混进来。
+  const streams = (cur.length ? [...cur, ...backup.filter((s) => s.trusted)] : backup).slice(0, 8);
+  if (!cur.length) {
+    for (const frame of out.iframes.slice(0, 3)) {
+      const sub = await resolvePlayPage(frame.url, depth + 1);
+      streams.push(...sub.streams.map((s) => ({ ...s, referer: frame.url })));
+      if (streams.length >= 8) break;
+    }
+  }
+  return { streams: streams.slice(0, 8), current: cur, next: out.next || '' };
 }
 
+const STREAMS_CACHE_V = 2;
 async function resolveEpisode(item, href) {
+  const cached = item.streams?.[href];
+  if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams)) {
+    return { streams: cached.streams, next: cached.next || '' };
+  }
   const out = await resolvePlayPage(href);
   item.streams = item.streams || {};
-  item.streams[href] = { streams: out.streams, resolvedAt: Date.now() };
+  item.streams[href] = { streams: out.streams, next: out.next || '', resolvedAt: Date.now(), v: STREAMS_CACHE_V };
   if (store.get(item.id)) persist();
-  return out.streams;
+  return { streams: out.streams, next: out.next || '' };
 }
 
 // 解析 + 探活一次搞定：返回选好的线路，供「点集即播」与「后台预取下一集」共用。
 async function resolveAndProbe(ep, item = state.detail) {
   if (!item || !ep) return null;
-  const streams = await resolveEpisode(item, ep.href);
+  const out = await resolveEpisode(item, ep.href);
+  // 播放器给的「下集」链接若在所选集之前，说明桥/缓存回传了别的集，宁可报错也不播错集。
+  const jump = out.next ? parseSiteUrl(out.next) : null;
+  const maxEp = Math.max(ep.ep, ...episodeSequence(item, ep).map((e) => e.ep));
+  const lastEpisode = jump?.ep === ep.ep && ep.ep >= maxEp; // 最后一集的下集链接常指向自己
+  const own = parseSiteUrl(ep.href);
+  const sameSeries = !own || (jump?.site === own.site && jump?.id === own.id && jump?.sid === own.sid);
+  if (jump?.kind === 'play' && sameSeries && jump.ep <= ep.ep && !lastEpisode) {
+    if (item.streams) delete item.streams[ep.href];
+    throw new Error(`取到的播放页不是${ep.label || `第${ep.ep}集`}（下集链接指向第${jump.ep}集）`);
+  }
+  const streams = (out.streams || []).filter((s) => {
+    const owner = streamOwners.get(s.url);
+    return !owner || owner === ep.href;
+  });
   const results = await mapLimit(streams, PROBE_CONCURRENCY, (s) => probeStream(s, ep.href));
-  const first = results.findIndex((r) => r.cls === 'ok' || r.cls === 'untested');
-  return { item, ep, streams, results, best: first >= 0 ? streams[first] : null, at: Date.now() };
+  const usable = streams.map((s, i) => ({ s, r: results[i] || {} }))
+    .filter((x) => x.r.cls === 'ok' || x.r.cls === 'untested');
+  const best = (usable.find((x) => x.s.current) || usable[0])?.s || null;
+  return { item, ep, streams, results, best, at: Date.now(), next: out.next || '' };
 }
 
 function renderStreamList(plan) {
@@ -916,15 +953,16 @@ function renderStreamList(plan) {
   box.replaceChildren();
   const info = document.createElement('div');
   info.className = 'dim';
+  const host = plan.best?.url ? (() => { try { return new URL(plan.best.url).hostname; } catch { return ''; } })() : '';
   info.textContent = plan.streams.length
-    ? `${plan.ep.label || `第${plan.ep.ep}集`}：找到 ${plan.streams.length} 条播放地址，可用 ${plan.results.filter((r) => r.cls === 'ok').length} 条`
-    : '没解析出播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
+    ? `${plan.ep.label || `第${plan.ep.ep}集`}：本集 ${plan.streams.length} 条线路，可用 ${plan.results.filter((r) => r.cls === 'ok').length} 条${host ? ` · 首选 ${host}` : ''}`
+    : '没解析出本集的播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
   box.appendChild(info);
   plan.streams.forEach((s, i) => {
     const b = document.createElement('button');
     b.className = 'stream-row';
     const r = plan.results[i] || { cls: 'warn', label: '未知' };
-    b.append(`[${s.type.toUpperCase()}] ${s.source} · ${s.url}`,
+    b.append(`[${s.type.toUpperCase()}] ${s.current ? '本集 · ' : ''}${s.source} · ${s.url}`,
       Object.assign(document.createElement('span'), {
         className: `probe ${r.cls}`,
         textContent: `${r.cls === 'ok' || r.cls === 'untested' ? '✓' : '✗'} ${r.label}${r.detail ? ` · ${r.detail}` : ''}`,
@@ -942,9 +980,16 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
     toast('选集失败：这一集没有对应的播放链接，可点「重新解析选集」');
     return null;
   }
+  // 换集先把上一集的画面停掉：解析失败也不会继续播旧集，看起来像「怎么选都是同一集」。
+  if (playCtx && playCtx.ep.href !== ep.href) {
+    stopPlayback();
+    playCtx = null;
+    $('#player-title').textContent = `${item.title} · ${ep.label || `第${ep.ep}集`}`;
+  }
   state.episode = ep;
   state.source = ep.source || state.source;
   renderEpisodes(); renderPlayerEpisodes();
+  playerHint(`正在解析 ${ep.label || `第${ep.ep}集`}…`, 3000);
   const run = ++probeRun;
   const box = $('#stream-list');
   box.classList.remove('hidden');
@@ -990,7 +1035,11 @@ function enterCinema() {
 }
 function syncFullscreenButton() {
   const on = $('#modal-player').classList.contains('cinema') || !!document.fullscreenElement;
-  $('#btn-fullscreen').textContent = on ? '退出全屏' : '网页全屏';
+  const btn = $('#btn-fullscreen');
+  const label = on ? '退出全屏' : '网页全屏';
+  btn.classList.toggle('on', on);
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
 }
 // 网页内铺满的进入与退出都在同一个按钮上，且不再自己申请浏览器真全屏：
 // 想用真全屏就点视频原生控制条里的全屏按钮，fullscreenchange 会把两种状态绑在一起。
@@ -1039,6 +1088,14 @@ async function attachMedia(video, src, type, gen) {
 
 function play(item, ep, stream, plan = null, tried = new Set()) {
   if (!item || !ep || !stream) return;
+  // 同一地址已被别的集播过就不能再用：换成本集尚未占用的一条，实在没有就停播并明说。
+  const owner = streamOwners.get(stream.url);
+  if (owner && owner !== ep.href) {
+    const alt = plan?.streams?.find((s) => !streamOwners.has(s.url) || streamOwners.get(s.url) === ep.href);
+    if (!alt) { playerHint('这一集和别集解析到同一地址，已停播以免串集'); return; }
+    stream = alt;
+  }
+  streamOwners.set(stream.url, ep.href);
   stopPlayback();
   const number = Math.max(1, parseInt(ep.ep, 10) || 1);
   tried = new Set(tried); tried.add(stream.url);
@@ -1049,6 +1106,9 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   $('#player-title').textContent = `${item.title} · ${ep.label || `第${number}集`}`;
   modal('#modal-player', true);
   enterCinema();
+  let host = '';
+  try { host = new URL(stream.url).hostname; } catch (_) { /* 相对地址 */ }
+  playerHint(`${ep.label || `第${number}集`}${host ? ` · ${host}` : ''}`, 3000);
   const video = $('#video');
   video.addEventListener('loadedmetadata', onLoadedMetadata, { once: true });
   video.addEventListener('ended', onEnded);

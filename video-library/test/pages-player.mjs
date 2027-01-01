@@ -5,9 +5,10 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 // 把 app.js 的播放段真源码放进 vm，用假的 DOM / 上游跑一遍：
-// 下一集自动播放、片尾预取与无缝衔接、出错换线路、全屏按钮合并。
+// 下一集自动播放、片尾预取与无缝衔接、出错换线路、全屏按钮合并、集身份与地址归属。
 const ROOT = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'pages');
 const app = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
+const html = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
 const start = app.indexOf('// 解析 + 探活一次搞定');
 const end = app.indexOf('// ── 事件绑定', start);
 assert.ok(start > 0 && end > start, '未找到播放段');
@@ -18,6 +19,8 @@ class El {
     this.id = id;
     this.textContent = '';
     this.innerHTML = '';
+    this.title = '';
+    this.attributes = {};
     this.style = {};
     this.children = [];
     this.listeners = {};
@@ -31,6 +34,7 @@ class El {
       toggle: (c, force) => { const on = force === undefined ? !set.has(c) : !!force; if (on) set.add(c); else set.delete(c); return on; },
     };
   }
+  setAttribute(name, value) { this.attributes[name] = value; if (name === 'title') this.title = value; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
   append(...nodes) { this.children.push(...nodes); }
@@ -63,10 +67,11 @@ const player = $('#modal-player');
 player.requestFullscreen = () => { fsEl = player; (docListeners.fullscreenchange || []).forEach((f) => f()); return Promise.resolve(); };
 
 const eps = [1, 2, 3].map((n) => ({ ep: n, sid: '1', source: '1', label: `第${n}集`, href: `https://gqc2.top/bofang/7-1-${n}.html` }));
-const streams = [
-  { type: 'mp4', source: '页面脚本', url: 'https://cdn.example.net/line1.mp4', referer: eps[0].href },
-  { type: 'mp4', source: '页面脚本', url: 'https://cdn.example.net/line2.mp4', referer: eps[0].href },
-];
+// 每集必须解析出自己的地址：旧实现把整剧播放列表的前几条当本集线路，选哪集都播第 1 集。
+const epStreams = (n) => [1, 2].map((line) => ({
+  type: 'mp4', source: '本集播放器', current: line === 1,
+  url: `https://cdn.example.net/ep${n}-line${line}.mp4`, referer: eps[n - 1].href,
+}));
 const item = { id: 'lib-1', title: '测试片', site: 'gqc', siteId: '7', episodes: eps, streams: {}, progress: { ep: 1, pos: 0, dur: 0 } };
 
 const fastTimeout = (fn, ms) => setTimeout(fn, Math.min(ms || 0, 1));
@@ -90,7 +95,15 @@ const ctx = {
     const seq = ctx.episodeSequence ? ctx.episodeSequence(it, ep) : [];
     return seq.find((e) => e.ep > ep.ep) || null;
   },
-  resolveEpisode: async () => streams.slice(),
+  resolveEpisode: async (_it, href) => {
+    const n = Number(/-(\d+)\.html/.exec(String(href))?.[1]) || 1;
+    return { streams: epStreams(n), next: '' };
+  },
+  parseSiteUrl: (u) => {
+    const m = /\/bofang\/(\d+)-(\d+)-(\d+)\.html/.exec(String(u));
+    return m ? { kind: 'play', site: 'gqc', id: m[1], sid: m[2], ep: Number(m[3]) } : null;
+  },
+  streamOwners: new Map(),
   probeStream: async () => ({ cls: 'ok', label: '可用', detail: '206' }),
   mapLimit: (items, limit, fn) => Promise.all(items.map(fn)),
   store: { get: () => null, progress: () => false, setOverlayProgress: () => false, data: { overlays: { progress: [] } } },
@@ -105,14 +118,19 @@ vm.createContext(ctx);
 vm.runInContext(code, ctx, { filename: 'pages-player.js' });
 
 // 1. 进场只铺满网页，不自动申请浏览器真全屏；按钮与播放器内的全屏状态合并。
-ctx.play(item, eps[0], streams[0], { item, ep: eps[0], streams, results: streams.map(() => ({ cls: 'ok' })), best: streams[0] });
+const first = epStreams(1);
+ctx.play(item, eps[0], first[0], { item, ep: eps[0], streams: first, results: first.map(() => ({ cls: 'ok' })), best: first[0] });
 assert.equal(ctx.playCtx.number, 1);
+assert.equal(ctx.playCtx.stream.url, first[0].url);
 assert.equal(player.classList.contains('cinema'), true);
 assert.equal(fsEl, null, '进场不得自己变成浏览器全屏');
-assert.equal($('#btn-fullscreen').textContent, '退出全屏');
+assert.equal($('#btn-fullscreen').title, '退出全屏');
+assert.equal($('#btn-fullscreen').classList.contains('on'), true);
 assert.equal($('#player-title').textContent, '测试片 · 第1集');
+assert.match(html, /class="player-tools"/, '按钮要做成进度条上的小 icon');
+assert.doesNotMatch(html, /<div class="head-actions">/);
 assert.doesNotMatch(app, /#player-status/);
-assert.doesNotMatch(await fs.readFile(path.join(ROOT, 'index.html'), 'utf8'), /id="player-status"/);
+assert.doesNotMatch(html, /id="player-status"/);
 
 // 2. 片尾前 60 秒后台预取下一集，并预热一份视频缓冲。
 const video = $('#video');
@@ -124,6 +142,7 @@ ctx.onTimeUpdate();
 await prefetchPromise;
 assert.equal($('#player-hint').textContent.includes('已后台就绪'), true);
 assert.equal(ctx.state.nextPlan?.ep.ep, 2, '下一集计划应就绪');
+assert.equal(ctx.state.nextPlan.best.url, epStreams(2)[0].url, '预取必须拿到第 2 集自己的地址');
 assert.equal($('#btn-next-ep').classList.contains('ready'), true);
 assert.ok(ctx.state.nextPlan.preload?.video, '下一集应已预缓冲');
 const pre = ctx.state.nextPlan.preload.video;
@@ -132,6 +151,7 @@ assert.ok(document.body.children.includes(pre));
 // 3. ended 直接用预取计划无缝衔接，不再等解析。
 ctx.onEnded();
 assert.equal(ctx.playCtx.number, 2);
+assert.equal(ctx.playCtx.stream.url, epStreams(2)[0].url, '无缝衔接不能还是第 1 集的地址');
 assert.equal(ctx.state.nextPlan, null);
 assert.equal(document.body.children.includes(pre), false, '预缓冲要清理掉');
 assert.equal($('#player-title').textContent, '测试片 · 第2集');
@@ -139,13 +159,22 @@ assert.equal($('#player-title').textContent, '测试片 · 第2集');
 // 4. 手动「下一集」也会自动解析、自动选线路、自动播放。
 await ctx.playNext();
 assert.equal(ctx.playCtx.number, 3);
+assert.equal(ctx.playCtx.stream.url, epStreams(3)[0].url, '详情/播放器内选集与下一集都必须是对应集数');
 assert.equal($('#player-title').textContent, '测试片 · 第3集');
 await ctx.playNext();
 assert.equal(ctx.playCtx.number, 3, '最后一集不跳转');
 
+// 4b. 从外部选集回退到第 1 集：旧画面先停掉，播回第 1 集自己的地址。
+await ctx.loadEpisode(eps[0]);
+assert.equal(ctx.playCtx.number, 1);
+assert.equal(ctx.playCtx.stream.url, first[0].url);
+await ctx.loadEpisode(eps[2]);
+assert.equal(ctx.playCtx.number, 3);
+assert.equal(ctx.playCtx.stream.url, epStreams(3)[0].url);
+
 // 5. 播放出错先在本集剩下的线路里自动换一条；全试过才开选集抽屉。
 ctx.onPlaybackError('MEDIA_ERROR');
-assert.equal(ctx.playCtx.stream.url, streams[1].url);
+assert.equal(ctx.playCtx.stream.url, epStreams(3)[1].url);
 assert.equal(ctx.playCtx.number, 3, '换线路不能掉回第 1 集');
 ctx.onPlaybackError('MEDIA_ERROR');
 assert.equal($('#player-episodes').classList.contains('hidden'), false, '线路用尽后打开播放器内选集');
@@ -154,15 +183,22 @@ assert.equal($('#player-episodes').classList.contains('hidden'), false, '线路�
 ctx.toggleCinema();
 assert.equal(fsEl, null, '退出网页全屏不应触发浏览器全屏');
 assert.equal(player.classList.contains('cinema'), false);
+assert.equal($('#btn-fullscreen').title, '网页全屏');
 ctx.toggleCinema();
 assert.equal(player.classList.contains('cinema'), true);
 assert.equal(fsEl, null, '进入网页全屏也不应触发浏览器全屏');
 await player.requestFullscreen();
-assert.equal($('#btn-fullscreen').textContent, '退出全屏');
+assert.equal($('#btn-fullscreen').title, '退出全屏');
 assert.equal(player.classList.contains('cinema'), true, '原生全屏时保持网页内铺满');
 await document.exitFullscreen();
 assert.equal(player.classList.contains('cinema'), false, '原生全屏退出要一起收掉铺满态');
-ctx.play(item, eps[0], streams[0], null);
+ctx.play(item, eps[0], first[0], null);
+
+// 6b. 已被别的集占用过的地址不能再拿来播当前集，宁可停播也不能串集。
+const before = ctx.playCtx;
+ctx.play(item, eps[2], epStreams(1)[0], null);
+assert.equal(ctx.playCtx, before, '别集的地址不能当本集线路');
+assert.match($('#player-hint').textContent, /串集/);
 
 // 7. 关播放器清干净播放上下文与预取计划。
 ctx.closePlayer();
@@ -170,4 +206,4 @@ assert.equal(ctx.playCtx, null);
 assert.equal(ctx.state.nextPlan, null);
 assert.equal($('#modal-player').classList.contains('hidden'), true);
 
-console.log('Pages 播放器通过：下集自动解析/起播、片尾预取与无缝衔接、出错换线路、播放器内选集、唯一全屏按钮');
+console.log('Pages 播放器通过：不同集解析不同地址、下集自动解析/起播、片尾预取与无缝衔接、出错换线路、播放器内选集、进度条小 icon 全屏按钮');

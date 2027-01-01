@@ -88,16 +88,24 @@
 
 <div id="modal-player" class="modal hidden">
   <div class="panel player-panel">
-    <div class="panel-head"><h2 id="player-title">播放</h2><div class="head-actions">
-      <button id="btn-player-episodes" title="在播放器里直接换集">选集</button>
-      <button id="btn-next-ep" title="自动解析、自动选线路并播放下一集">下一集</button>
-      <button id="btn-fullscreen" title="网页内铺满 + 浏览器真全屏，一起进入/退出">网页全屏</button>
-      <button class="close" data-close>×</button>
-    </div></div>
+    <div class="panel-head"><h2 id="player-title">播放</h2><button class="close" data-close>×</button></div>
     <div class="panel-body player-body">
       <video id="video" controls playsinline></video>
       <div id="player-hint" class="player-hint hidden"></div>
       <div id="player-episodes" class="player-episodes hidden"></div>
+      <!-- 选集 / 下一集 / 网页全屏是进度条上的小 icon，不再占播放器头部 -->
+      <div class="player-tools" aria-label="播放控制">
+        <button id="btn-player-episodes" class="tool" type="button" title="选集" aria-label="选集">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <button id="btn-next-ep" class="tool" type="button" title="下一集：自动解析并播放" aria-label="下一集">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l10 7-10 7zM18 5v14"/></svg>
+        </button>
+        <button id="btn-fullscreen" class="tool" type="button" title="网页全屏" aria-label="网页全屏">
+          <svg class="ico-in" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          <svg class="ico-out" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+        </button>
+      </div>
     </div>
   </div>
 </div>
