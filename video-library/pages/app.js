@@ -14,7 +14,9 @@ const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codet
 const BRIDGE_TAG = '__vtbBridge';
 const BRIDGE_TIMEOUT = 45000; // 首个请求容纳一次浏览器验证（脚本侧同域名单飞）
 const BRIDGE_FAST_TIMEOUT = 12000; // 验证过之后的正常请求，慢就是不通，别拖着玩家
-let bridgeWarm = false;
+const BRIDGE_VERIFY_TIMEOUT = 90000; // 收到「正在验证」后延长在途请求的超时，别把验证成功的回包丢掉
+let bridgeWarm = false, bridgeVerifying = false, verifyFailed = null, bridgeStatusShown = false;
+let bridgeGraceUntil = 0; // 刚验证完的 20 秒内，GM/接力各 8 秒仍可能占满 12 秒快超时
 const htmlPending = new Map();
 const SYNC_TIMEOUT = 90000;
 const SYNC_KEY = 'vtb_sync_v1';
@@ -53,7 +55,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.49+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.50+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -65,6 +67,7 @@ window.addEventListener('message', (ev) => {
     if (wasOff && state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
     return;
   }
+  if (d.kind === 'status') { onBridgeStatus(d); return; }
   if (d.kind === 'syncres') {
     const job = syncPending.get(d.id);
     if (!job) return;
@@ -83,16 +86,57 @@ window.addEventListener('message', (ev) => {
   else pending.reject(new Error(d.error || '用户脚本桥请求失败'));
 });
 
+function timeoutBridgeJob(id, ms) {
+  const job = bridgePending.get(id);
+  if (!job) return;
+  clearTimeout(job.timer);
+  job.timer = setTimeout(() => {
+    bridgePending.delete(id);
+    job.reject(new Error('用户脚本桥无响应'));
+  }, ms);
+}
+function extendBridgeTimers(ms) {
+  for (const id of [...bridgePending.keys()]) timeoutBridgeJob(id, ms);
+}
 function bridgeFetch(target, referer = '', timeout = BRIDGE_TIMEOUT) {
   return new Promise((resolve, reject) => {
     const id = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const timer = setTimeout(() => {
-      bridgePending.delete(id);
-      reject(new Error('用户脚本桥无响应'));
-    }, timeout);
-    bridgePending.set(id, { resolve, reject, timer });
+    bridgePending.set(id, { resolve, reject, timer: null });
+    timeoutBridgeJob(id, timeout);
     window.postMessage({ [BRIDGE_TAG]: 1, kind: 'req', id, url: target, referer }, '*');
   });
+}
+// 脚本通知「正在开真实标签页过验证 / 已通过」：不再让页面在验证完成时还卡在超时错误上。
+function onBridgeStatus(d) {
+  const phase = String(d.phase || '');
+  if (phase === 'verifying') {
+    bridgeVerifying = true;
+    bridgeWarm = false;
+    extendBridgeTimers(BRIDGE_VERIFY_TIMEOUT);
+    if (!bridgeStatusShown) { bridgeStatusShown = true; toast('正在等待浏览器验证，完成后会自动重试'); }
+    if (!$('#modal-detail').classList.contains('hidden')) epStatus('正在等待浏览器验证（完成后自动重试）…');
+    return;
+  }
+  if (phase !== 'ready' && phase !== 'failed') return;
+  bridgeVerifying = false;
+  bridgeStatusShown = false;
+  if (phase === 'failed') {
+    extendBridgeTimers(BRIDGE_FAST_TIMEOUT);
+    toast('浏览器验证未完成，稍后可再试');
+    return;
+  }
+  bridgeWarm = true;
+  bridgeGraceUntil = Date.now() + 20000;
+  const f = verifyFailed;
+  verifyFailed = null;
+  if (f && Date.now() - f.at < 180000) retryAfterVerification(f);
+}
+function retryAfterVerification(f) {
+  toast('浏览器验证完成，正在自动重试');
+  if (state.view === 'catalog' && !state.cards.length && !state.busy) { loadCatalog(); return; }
+  if (f.epHref && state.detail && !playCtx && state.episode?.href === f.epHref) {
+    loadEpisode(state.episode);
+  }
 }
 
 function syncMessage(action, payload = {}) {
@@ -160,8 +204,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    setSyncStatus('失败', '未检测到视频工具箱 v3.35.49+ 的同步桥');
-    if (manual) toast('未检测到视频工具箱 v3.35.49+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.50+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.50+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -313,13 +357,20 @@ async function fetchViaProxyRaw(target, referer = '') {
   try { bridgeHost = BRIDGE_HOSTS.some((re) => re.test(new URL(target).hostname)); } catch { /* 非白名单域名直接走代理模板 */ }
   if (bridgeVersion && bridgeHost) {
     try {
-      const text = await bridgeFetch(target, referer, bridgeWarm ? BRIDGE_FAST_TIMEOUT : BRIDGE_TIMEOUT);
-      bridgeWarm = true;
+      const ms = bridgeVerifying ? BRIDGE_VERIFY_TIMEOUT
+        : (bridgeWarm && Date.now() >= bridgeGraceUntil ? BRIDGE_FAST_TIMEOUT : BRIDGE_TIMEOUT);
+      const text = await bridgeFetch(target, referer, ms);
+      bridgeWarm = true; bridgeVerifying = false; verifyFailed = null;
       return text;
     } catch (err) {
       errors.push(`用户脚本桥: ${err.message}`);
       window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
-      throw new Error(`影片站页面抓取失败：工具箱 v3.35.49+ 已启用的话，等浏览器验证完成再重试（公共代理的 403/404 是 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
+      // 验证期间超时的那一次要记下来：脚本发 ready 后自动重试，不用用户刷新或再点一次。
+      if (bridgeVerifying || /无响应/.test(err.message)) {
+        verifyFailed = { target, referer, at: Date.now(), epHref: state.episode?.href || '' };
+      }
+      const wait = bridgeVerifying ? '正在等浏览器验证，通过后会自动重试' : '等浏览器验证完成再重试';
+      throw new Error(`影片站页面抓取失败：工具箱 v3.35.50+ 已启用的话，${wait}（公共代理的 403/404 是 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
     }
   }
   for (const tpl of templates()) {
@@ -335,7 +386,7 @@ async function fetchViaProxyRaw(target, referer = '') {
     }
   }
   const hint = bridgeHost
-    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.49+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
+    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.50+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
     : '抓取通道全部失败';
   throw new Error(`${hint} → ${errors.join(' | ')}`);
 }
@@ -366,17 +417,17 @@ function cacheLabel(c) {
   return `${c.label} ${c.done}/${c.total} 片 · ${mb(c.bytes)}/${mb(c.budget)}${c.note ? ` · ${c.note}` : ` · ${pct}%`}`;
 }
 function renderCacheMeter() {
+  const c = state.cache;
+  const info = $('#cache-usage');
+  if (info && !$('#modal-settings').classList.contains('hidden')) info.textContent = cacheLabel(c);
   const box = $('#cache-meter');
   if (!box) return;
-  const c = state.cache;
   const label = box.querySelector('.cache-label');
   if (label) label.textContent = cacheLabel(c);
   else box.textContent = cacheLabel(c);
   const pct = c?.total ? Math.min(100, Math.round(c.done / c.total * 100)) : 0;
   const bar = box.querySelector('.cache-bar > i');
   if (bar) bar.style.width = `${pct}%`;
-  const info = $('#cache-usage');
-  if (info && !$('#modal-settings').classList.contains('hidden')) info.textContent = cacheLabel(c);
 }
 async function refreshCacheUsage() {
   try {
@@ -937,7 +988,9 @@ function renderPlayerEpisodes() {
   const lineName = String(ep?.source || ep?.sid || '默认');
   const lineAds = !!linePrefs[lineKey(item, ep)]?.ads;
   head.textContent = `选集 · 线路 ${lineName}${lineAds ? '（有广告）' : ''} · ${seq.length} 集`;
-  box.replaceChildren(head);
+  // 缓存进度只在「选集」抽屉里显示，不浮在画面上；重绘时把同一个元素放回去。
+  const meter = $('#cache-meter');
+  box.replaceChildren(head, ...(meter ? [meter] : []));
   for (const e of seq) {
     const b = document.createElement('button');
     b.textContent = e.label || `第${e.ep}集`;
@@ -949,6 +1002,7 @@ function renderPlayerEpisodes() {
     });
     box.appendChild(b);
   }
+  renderCacheMeter();
 }
 
 // 逐条探活：走与播放完全相同的 __vtb__/asset 通道，m3u8 再探第一片分片。
@@ -1822,7 +1876,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.49+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.50+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }

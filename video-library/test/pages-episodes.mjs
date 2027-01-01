@@ -302,7 +302,8 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
     URL, Error, String, Array, Object, Promise, AbortSignal, Map,
     BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 45000, BRIDGE_FAST_TIMEOUT: 12000,
     BRIDGE_HOSTS: [/^(?:www\.)?gqc2\.top$/i],
-    bridgeVersion: 1, bridgeWarm: false, htmlPending: new Map(),
+    bridgeVersion: 1, bridgeWarm: false, bridgeVerifying: false, verifyFailed: null,
+    htmlPending: new Map(), state: { episode: null },
     window: { postMessage: (m) => pings.push(m) },
     bridgeFetch: async () => {
       bridgeCalls++;
@@ -321,7 +322,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   const target = 'https://gqc2.top/bofang/102611-6-1.html';
   await assert.rejects(() => fetchViaProxy(target, 'https://gqc2.top/'), (err) => {
     assert.match(err.message, /影片站页面抓取失败/);
-    assert.match(err.message, /工具箱 v3\.35\.49\+/);
+    assert.match(err.message, /工具箱 v3\.35\.50\+/);
     assert.match(err.message, /代理的 403\/404 是 WAF 拦截，不是地址失效/);
     assert.match(err.message, /用户脚本桥:/);
     assert.doesNotMatch(err.message, /HTTP 404/, '桥在时不该再打必被 WAF 拦的公共代理');
@@ -331,6 +332,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   assert.equal(pings.length, 1, '桥失败后重新 ping');
   assert.equal(pings[0].kind, 'ping');
   assert.equal(proxyCalls, 0, '桥在却失败时不回落代理模板');
+  assert.ok(fctx.verifyFailed, '验证期间超时的操作要记下来，ready 后自动重试');
 
   // 桥恢复后直接返回页面，且同 URL 并发只走一次桥。
   bridgeCalls = 0; proxyCalls = 0; bridgeSucceedsOn = 1; delay = 20;

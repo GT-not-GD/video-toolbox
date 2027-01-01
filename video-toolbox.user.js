@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.49
+// @version      3.35.50
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1408,7 +1408,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.49';
+    : '3.35.50';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11429,7 +11429,7 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.49'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.50'));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
@@ -11490,6 +11490,8 @@ return IndexedLedger;
       function closeTab() {
         try { if (tab && typeof tab.close === 'function') tab.close(); } catch (_) {}
       }
+      // 告诉 Pages 正在等浏览器验证：页面据此延长桥超时并显示状态，验证通过后再自动重试。
+      post({ kind: 'status', phase: 'verifying', origin: u.origin });
       var deadline = Date.now() + AUTOTAB_VERIFY_MS;
       function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
       function attempt() {
@@ -11501,8 +11503,16 @@ return IndexedLedger;
           });
       }
       return attempt().then(
-        function (out) { closeTab(); return { href: u.href, out: out }; },
-        function (e) { closeTab(); throw e; }
+        function (out) {
+          closeTab();
+          post({ kind: 'status', phase: 'ready', origin: u.origin });
+          return { href: u.href, out: out };
+        },
+        function (e) {
+          closeTab();
+          post({ kind: 'status', phase: 'failed', origin: u.origin, error: String(e && e.message || e) });
+          throw e;
+        }
       );
     }
     /* 同域名只跑一条「验证 + 接力」链：8 条线路/大量并发请求共用一次浏览器验证，
