@@ -201,12 +201,14 @@ export function extractStreams(html, baseUrl) {
       }
     }
     if (!pageEp) {
-      const nid = obj.nid ?? obj.nid_num ?? obj.ep;
-      if (nid != null && /^\d+$/.test(String(nid))) pageEp = Number(nid);
-      if (!pageEp && typeof obj.link === 'string') {
-        const m = /\/(?:bofang|play)\/\d+-\d+-(\d+)\.html/i.exec(obj.link);
-        if (m) pageEp = Number(m[1]);
-      }
+      // MacCMS 的 link 是本集播放页，集号最可靠；nid 是「当前集数序号」（从 1 开始）。
+      // nid_num 等字段可能是影片 id 或总集数，只作兜底，避免把正常页误判成串页。
+      const m = typeof obj.link === 'string'
+        ? /\/(?:bofang|play)\/\d+-\d+-(\d+)\.html/i.exec(obj.link) : null;
+      const plausible = (v) => v != null && /^\d+$/.test(String(v)) && Number(v) > 0 && Number(v) <= 1000;
+      if (m) pageEp = Number(m[1]);
+      else if (plausible(obj.nid ?? obj.ep)) pageEp = Number(obj.nid ?? obj.ep);
+      else if (plausible(obj.nid_num)) pageEp = Number(obj.nid_num);
     }
   }
   // 整部剧的播放列表：留作诊断，但打上 playlist 标记，客户端不拿它当本集线路。
