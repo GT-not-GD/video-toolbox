@@ -100,6 +100,8 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 进度**不再浮在画面上**，收进播放器的「选集」抽屉顶部：点选集才看到 `#cache-meter`，形如「第172集 34/86 片 · 68 MB/300 MB · 本集」加一条细进度条；切到下一集时会变成「第173集 … · 下一集」，`代理设置` 里还有「缓存内 N 片」的占用统计。
 
+**哪一集缓冲好了**：`#cache-done` 一行直接写「已缓冲完 2 集：第172集、第173集」，抽屉里的集数按钮也会给整集缓存完的那一集加青色边框（`button.cached`，悬停写「✓ 整集已缓冲完，可无缝起播」），只缓冲了一部分的写 `预缓冲 34/86 片`（`button.caching`）。判定不是靠猜：`cacheSnapshot()` 记下每集的分片 URL 清单，`refreshCachedBadges()` 用 Cache Storage 的**真实条目**重新数一遍；被 1600 片上限淘汰、点「清空缓存」或预算改动后，标记会自动撤掉，不谎报已缓冲完。`代理设置` 的占用统计也附上「已缓冲完 N 集：…」。账本只存内存里的清单（不把视频写进 localStorage、不进 Drive），页面重载后重新缓冲时才会再认识这些集；缓存本身仍在 `vtb-segments-v1`。若某集有几片下载失败，进度条会写「本集完（N 片失败）」且不标为已缓冲完。
+
 ## 选集身份与串集防护
 
 站方播放页里既有本集地址，也有整部剧的播放列表（MacCMS 的 `play_list`），旧版把候选地址截前 8 条再挑第一条可用，于是每一集都拿到第 1 集那条 `m3u8`——外部详情选集、播放器内选集、「下一集」全都播同一集。
@@ -129,7 +131,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 全站滚动条是 6px 细条、透明轨道、滑块平时隐形，滚动/悬停时淡入（`bindScrollbarHints()` 临时加 `.scrolling` 约 700ms）。注意 Chrome 121+ 只要标准属性 `scrollbar-width`/`scrollbar-color` 非 `auto` 就会**忽略** `::-webkit-scrollbar-*` 伪类、画出系统默认的白色滚动条，所以标准属性只放在 `@supports (-moz-appearance: none)`（Firefox）里，Chrome 走 WebKit 伪类；v3.35.50 修掉了「还是白白一条」。
 
-播放器里也能直接标记：控制条显示「线路 X（有广告）」徽标与 `#btn-line-ads` 按钮，标题写明当前线路，选集抽屉头写明线路名与广告状态。点广告按钮标记的是**整条线路**（按 `siteId:source` 存偏好），不是单一一集；开启「自动最佳线路」时标记后会立刻重新评估并切到同一集的更佳线路，取消标记则恢复这条线路的优先级。全站滚动条统一为 6px 细条、平时隐形，滚动/悬停时才淡入（`bindScrollbarHints()` 给滚动元素临时加 `.scrolling`），Firefox 走 `scrollbar-color`。
+播放器里也能直接标记：控制条显示「线路 X（有广告）」徽标与 `#btn-line-ads` 按钮，标题写明当前线路，选集抽屉头写明线路名与广告状态；抽屉里另有一枚带文字的 `#btn-player-ads`（「标记 X 线有广告（整条线路）」/「取消 …」），不用去找控制条上会自动隐藏的小 icon。**换源同样在播放器里完成**：抽屉的 `#player-lines` 一行列出所有线路，当前线路高亮、被标记广告的线路显示为橙色，点另一条就 `switchPlayerSource()` 把 `state.source`/`lineChosenFor` 设好并 `loadEpisode()` 播**当前同一集**的该线路地址（不是回到第 1 集、也不是只改默认线路），手动换源优先于后台测速。这一行可横向滚动，固定 32px 高，不会把 173 集的棋盘压扁。点广告按钮标记的是**整条线路**（按 `siteId:source` 存偏好），不是单一一集；开启「自动最佳线路」时标记后会立刻重新评估并切到同一集的更佳线路，取消标记则恢复这条线路的优先级。全站滚动条统一为 6px 细条、平时隐形，滚动/悬停时才淡入（`bindScrollbarHints()` 给滚动元素临时加 `.scrolling`），Firefox 走 `scrollbar-color`。
 
 ## 数据与隐私
 
@@ -141,11 +143,11 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 16 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态
+npm test                      # 17 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
-`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
+`test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条线路的假上游验证可播/速度/画质评分、广告降优先与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-player-lines-cache.mjs` 用真源码 + 假 DOM 验证抽屉内换源播同一集、整线广告标记可切换、缓存账本按 Cache Storage 真实条目给出「已缓冲完哪几集」并在淘汰后撤销标记；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集。
 
 `index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 

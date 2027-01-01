@@ -41,7 +41,7 @@ const state = {
   catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
  lineBusy: false, lineChosenFor: '', lineChosen: '',
-  showDiagnostics: false, cache: null, lineMeasureFor: '',
+  showDiagnostics: false, cache: null, cacheTracks: new Map(), lineMeasureFor: '',
 };
 let cacheToken = 0;
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
@@ -418,8 +418,9 @@ function cacheLabel(c) {
 }
 function renderCacheMeter() {
   const c = state.cache;
+  cacheSnapshot(c);
   const info = $('#cache-usage');
-  if (info && !$('#modal-settings').classList.contains('hidden')) info.textContent = cacheLabel(c);
+  if (info && !$('#modal-settings').classList.contains('hidden')) info.textContent = cacheLabel(c) + cacheDoneText('；');
   const box = $('#cache-meter');
   if (!box) return;
   const label = box.querySelector('.cache-label');
@@ -433,7 +434,69 @@ async function refreshCacheUsage() {
   try {
     const usage = await cacheUsage(await openCache());
     const info = $('#cache-usage');
-    if (info) info.textContent = `${cacheLabel(state.cache)}（缓存内 ${usage.entries} 片）`;
+    if (info) info.textContent = `${cacheLabel(state.cache)}（缓存内 ${usage.entries} 片）${cacheDoneText('；')}`;
+  } catch { /* Cache Storage 不可用时静默 */ }
+}
+
+/* ── 哪一集已经缓冲好：按集记分片清单，用 Cache Storage 真实条目核对 ──
+   只记清单，不把视频写进 localStorage；缓存被淘汰/清空后标记会自动消失。 */
+function cacheEpisodeKey(item, ep) {
+  return `${item?.id || item?.siteId || ''}:${ep?.source || ep?.sid || '默认'}:${ep?.ep || ''}`;
+}
+function cacheSnapshot(c) {
+  if (!c?.key || !state.cacheTracks) return;
+  const prev = state.cacheTracks.get(c.key) || {};
+  state.cacheTracks.set(c.key, {
+    ...prev, key: c.key, label: c.label || prev.label || '', urls: c.urls || prev.urls || [],
+    cached: c.done || 0, total: c.total || prev.total || 0, complete: c.complete === true,
+  });
+  paintCachedBadges();
+}
+function cacheDoneList() {
+  const item = playCtx?.item || state.detail;
+  const prefix = `${item?.id || item?.siteId || ''}:`;
+  return [...(state.cacheTracks?.values() || [])]
+    .filter((t) => t.complete && t.total > 0 && t.cached >= t.total && t.key.startsWith(prefix))
+    .map((t) => t.label);
+}
+function cacheDoneText(sep = '') {
+  const list = cacheDoneList();
+  return list.length ? `${sep}已缓冲完 ${list.length} 集：${list.join('、')}` : '';
+}
+function paintCachedBadges() {
+  const box = $('#player-episodes');
+  const tracks = state.cacheTracks || new Map();
+  for (const b of box?.querySelectorAll?.('button[data-cache-key]') || []) {
+    const t = tracks.get(b.dataset.cacheKey);
+    const full = !!(t && t.complete && t.total > 0 && t.cached >= t.total);
+    b.classList.toggle('cached', full);
+    b.classList.toggle('caching', !!t && !full && t.cached > 0);
+    b.dataset.cacheTitle ||= b.title;
+    const base = b.dataset.cacheTitle;
+    b.title = full ? `${base}\n✓ 整集已缓冲完，可无缝起播`
+      : (t?.cached ? `${base}\n预缓冲 ${t.cached}/${t.total} 片` : base);
+  }
+  const show = $('#cache-done');
+  if (show) {
+    const list = cacheDoneList();
+    show.textContent = list.length ? `已缓冲完 ${list.length} 集：${list.join('、')}`
+      : '已缓冲完：暂无（整集缓冲完会在这里列出）';
+    show.title = list.length ? `这些集的分片都在本浏览器缓存里：${list.join('、')}` : '';
+  }
+}
+async function refreshCachedBadges() {
+  if (typeof caches === 'undefined' || !state.cacheTracks?.size) return;
+  try {
+    const cache = await openCache();
+    const keys = await cache.keys();
+    const present = new Set(keys.map((k) => k?.url || String(k)));
+    for (const [key, t] of state.cacheTracks) {
+      if (!t.urls?.length) continue;
+      const n = t.urls.reduce((a, u) => a + (present.has(u) ? 1 : 0), 0);
+      if (!n) { state.cacheTracks.delete(key); continue; }
+      t.cached = n; t.total = t.urls.length; t.complete = n === t.urls.length;
+    }
+    paintCachedBadges();
   } catch { /* Cache Storage 不可用时静默 */ }
 }
 
@@ -456,34 +519,38 @@ async function runSegmentCache(plan, gen, token) {
   const usage = await cacheUsage(cache);
   if (!alive()) return;
   const label = () => plan.ep.label || `第${plan.ep.ep}集`;
+  const epKey = cacheEpisodeKey(plan.item, plan.ep);
+  const withKey = (c) => ({ ...c, key: epKey, urls, complete: false });
   const src = assetUrl(plan.best.url, plan.best.referer || plan.ep.href);
   let urls;
   try { urls = await segmentUrls(src); } catch (err) {
-    state.cache = { label: label(), done: 0, total: 0, bytes: usage.bytes, budget, note: `清单读取失败：${err.message}` };
+    state.cache = withKey({ label: label(), done: 0, total: 0, bytes: usage.bytes, budget, note: `清单读取失败：${err.message}` });
     renderCacheMeter(); return;
   }
   if (!alive() || !urls.length || usage.bytes >= budget) {
-    state.cache = { label: label(), done: 0, total: urls.length, bytes: usage.bytes, budget,
-      note: usage.bytes >= budget ? '已达上限，可点「清空缓存」' : '没有可缓存的分片' };
+    state.cache = withKey({ label: label(), done: 0, total: urls.length, bytes: usage.bytes, budget,
+      note: usage.bytes >= budget ? '已达上限，可点「清空缓存」' : '没有可缓存的分片' });
     renderCacheMeter(); return;
   }
   // 从当前播放位置附近开始，已缓存的直接跳过，避免和正在播的分片抢带宽。
   const video = $('#video'), dur = Number(video.duration);
   const start = Number.isFinite(dur) && dur > 0
     ? Math.max(0, Math.floor(video.currentTime / dur * urls.length) - 1) : 0;
-  state.cache = { label: label(), done: Math.min(start, urls.length), total: urls.length,
-    bytes: usage.bytes, budget, note: '本集' };
+  state.cache = withKey({ label: label(), done: Math.min(start, urls.length), total: urls.length,
+    bytes: usage.bytes, budget, note: '本集' });
   renderCacheMeter();
   const progress = (p) => {
     if (!alive()) return;
-    state.cache = { ...state.cache, ...p, label: label(), budget, note: '本集' };
+    state.cache = withKey({ ...state.cache, ...p, label: label(), budget, note: '本集' });
     renderCacheMeter();
   };
   const out = await cacheSegments(urls, { cache, budget, startIndex: start, usedBytes: usage.bytes,
     concurrency: 2, onProgress: progress, shouldStop: () => !alive() });
   if (!alive()) return;
-  state.cache = { label: label(), done: out.done, total: out.total, bytes: out.bytes, budget,
-    note: out.stopped ? '已达上限' : '本集已缓冲完' };
+  const firstDone = !out.stopped && !out.failed && out.done >= out.total;
+  state.cache = { key: epKey, urls, complete: firstDone, label: label(), done: out.done, total: out.total,
+    bytes: out.bytes, budget,
+    note: out.stopped ? '已达上限' : out.failed ? `本集完（${out.failed} 片失败）` : '本集已缓冲完' };
   renderCacheMeter();
   // 本集缓冲完 → 如有下一集，先备好它的播放计划（片尾可直接无缝衔接），再接着缓存分片。
   const next = nextEpisode(plan.item, plan.ep);
@@ -505,17 +572,21 @@ async function runSegmentCache(plan, gen, token) {
   const used = await cacheUsage(cache);
   if (!alive() || used.bytes >= budget) return;
   const nextLabel = nextPlan.ep.label || `第${nextPlan.ep.ep}集`;
-  state.cache = { label: nextLabel, done: 0, total: nextUrls.length, bytes: used.bytes, budget, note: '下一集' };
+  const nextKey = cacheEpisodeKey(plan.item, nextPlan.ep);
+  const withNext = (c) => ({ ...c, key: nextKey, urls: nextUrls, complete: false });
+  state.cache = withNext({ label: nextLabel, done: 0, total: nextUrls.length, bytes: used.bytes, budget, note: '下一集' });
   renderCacheMeter();
   const nextOut = await cacheSegments(nextUrls, { cache, budget, usedBytes: used.bytes, concurrency: 2,
     onProgress: (p) => {
       if (!alive()) return;
-      state.cache = { ...state.cache, ...p, label: nextLabel, budget, note: '下一集' };
+      state.cache = withNext({ ...state.cache, ...p, label: nextLabel, budget, note: '下一集' });
       renderCacheMeter();
     }, shouldStop: () => !alive() });
   if (!alive()) return;
-  state.cache = { label: nextLabel, done: nextOut.done, total: nextOut.total, bytes: nextOut.bytes,
-    budget, note: nextOut.stopped ? '已达上限' : '下一集已缓冲完' };
+  const nextDone = !nextOut.stopped && !nextOut.failed && nextOut.done >= nextOut.total;
+  state.cache = { key: nextKey, urls: nextUrls, complete: nextDone,
+    label: nextLabel, done: nextOut.done, total: nextOut.total, bytes: nextOut.bytes,
+    budget, note: nextOut.stopped ? '已达上限' : nextOut.failed ? `下一集完（${nextOut.failed} 片失败）` : '下一集已缓冲完' };
   renderCacheMeter();
 }
 
@@ -988,13 +1059,17 @@ function renderPlayerEpisodes() {
   const lineName = String(ep?.source || ep?.sid || '默认');
   const lineAds = !!linePrefs[lineKey(item, ep)]?.ads;
   head.textContent = `选集 · 线路 ${lineName}${lineAds ? '（有广告）' : ''} · ${seq.length} 集`;
-  // 缓存进度只在「选集」抽屉里显示，不浮在画面上；重绘时把同一个元素放回去。
-  const meter = $('#cache-meter');
-  box.replaceChildren(head, ...(meter ? [meter] : []));
+  // 缓存进度、换源、广告标记都只在「选集」抽屉里显示，不浮在画面上；
+  // 重绘时把这几个固定元素原样放回去，避免进度条被重建、抽屉格子被挤压。
+  const fixed = [...(box.querySelectorAll?.('.pe-fixed') || [])];
+  box.replaceChildren(head, ...fixed);
+  renderPlayerSources();
+  syncPlayerAdsButton();
   for (const e of seq) {
     const b = document.createElement('button');
     b.textContent = e.label || `第${e.ep}集`;
     b.title = e.href;
+    b.dataset.cacheKey = cacheEpisodeKey(item, e);
     if (e.href === ep?.href || e.ep === ep?.ep) b.classList.add('on');
     b.addEventListener('click', () => {
       box.classList.add('hidden');
@@ -1003,6 +1078,8 @@ function renderPlayerEpisodes() {
     box.appendChild(b);
   }
   renderCacheMeter();
+  paintCachedBadges();
+  refreshCachedBadges(); // 用 Cache Storage 真实条目复核「哪一集已缓冲完」
 }
 
 // 逐条探活：走与播放完全相同的 __vtb__/asset 通道，m3u8 再探第一片分片。
@@ -1222,7 +1299,64 @@ function syncLineBadge() {
     ? `取消 ${name} 线的广告标记（标记针对整条线路，不是单一一集）`
     : `把 ${name} 线标记为有广告（整条线路降为低优先度，不是单一一集）`;
   btn.setAttribute('aria-label', btn.title);
+  syncPlayerAdsButton();
 }
+// 换源与标记广告都收进播放器的「选集」抽屉：不用退出影片、不用回详情页。
+function playerLineNames() {
+  const item = playCtx?.item || state.detail;
+  return [...new Set((item?.episodes || []).map((e) => e.source || '默认'))];
+}
+function renderPlayerSources() {
+  const box = $('#player-lines');
+  if (!box) return;
+  const names = playerLineNames();
+  const ep = playCtx?.ep || state.episode;
+  const item = playCtx?.item || state.detail;
+  const cur = String(ep?.source || ep?.sid || state.source || '默认');
+  box.replaceChildren();
+  const cap = document.createElement('span');
+  cap.className = 'pe-caption';
+  cap.textContent = names.length ? '换源' : '换源 · 暂无其它线路';
+  box.appendChild(cap);
+  for (const name of names) {
+    const b = document.createElement('button');
+    b.textContent = name;
+    if (name === cur) b.classList.add('on');
+    if (linePrefs[lineKey(item, { ...ep, source: name })]?.ads) b.classList.add('ad-line');
+    b.title = `切到 ${name} 线路，播当前同一集（整条线路，不是单一一集）`;
+    b.addEventListener('click', () => switchPlayerSource(name));
+    box.appendChild(b);
+  }
+}
+async function switchPlayerSource(name) {
+  const item = playCtx?.item || state.detail;
+  const ep = playCtx?.ep || state.episode;
+  if (!item || !ep) return toast('先播放一集，再换源');
+  if (name === String(ep.source || ep.sid || '默认')) return;
+  const target = findEpisode(item, { ep: ep.ep, source: name });
+  if (!target) return toast(`没有 ${name} 线的第 ${ep.ep} 集`);
+  state.source = name;
+  state.lineChosenFor = item.id; // 手动换源优先，别被后台测速立刻改回去
+  state.lineChosen = lineKey(item, target);
+  renderEpisodes(); renderPlayerSources(); syncLineBadge();
+  await loadEpisode(target);
+  toast(`已换到 ${name} 线 · 同一集 ${ep.label || `第${ep.ep}集`}`);
+}
+function syncPlayerAdsButton() {
+  const ep = playCtx?.ep || state.episode;
+  const item = playCtx?.item || state.detail;
+  const btn = $('#btn-player-ads');
+  if (!btn) return;
+  const name = String(ep?.source || ep?.sid || '默认');
+  const ads = !!linePrefs[lineKey(item, ep)]?.ads;
+  btn.classList.toggle('on', ads);
+  btn.textContent = ads ? `取消 ${name} 线的广告标记` : `标记 ${name} 线有广告（整条线路）`;
+  btn.title = ads
+    ? `取消 ${name} 线的广告标记（针对整条线路，不是单一一集）`
+    : `把 ${name} 线标记为有广告（整条线路低优先度，不是单一一集）`;
+  btn.setAttribute('aria-label', btn.title);
+}
+
 const LINE_PREFS_KEY = 'vtb_line_prefs_v1';
 const LINE_LIMIT = 4; // 后台测速最多看 4 条，别让 8 条线路把桥打满
 let linePrefs = (() => {
@@ -1711,7 +1845,7 @@ async function playNext() {
 function togglePlayerEpisodes(force = null) {
   const box = $('#player-episodes');
   const show = force === null ? box.classList.contains('hidden') : force;
-  if (show) renderPlayerEpisodes();
+  if (show) { renderPlayerEpisodes(); refreshCachedBadges(); }
   box.classList.toggle('hidden', !show);
 }
 
@@ -1784,7 +1918,7 @@ syncLineBadge();
 syncDiagnostics();
 renderCacheMeter();
 // 播放器内直接标记广告：作用于「整条线路」，不是单一一集；标记后立刻重新自动选路。
-$('#btn-line-ads').addEventListener('click', async () => {
+async function toggleLineAds() {
   const ep = playCtx?.ep || state.episode;
   const item = playCtx?.item || state.detail;
   if (!item || !ep) return toast('先播放一集，再标记这条线路');
@@ -1800,6 +1934,7 @@ $('#btn-line-ads').addEventListener('click', async () => {
   toast(ads
     ? `已取消 ${name} 线的广告标记（整条线路，不是单一一集）`
     : `已把 ${name} 线整条标记为有广告，之后自动选路会降低它的优先级`);
+  renderPlayerSources();
   if (!ads && settings.autoLine) {
     const winner = await pickBestLine(item, ep);
     if (winner && winner.key !== key) {
@@ -1807,7 +1942,9 @@ $('#btn-line-ads').addEventListener('click', async () => {
       playerHint(`已避开有广告的 ${name} 线，改走 ${winner.name} 线的同一集`, 4200);
     }
   }
-});
+}
+$('#btn-line-ads').addEventListener('click', () => toggleLineAds());
+$('#btn-player-ads').addEventListener('click', () => toggleLineAds());
 $('#btn-line-auto').addEventListener('click', () => {
   settings.autoLine = !settings.autoLine;
   saveSettings();
@@ -1858,7 +1995,7 @@ $('#btn-settings').addEventListener('click', () => {
   $('#set-playproxy').checked = settings.playProxy;
   $('#set-cachemb').value = String(settings.cacheMB);
   $('#set-result').classList.add('hidden');
-  renderSyncInfo(); refreshCacheUsage();
+  renderSyncInfo(); refreshCacheUsage(); refreshCachedBadges();
   modal('#modal-settings', true);
 });
 $('#set-test').addEventListener('click', async () => {
@@ -1948,6 +2085,7 @@ $('#btn-cache-clear').addEventListener('click', async () => {
   await clearCache();
   cacheToken++;
   state.cache = null;
+  state.cacheTracks?.clear();
   renderCacheMeter(); refreshCacheUsage();
   toast('已清空分片缓存');
 });
