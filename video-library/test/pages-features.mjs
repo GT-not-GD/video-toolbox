@@ -28,7 +28,7 @@ const assetUrl = (target, referer = '') =>
 let calls = [];
 let rules = [];
 const ctx = {
-  logEvent: () => {},
+  logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
   PROBE_TIMEOUT: 6000,
   assetUrl,
@@ -177,7 +177,10 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /function resumeEntry/);
   assert.doesNotMatch(app, /\$\{episodeStats\(item\)\.sources\} 线路/);
   assert.match(app, /episodeStats\(item\)\.episodes\} 集/);
-  assert.match(app, /async function loadCatalog\(append = false\)/);
+  assert.match(app, /async function loadCatalog\(append = false, forcedPage = 0\)/);
+  assert.match(app, /function catalogNextPage\(\)/);
+  assert.match(app, /const CAT_MAX_PAGE = 200/);
+  assert.match(app, /window\.addEventListener\('scroll'/);
   assert.match(app, /loadCatalog\(true\)/);
   assert.match(app, /function initInfiniteScroll/);
   assert.match(app, /syncMessage\('unblock'/);

@@ -33,8 +33,9 @@ try {
   const detailHtml = await viaProxy(detailUrl);
   const meta = extractMeta(detailHtml, detailUrl, 'gqc');
   assert.equal(meta.title, '测试深海');
-  assert.equal(meta.episodes.length, 2);
+  assert.equal(meta.episodes.length, 2, '相关推荐里别部剧的播放链接不算本片选集');
   assert.equal(meta.episodes[0].href, `${GQC_ORIGIN}/bofang/7-1-1.html`);
+  assert.ok(meta.episodes.every((e) => e.id === '7'), '选集只保留本片 id');
 
   const epUrl = meta.episodes[0].href;
   const playHtml = await viaProxy(epUrl);

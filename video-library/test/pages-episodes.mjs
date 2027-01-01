@@ -33,13 +33,14 @@ const playHtml = (n) => `<!doctype html><html><body>
 
 const item = { id: 'lib-102611', title: '凡人修仙传', episodes: eps, streams: {} };
 const ctx = {
-  logEvent: () => {},
+  logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   console, URL, URLSearchParams, Date, Error, JSON, String, Number, Set, Map, Math, Promise, Object, Array,
   PROBE_CONCURRENCY: 3,
   extractStreams,
   parseSiteUrl,
   episodeSequence: (it, ep) => (it?.episodes || []).filter((e) => (e.source || '默认') === (ep?.source || '默认')),
   streamOwners: new Map(),
+  streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   state: { detail: item },
   store: { get: () => null },
   persist: () => {},
@@ -77,7 +78,7 @@ for (const ep of eps) {
   used.add(plan.best.url);
   for (const s of plan.streams) assert.equal(s.url, epUrl(ep.ep), `第${ep.ep}集的线路里混进了别集地址`);
   assert.equal(plan.next, nextUrl(ep.ep));
-  ctx.streamOwners.set(plan.best.url, ep.href); // 模拟 play() 记下的地址归属
+  ctx.streamOwners.set(ctx.streamOwnerKey(item, plan.best.url), ep.href); // 模拟 play() 记下的地址归属
 }
 
 // 2b. 只有整剧播放列表、没有 iframe / 配置里的本集地址时，也要按 URL 集号取本集那一条。
@@ -88,7 +89,7 @@ for (const ep of eps) {
   const plan = await resolveAndProbe(ep, listOnlyItem);
   assert.equal(plan.best.url, epUrl(ep.ep), `只有播放列表时第${ep.ep}集也要拿到自己的地址`);
   assert.equal(plan.streams.length, 1, '不能把整剧列表当成本集的多条线路');
-  ctx.streamOwners.set(plan.best.url, ep.href);
+  ctx.streamOwners.set(ctx.streamOwnerKey(item, plan.best.url), ep.href);
 }
 ctx.fetchViaProxy = async (url) => {
   const m = /\/bofang\/102611-6-(\d+)\.html/.exec(url);
@@ -118,7 +119,7 @@ const lastPlan = await resolveAndProbe(eps[2], shortItem);
 assert.equal(lastPlan.best.url, epUrl(3), '最后一集仍要拿到自己的地址');
 
 // 5. 页面里混进上一集已播过的地址时，探活选路阶段就把它挡掉。
-ctx.streamOwners.set(epUrl(2), eps[1].href);
+ctx.streamOwners.set(ctx.streamOwnerKey(item, epUrl(2)), eps[1].href);
 ctx.fetchViaProxy = async () => playHtml(3) + `<iframe src="https://play.gqc.ink/player/ec.php?url=${epUrl(2)}"></iframe>`;
 delete item.streams[eps[2].href];
 const guarded = await resolveAndProbe(eps[2], item);
@@ -279,8 +280,9 @@ assert.ok(!guarded.streams.some((s) => s.url === epUrl(2)), '别集地址要挡�
 // 6. 客户端接线：换集先停旧画面，播放时按地址归属拦截串集。
 assert.match(app, /if \(playCtx && playCtx\.ep\.href !== ep\.href\)/);
 assert.match(app, /stopPlayback\(\);\s*\n\s*playCtx = null;/);
-assert.match(app, /const owner = streamOwners\.get\(stream\.url\)/);
-assert.match(app, /streamOwners\.set\(stream\.url, ep\.href\)/);
+assert.match(app, /const owner = streamOwners\.get\(streamOwnerKey\(item, stream\.url\)\)/);
+assert.match(app, /function streamOwnerKey/);
+assert.match(app, /streamOwners\.set\(streamOwnerKey\(item, stream\.url\), ep\.href\)/);
 assert.match(app, /STREAMS_CACHE_V = 4/);
 assert.match(app, /整剧列表第\$\{parsed\.ep\}条/);
 assert.match(app, /未确认 · 页面脚本/);
@@ -300,7 +302,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   const pings = [];
   let bridgeCalls = 0, proxyCalls = 0, bridgeSucceedsOn = 0, delay = 0;
   const fctx = {
-    logEvent: () => {},
+    logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
     URL, Error, String, Array, Object, Promise, AbortSignal, Map,
     BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 45000, BRIDGE_FAST_TIMEOUT: 12000,
     BRIDGE_HOSTS: [/^(?:www\.)?gqc2\.top$/i],

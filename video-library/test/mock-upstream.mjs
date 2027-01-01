@@ -29,7 +29,8 @@ export function startMockUpstream() {
       return html(`<h1>测试深海 - 共青春影院</h1>
         <meta property="og:image" content="/cover/7.jpg">
         <div class="detail-desc">2025年的测试片。类型:剧情 地区:中国大陆</div>
-        <div id="playlist"><a href="/bofang/7-1-1.html">第1集</a><a href="/bofang/7-1-2.html">第2集</a></div>`);
+        <div id="playlist"><a href="/bofang/7-1-1.html">第1集</a><a href="/bofang/7-1-2.html">第2集</a></div>
+        <div id="related"><a href="/bofang/8-9-1.html">云深不知梦 [第1集]</a><a href="/bofang/301862-6-12.html">万界独尊第12集</a></div>`);
     }
     if (u.pathname === '/neirong/8.html') {
       return html('<h1>第二部片</h1><div id="playlist"><a href="/bofang/8-1-1.html">第1集</a></div>');

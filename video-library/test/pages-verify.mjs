@@ -21,7 +21,7 @@ const makeEl = () => ({ classList: { contains: () => false, toggle: () => {}, ad
 const $ = (s) => { if (!els.has(s)) els.set(s, makeEl()); return els.get(s); };
 let tid = 0;
 const ctx = {
-  logEvent: () => {},
+  logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, Error, String, Number, Object, Array, Math, Promise, Date, Map, Set,
   window: {
     addEventListener: (type, fn) => { if (type === 'message') handler = fn; },
