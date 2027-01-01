@@ -181,12 +181,64 @@ assert.ok(!guarded.streams.some((s) => s.url === epUrl(2)), '别集地址要挡�
   };
 }
 
+// 5c. 用户实测「测试每一集都失败」：页面只有播放列表，且没有「第NN集」标签。
+// 这时 MacCMS 的 nid 就是列表里的第几条，必须能按集号定位，而不是一律报「没找到该集条目」。
+{
+  const cases = [1, 17, 20].map((n) => ({ ep: n, sid: '6', source: '6', label: `第${n}集`,
+    href: `${ORIGIN}/bofang/102611-6-${n}.html` }));
+  const urls = Array.from({ length: 20 }, (_, i) => epUrl(i + 1));
+  const bareHtml = `<script>var play_list_data="${urls.join('#')}";</script>`;
+  const bareItem = { ...item, episodes: cases, streams: {} };
+  ctx.streamOwners.clear();
+  ctx.fetchViaProxy = async () => bareHtml;
+  const bare = extractStreams(bareHtml, cases[1].href);
+  assert.equal(bare.playlist.length, 20, '无集号标签的整剧列表也要落成条目');
+  assert.ok(bare.playlist.every((x) => !x.explicit));
+  assert.equal(bare.playlist[16].url, epUrl(17));
+  assert.ok(bare.streams.every((x) => x.playlist), '列表地址不能留成页面候选');
+  for (const ep of cases) {
+    const plan = await resolveAndProbe(ep, bareItem);
+    assert.equal(plan.best.url, epUrl(ep.ep), `第${ep.ep}集按列表位置取自己的地址`);
+    assert.equal(plan.streams.length, 1);
+    assert.match(plan.streams[0].source, new RegExp(`整剧列表第${ep.ep}条`));
+  }
+  // 带集号标签的多线路列表（$$$ 分隔）与 [{name,url}] 数组也能按集号取本集。
+  const labelled = Array.from({ length: 20 }, (_, i) => `第${i + 1}集$${epUrl(i + 1)}`).join('#');
+  const multi = `${labelled}$$$${Array.from({ length: 20 }, (_, i) => `第${i + 1}集$https://cdn2.example/ep${i + 1}/index.m3u8`).join('#')}`;
+  ctx.fetchViaProxy = async () => `<script>var play_list_data="${multi}";</script>`;
+  delete bareItem.streams[cases[1].href];
+  const multiPlan = await resolveAndProbe(cases[1], bareItem);
+  assert.equal(multiPlan.best.url, epUrl(17), '多线路里也要按集号取本集');
+  const arr = Array.from({ length: 20 }, (_, i) => ({ name: `第${i + 1}集`, url: epUrl(i + 1) }));
+  ctx.fetchViaProxy = async () => `<script>var list=${JSON.stringify(arr)};</script>`;
+  delete bareItem.streams[cases[1].href];
+  const jsonPlan = await resolveAndProbe(cases[1], bareItem);
+  assert.equal(jsonPlan.best.url, epUrl(17), '结构化 [{name,url}] 列表也要按集号取本集');
+  // 页面只写唯一一条地址（没有整剧列表）时，允许当「未确认」地址用。
+  ctx.fetchViaProxy = async () => `<script>var playurl="${epUrl(17)}";</script>`;
+  delete bareItem.streams[cases[1].href];
+  const single = await resolveAndProbe(cases[1], bareItem);
+  assert.equal(single.best.url, epUrl(17));
+  assert.match(single.streams[0].source, /未确认 · 页面脚本|本集播放器/, '唯一地址应被认成本集或未确认地址');
+  // 多条无归属候选且没有播放列表时仍要报错，但错误信息带上诊断数量。
+  ctx.fetchViaProxy = async () => `<script>var a="${epUrl(1)}"; var b="${epUrl(2)}";</script>`;
+  delete bareItem.streams[cases[1].href];
+  await assert.rejects(() => resolveAndProbe(cases[1], bareItem), /播放列表 0 条.*页面候选 2 条/);
+  ctx.fetchViaProxy = async (url) => {
+    const m = /\/bofang\/102611-6-(\d+)\.html/.exec(url);
+    if (!m) throw Error('假上游没有 ' + url);
+    return playHtml(Number(m[1]));
+  };
+}
+
 // 6. 客户端接线：换集先停旧画面，播放时按地址归属拦截串集。
 assert.match(app, /if \(playCtx && playCtx\.ep\.href !== ep\.href\)/);
 assert.match(app, /stopPlayback\(\);\s*\n\s*playCtx = null;/);
 assert.match(app, /const owner = streamOwners\.get\(stream\.url\)/);
 assert.match(app, /streamOwners\.set\(stream\.url, ep\.href\)/);
 assert.match(app, /STREAMS_CACHE_V = 4/);
+assert.match(app, /整剧列表第\$\{parsed\.ep\}条/);
+assert.match(app, /未确认 · 页面脚本/);
 assert.match(app, /该线路唯一的播放地址/);
 assert.match(app, /BRIDGE_TIMEOUT = 60000/);
 assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');

@@ -887,7 +887,7 @@ function mediaBytes(bytes) {
 
 // 一条线路的一集只有 1 个播放地址。播放页里的整部剧播放列表、其它线路/集数的
 // 地址只是模板数据，绝不能列成「本集的 8 条线路」，更不能取列表第一条当本集。
-// 只认三样：本集播放器/iframe 的 url=、播放列表里按集号标出的那一条、video 标签。
+// 本集播放器/iframe 的 url=、播放列表里按集号或位置标出的那一条、video 标签。
 async function resolvePlayPage(url, depth = 0) {
   if (depth > 1) return { streams: [], current: [], next: '' };
   let html;
@@ -909,14 +909,34 @@ async function resolvePlayPage(url, depth = 0) {
   }
   const list = out.playlist || [];
   const explicit = list.filter((x) => x.explicit !== false);
-  const entry = parsed?.kind === 'play' ? explicit.find((x) => x.ep === parsed.ep) : null;
-  // 出现在播放列表里、却属于别的集的地址，一律不算本集地址。
+  const ordered = list.filter((x) => !x.explicit);
+  // 出现在播放列表里、却明确标成别集的地址，一律不算本集地址。
   const otherEp = (u) => list.find((x) => x.url === u && x.explicit && x.ep !== parsed?.ep);
+  const pickEntry = () => {
+    if (parsed?.kind !== 'play') return null;
+    // 1) 有「第NN集」标签就按集号取，不用猜位置。
+    const labelled = explicit.find((x) => x.ep === parsed.ep);
+    if (labelled) return { entry: labelled, how: '按集号' };
+    // 2) 没集号标签时，MacCMS 的 nid 就是列表里的第几条，按位置取本集。
+    //    顺序定位要有旁证：列表从第 1 条连续、播放器写明本集集号、或下集链接指向下一集。
+    if (ordered.length >= parsed.ep) {
+      const contiguous = ordered.every((x, i) => x.ep === i + 1);
+      const jumpEp = next ? parseSiteUrl(next)?.ep : 0;
+      if (contiguous || out.pageEp === parsed.ep || jumpEp === parsed.ep + 1) {
+        return { entry: ordered[parsed.ep - 1], how: `整剧列表第${parsed.ep}条` };
+      }
+    }
+    return null;
+  };
+  const picked = pickEntry();
   let chosen = null;
   const cur = (out.current || [])[0];
   if (cur && !otherEp(cur.url)) chosen = { ...cur, current: true, referer: url };
-  else if (entry) {
-    chosen = { url: entry.url, type: entry.type || 'm3u8', source: `本集播放列表 · 第${entry.ep}集`, current: true, referer: url };
+  else if (picked) {
+    chosen = {
+      url: picked.entry.url, type: picked.entry.type || 'm3u8',
+      source: `本集播放列表 · 第${parsed.ep}集（${picked.how}）`, current: true, referer: url,
+    };
   }
   if (!chosen) {
     const tag = out.streams.find((s) => s.trusted && !otherEp(s.url));
@@ -927,9 +947,15 @@ async function resolvePlayPage(url, depth = 0) {
     const sub = await resolvePlayPage(frame.url, depth + 1);
     if (sub.streams.length) chosen = { ...sub.streams[0], referer: frame.url };
   }
-  // 不再拿「页面脚本候选第一条」兜底：那条正是整剧列表里的第 1 集地址。
+  // 页面只写了唯一一条不属于整剧列表的地址时，允许当「未确认」地址用；
+  // 多条候选仍不取第一条，因为那正是整剧列表的第 1 集地址。
+  if (!chosen) {
+    const loose = out.streams.filter((s) => !s.playlist && !s.trusted);
+    if (loose.length === 1) chosen = { ...loose[0], source: '未确认 · 页面脚本', current: true, referer: url };
+  }
   if (!chosen && depth === 0 && parsed?.kind === 'play') {
-    throw new Error(`没解析出第${parsed.ep}集的地址（页面只有整剧播放列表，且没找到该集条目）`);
+    const loose = out.streams.filter((s) => !s.playlist).length;
+    throw new Error(`没解析出第${parsed.ep}集的地址（播放列表 ${list.length} 条/带集号 ${explicit.length} 条/按顺序 ${ordered.length} 条，页面候选 ${loose} 条，框架 ${out.iframes.length} 个；可点「重试这一集」并把这行诊断发我）`);
   }
   return { streams: chosen ? [chosen] : [], current: chosen && chosen.current ? [chosen] : [], next };
 }

@@ -138,23 +138,61 @@ function queryMedia(raw, base, out, hint = '本集播放器') {
   return u;
 }
 
-// MacCMS 的播放列表是「第01集$地址#第02集$地址」或多条这种字符串组成的数组。
-// 按集号落成 {ep,url}：页面只给整剧列表时，客户端也能按集号取到本集地址。
-function playlistEntries(strs, base) {
+// MacCMS 的播放列表是「第01集$地址#第02集$地址」，多条线路用 $$$ 分隔；模板也常把它
+// 直接写成普通 <script> 里的字符串或 [{name,url}] 数组。没有集号标签时，顺序号就是
+// nid（当前来源内第几集），照样能按集号定位。
+function playlistEntries(strs, base, requireList = false) {
   const out = [];
-  let order = 0;
+  const seen = new Set();
+  let pos = 0;
+  const isMedia = (url) => {
+    try { return /\.(?:m3u8|mp4)$/i.test(new URL(url).pathname); } catch { return false; }
+  };
+  const mediaOf = (part) => {
+    const at = part.indexOf('$');
+    const rest = (at >= 0 ? part.slice(at + 1) : part).trim();
+    const list = [];
+    mediaCandidates(rest, base, list, '播放列表');
+    if (!list.length) queryMedia(rest, base, list, '播放列表');
+    return list.find((x) => isMedia(x.url)) || null;
+  };
   for (const raw of strs) {
-    for (const part of String(raw).replace(/\\\//g, '/').split(/[#\r\n]+/)) {
-      const m = /(?:^|[$：:])\s*(https?:\/\/[^\s"'`]+?\.(?:m3u8|mp4)(?:\?[^\s"'`]*)?)/i.exec(part);
-      if (!m) continue;
+    for (const block of String(raw).replace(/\\\//g, '/').split(/\${3}/)) {
+      const parts = block.split(/[#\r\n]+/);
+      // 普通脚本必须长得像一份播放列表（# / $$$ 分隔的多集，或写明集号），
+      // 否则播放器配置里那一两条地址会被误认成「列表第 1 条」。
+      if (requireList && !/\${3}/.test(String(raw)) && parts.length < 2
+        && !parts.some((q) => /\d+\s*(?:集|话|期|ep)/i.test(q.split('$')[0] || ''))) continue;
+      for (const part of parts) {
+        const hit = mediaOf(part);
+        if (!hit || seen.has(hit.url)) continue;
+        seen.add(hit.url);
+        pos++;
+        const label = part.split('$')[0] || '';
+        const em = /(\d+)\s*(?:集|话|期|ep)/i.exec(label) || /^\s*(\d{1,4})\s*$/.exec(label);
+        out.push({ pos, label, ep: em ? Number(em[1]) : pos, url: hit.url, type: hit.type, explicit: !!em });
+      }
+    }
+  }
+  return out;
+}
+
+// [{name:"第17集",url:"https://…/index.m3u8"}] 这类结构化播放列表：按 name 里的集号归属。
+function namedEntries(texts, base) {
+  const out = [];
+  for (const text of texts) {
+    for (const m of String(text).matchAll(/\{[^{}]{0,500}\}/g)) {
+      let obj;
+      try { obj = JSON.parse(m[0]); } catch { continue; }
+      if (!obj || typeof obj !== 'object') continue;
+      const name = String(obj.name ?? obj.title ?? obj.ep ?? obj.label ?? '');
+      const em = /(\d+)\s*(?:集|话|期|ep)/i.exec(name) || /^\s*(\d{1,4})\s*$/.exec(name);
+      const raw = obj.url ?? obj.playurl ?? obj.src ?? obj.video_url ?? obj.videoUrl;
+      if (!em || typeof raw !== 'string') continue;
       const list = [];
-      mediaCandidates(m[1], base, list, '播放列表');
-      const hit = list[0];
-      if (!hit || out.some((x) => x.url === hit.url)) continue;
-      order++;
-      const label = part.split('$')[0] || '';
-      const em = /(\d+)\s*(?:集|话|期|ep)/i.exec(label);
-      out.push({ ep: em ? Number(em[1]) : order, url: hit.url, type: hit.type, explicit: !!em });
+      mediaCandidates(raw, base, list, '播放列表');
+      const hit = list.find((x) => { try { return /\.(?:m3u8|mp4)$/i.test(new URL(x.url).pathname); } catch { return false; } });
+      if (hit) out.push({ ep: Number(em[1]), url: hit.url, type: hit.type, explicit: true, label: name });
     }
   }
   return out;
@@ -223,7 +261,8 @@ export function extractStreams(html, baseUrl) {
   }
   // 播放列表往往就写在普通 <script> 里（MacCMS 模板），同样按「第NN集$地址」解析。
   const scriptTexts = scripts(html);
-  addPlaylist(playlistEntries(scriptTexts, baseUrl));
+  addPlaylist(playlistEntries(scriptTexts, baseUrl, true));
+  addPlaylist(namedEntries(scriptTexts, baseUrl));
   for (const s of scriptTexts) mediaCandidates(s, baseUrl, out, '页面脚本');
   // 已被认成播放列表条目的地址标成 playlist，绝不能再当「本集页面候选」。
   const playlistUrls = new Set(playlist.map((x) => x.url));
@@ -267,6 +306,9 @@ export function extractStreams(html, baseUrl) {
       }
     }
   }
+  // 合并多次解析后重排「顺序号」：无集号标签的条目统一按整份列表里的第几条归属。
+  let ordinal = 0;
+  for (const x of playlist) if (!x.explicit) { ordinal++; x.pos = ordinal; x.ep = ordinal; }
   const seen = new Set();
   return {
     streams: out.filter((x) => !seen.has(x.url) && seen.add(x.url)),
