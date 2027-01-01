@@ -11,7 +11,7 @@ const FILTER_KEY = 'vtb_catalog_v1';
 const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
 const BRIDGE_TAG = '__vtbBridge';
-const BRIDGE_TIMEOUT = 30000;
+const BRIDGE_TIMEOUT = 60000; // 桥内部 gmFetch→接力→后台标签页→再接力，30 秒会先超时
 const SYNC_TIMEOUT = 90000;
 const SYNC_KEY = 'vtb_sync_v1';
 const SYNC_INTERVAL = 60000;
@@ -46,7 +46,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.45+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.46+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -76,13 +76,13 @@ window.addEventListener('message', (ev) => {
   else pending.reject(new Error(d.error || '用户脚本桥请求失败'));
 });
 
-function bridgeFetch(target, referer = '') {
+function bridgeFetch(target, referer = '', timeout = BRIDGE_TIMEOUT) {
   return new Promise((resolve, reject) => {
     const id = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const timer = setTimeout(() => {
       bridgePending.delete(id);
       reject(new Error('用户脚本桥无响应'));
-    }, BRIDGE_TIMEOUT);
+    }, timeout);
     bridgePending.set(id, { resolve, reject, timer });
     window.postMessage({ [BRIDGE_TAG]: 1, kind: 'req', id, url: target, referer }, '*');
   });
@@ -153,8 +153,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    setSyncStatus('失败', '未检测到视频工具箱 v3.35.45+ 的同步桥');
-    if (manual) toast('未检测到视频工具箱 v3.35.45+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.46+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.46+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -279,15 +279,20 @@ function proxyHref(target, tpl, referer) {
     .replace('{referer}', encodeURIComponent(referer || new URL(target).origin + '/'));
 }
 
+// 影片站 HTML 被 WAF 挡机房 IP：只有用户脚本桥能取，公共代理/Worker 一律 403/404。
+// 桥不通时别把那串 404 当「地址失效」，要说清该做什么，并先重 ping + 重试一次桥。
 async function fetchViaProxy(target, referer = '') {
   const errors = [];
   let bridgeHost = false;
   try { bridgeHost = BRIDGE_HOSTS.some((re) => re.test(new URL(target).hostname)); } catch { /* 非白名单域名直接走代理模板 */ }
   if (bridgeVersion && bridgeHost) {
-    try {
-      return await bridgeFetch(target, referer);
-    } catch (err) {
-      errors.push(`用户脚本桥: ${err.message}`);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) window.postMessage({ [BRIDGE_TAG]: 1, kind: 'ping' }, '*');
+      try {
+        return await bridgeFetch(target, referer, attempt ? BRIDGE_TIMEOUT / 2 : BRIDGE_TIMEOUT);
+      } catch (err) {
+        errors.push(`用户脚本桥${attempt ? '（重试）' : ''}: ${err.message}`);
+      }
     }
   }
   for (const tpl of templates()) {
@@ -296,12 +301,16 @@ async function fetchViaProxy(target, referer = '') {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = decodeBody(await res.arrayBuffer(), res.headers.get('content-type'));
       if (text.length < 100) throw new Error('响应过短，可能被代理拦截');
+      if (!/<html|<!doctype/i.test(text)) throw new Error('响应不是页面');
       return text;
     } catch (err) {
       errors.push(`${new URL(tpl).hostname}: ${err.message}`);
     }
   }
-  throw new Error(`抓取通道全部失败 → ${errors.join(' | ')}`);
+  const hint = bridgeHost
+    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.46+ 已启用后刷新本页（代理的 403/404 是 WAF 拦截，不是地址失效）'
+    : '抓取通道全部失败';
+  throw new Error(`${hint} → ${errors.join(' | ')}`);
 }
 
 function assetUrl(target, referer = '') {
@@ -876,10 +885,11 @@ function mediaBytes(bytes) {
   return nestedPlaylist(b);
 }
 
-// 只取「本页这一集」的地址：播放器配置的 url / iframe 的 url= 参数优先，
-// 整部剧的播放列表（play_list）属于选集清单，绝不能当成本集线路。
+// 一条线路的一集只有 1 个播放地址。播放页里的整部剧播放列表、其它线路/集数的
+// 地址只是模板数据，绝不能列成「本集的 8 条线路」。优先级：本集播放器 → 列表按集号
+// → video 标签 → 页面候选（标未确认）→ 播放器框架；全程最多保留一条。
 async function resolvePlayPage(url, depth = 0) {
-  if (depth > 2) return { streams: [], current: [], next: '' };
+  if (depth > 1) return { streams: [], current: [], next: '' };
   let html;
   try {
     html = await fetchViaProxy(url, new URL(url).origin + '/');
@@ -888,28 +898,33 @@ async function resolvePlayPage(url, depth = 0) {
     throw err;
   }
   const out = extractStreams(html, url);
-  let cur = (out.current || []).map((s) => ({ ...s, referer: url, current: true }));
-  // 页面只给整剧播放列表时，按播放页 URL 里的集号取本集那一条，别再取列表第一条。
+  const next = out.next || '';
+  if (!out.current.length && !out.playlist.length && !out.streams.length && !out.iframes.length) {
+    throw new Error('拿到的不是播放页（可能被 WAF 或代理拦截），请打开该站标签页后重试');
+  }
   const parsed = parseSiteUrl(url);
   const entry = parsed?.kind === 'play' ? (out.playlist || []).find((x) => x.ep === parsed.ep) : null;
-  if (entry && !cur.some((c) => c.url === entry.url)) {
-    cur = [...cur, { url: entry.url, type: entry.type || 'm3u8', source: '本集播放列表', current: true, referer: url }];
+  let chosen = (out.current || [])[0];
+  if (chosen) chosen = { ...chosen, current: true, referer: url };
+  else if (entry) chosen = { url: entry.url, type: entry.type || 'm3u8', source: '本集播放列表', current: true, referer: url };
+  if (!chosen) {
+    const tag = out.streams.find((s) => s.trusted);
+    if (tag) chosen = { ...tag, current: true, referer: url };
   }
-  const backup = out.streams.filter((s) => !s.playlist && !cur.some((c) => c.url === s.url))
-    .map((s) => ({ ...s, referer: url }));
-  // 认出本集地址时只留本集地址与页面上的 video/source 标签，别把别的集混进来。
-  const streams = (cur.length ? [...cur, ...backup.filter((s) => s.trusted)] : backup).slice(0, 8);
-  if (!cur.length) {
-    for (const frame of out.iframes.slice(0, 3)) {
-      const sub = await resolvePlayPage(frame.url, depth + 1);
-      streams.push(...sub.streams.map((s) => ({ ...s, referer: frame.url })));
-      if (streams.length >= 8) break;
-    }
+  if (!chosen) {
+    const s = out.streams.find((x) => !x.playlist);
+    if (s) chosen = { ...s, current: false, referer: url, source: `未确认 · ${s.source}` };
   }
-  return { streams: streams.slice(0, 8), current: cur, next: out.next || '' };
+  if (!chosen && out.iframes.length) {
+    const frame = out.iframes[0];
+    const sub = await resolvePlayPage(frame.url, depth + 1);
+    if (sub.streams.length) chosen = { ...sub.streams[0], referer: frame.url };
+  }
+  return { streams: chosen ? [chosen] : [], current: chosen && chosen.current ? [chosen] : [], next };
 }
 
-const STREAMS_CACHE_V = 2;
+// v3：每集只留一个地址，旧缓存里那 8 条整剧列表地址必须作废。
+const STREAMS_CACHE_V = 3;
 async function resolveEpisode(item, href) {
   const cached = item.streams?.[href];
   if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams)) {
@@ -954,15 +969,16 @@ function renderStreamList(plan) {
   const info = document.createElement('div');
   info.className = 'dim';
   const host = plan.best?.url ? (() => { try { return new URL(plan.best.url).hostname; } catch { return ''; } })() : '';
+  const passed = plan.results.filter((r) => r.cls === 'ok').length;
   info.textContent = plan.streams.length
-    ? `${plan.ep.label || `第${plan.ep.ep}集`}：本集 ${plan.streams.length} 条线路，可用 ${plan.results.filter((r) => r.cls === 'ok').length} 条${host ? ` · 首选 ${host}` : ''}`
+    ? `${plan.ep.label || `第${plan.ep.ep}集`}：该线路唯一的播放地址 · ${passed ? '可用' : '探活失败'}${host ? ` · ${host}` : ''}`
     : '没解析出本集的播放地址。这类站的播放器可能由 JS 动态生成，点「重新解析选集」后重试。';
   box.appendChild(info);
   plan.streams.forEach((s, i) => {
     const b = document.createElement('button');
     b.className = 'stream-row';
     const r = plan.results[i] || { cls: 'warn', label: '未知' };
-    b.append(`[${s.type.toUpperCase()}] ${s.current ? '本集 · ' : ''}${s.source} · ${s.url}`,
+    b.append(`[${s.type.toUpperCase()}] ${s.current ? '本集地址' : '未确认地址'} · ${s.source} · ${s.url}`,
       Object.assign(document.createElement('span'), {
         className: `probe ${r.cls}`,
         textContent: `${r.cls === 'ok' || r.cls === 'untested' ? '✓' : '✗'} ${r.label}${r.detail ? ` · ${r.detail}` : ''}`,
@@ -1343,7 +1359,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.45+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.46+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }

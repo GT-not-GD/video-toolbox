@@ -10,7 +10,7 @@ import { parseSiteUrl } from '../pages/lib/sites.js';
 // url= 参数 + jump= 下集链接），把 app.js 的解析→缓存→探活→选线路整段真源码跑一遍。
 const ROOT = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'pages');
 const app = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
-const start = app.indexOf('// 只取「本页这一集」的地址');
+const start = app.indexOf('// 一条线路的一集只有 1 个播放地址');
 const end = app.indexOf('function renderStreamList', start);
 assert.ok(start > 0 && end > start, '未找到解析段');
 const code = app.slice(start, end);
@@ -99,7 +99,7 @@ ctx.fetchViaProxy = async (url) => {
 item.streams[eps[2].href] = { streams: [{ url: epUrl(1), type: 'm3u8', source: '页面脚本' }], resolvedAt: Date.now() };
 const again = await resolveAndProbe(eps[2], item);
 assert.equal(again.best.url, epUrl(3), '旧版缓存里存的第 1 集地址不能继续用');
-assert.equal(item.streams[eps[2].href].v, 2, '旧缓存要换成带版本的新缓存');
+assert.equal(item.streams[eps[2].href].v, 3, '旧缓存要换成每集一条地址的新缓存');
 assert.equal(item.streams[eps[2].href].streams[0].url, epUrl(3));
 
 // 4. 桥/标签页回传错集时宁可报错：jump 指向的集号不晚于所选集。
@@ -129,6 +129,56 @@ assert.match(app, /if \(playCtx && playCtx\.ep\.href !== ep\.href\)/);
 assert.match(app, /stopPlayback\(\);\s*\n\s*playCtx = null;/);
 assert.match(app, /const owner = streamOwners\.get\(stream\.url\)/);
 assert.match(app, /streamOwners\.set\(stream\.url, ep\.href\)/);
-assert.match(app, /STREAMS_CACHE_V/);
+assert.match(app, /STREAMS_CACHE_V = 3/);
+assert.match(app, /该线路唯一的播放地址/);
+assert.match(app, /BRIDGE_TIMEOUT = 60000/);
+assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');
+assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404 必须给出可操作的诊断');
+
+// 7. 抓播放页 HTML 的真实失败路径：桥失败 → 重 ping 重试 → 代理 403/404 → 给出可操作诊断。
+{
+  const fStart = app.indexOf('// 影片站 HTML 被 WAF');
+  const fEnd = app.indexOf('function assetUrl', fStart);
+  assert.ok(fStart > 0 && fEnd > fStart, '未找到 fetchViaProxy 源码');
+  const pings = [];
+  let bridgeCalls = 0, proxyCalls = 0, bridgeSucceedsOn = 0;
+  const fctx = {
+    URL, Error, String, Array, Object, Promise, AbortSignal,
+    BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 60000,
+    BRIDGE_HOSTS: [/^(?:www\.)?gqc2\.top$/i],
+    bridgeVersion: 1,
+    window: { postMessage: (m) => pings.push(m) },
+    bridgeFetch: async () => {
+      bridgeCalls++;
+      if (bridgeSucceedsOn && bridgeCalls === bridgeSucceedsOn) return '<!doctype html><html>播放页</html>';
+      throw Error('用户脚本桥无响应');
+    },
+    templates: () => ['https://vtb-proxy.example/proxy?url={url}&referer={referer}', 'https://api.codetabs.com/v1/proxy?quest={url}'],
+    proxyHref: (url, tpl) => tpl.replace('{url}', encodeURIComponent(url)),
+    decodeBody: () => '<!doctype html><html>404</html>',
+    fetch: async () => { proxyCalls++; return { ok: false, status: proxyCalls === 1 ? 403 : 404 }; },
+  };
+  vm.createContext(fctx);
+  vm.runInContext(app.slice(fStart, fEnd), fctx, { filename: 'pages-fetch-via-proxy.js' });
+  const fetchViaProxy = vm.runInContext('fetchViaProxy', fctx);
+  const target = 'https://gqc2.top/bofang/102611-6-1.html';
+  await assert.rejects(() => fetchViaProxy(target, 'https://gqc2.top/'), (err) => {
+    assert.match(err.message, /影片站页面抓取失败/);
+    assert.match(err.message, /工具箱 v3\.35\.46\+ 已启用后刷新本页/);
+    assert.match(err.message, /代理的 403\/404 是 WAF 拦截，不是地址失效/);
+    assert.match(err.message, /用户脚本桥（重试）/);
+    assert.match(err.message, /HTTP 404/);
+    return true;
+  });
+  assert.equal(bridgeCalls, 2, '桥失败后要重试一次');
+  assert.equal(pings.length, 1, '重试前要重新 ping 桥');
+  assert.equal(pings[0].kind, 'ping');
+  assert.equal(proxyCalls, 2, '桥不通才回落代理模板');
+
+  // 桥在第二轮恢复时直接返回页面，不再产生 404 噪声。
+  bridgeCalls = 0; proxyCalls = 0; bridgeSucceedsOn = 2;
+  assert.equal(await fetchViaProxy(target, 'https://gqc2.top/'), '<!doctype html><html>播放页</html>');
+  assert.equal(proxyCalls, 0);
+}
 
 console.log('Pages 选集身份通过：整剧播放列表不当成本集线路、每集解析出自己的地址、错页与旧缓存不串集');

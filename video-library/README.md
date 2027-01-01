@@ -2,7 +2,7 @@
 
 把共青春影院、网飞猫的片单与播放地址抓到本机，合到一个片库里整理和观看。不用再逐个网站翻页。只在本机监听，数据落本地 JSON，抓取到的播放地址不上传、不共享。
 
-另有 **[pages/](pages/README.md)** 静态版，可发到 GitHub Pages（`https://gt-not-gd.github.io/video-toolbox/video-library/pages/`）：打开即内置的共青春影院频道目录（无需粘链接），抓取优先走视频工具箱 v3.35.45+ 的用户脚本桥（浏览器出口 + 站点 cookie），播放由 Service Worker 改写 m3u8、CDN 域名走代理模板；数据存 localStorage，并由同一条桥把影片黑名单（共青春影院 v1 池操作日志，两端一份数据）、观看进度与整理库双向同步到 Google Drive（不再有导出 / 恢复）；播放地址按真实分片字节严格探活、播放器一点进去就是网页全屏，「继续观看」只落在下方卡片且只在本页起播，发现/片库都有无限翻页与「暂时恢复屏蔽」。共青春影院的 WAF 挡机房 IP，云代理取不到它的 HTML；`pages/worker.js` 只用于播放链路。改过 `lib/*.mjs` 后跑 `node tools/build-pages.mjs` 同步静态版的共享模块。
+另有 **[pages/](pages/README.md)** 静态版，可发到 GitHub Pages（`https://gt-not-gd.github.io/video-toolbox/video-library/pages/`）：打开即内置的共青春影院频道目录（无需粘链接），抓取优先走视频工具箱 v3.35.46+ 的用户脚本桥（浏览器出口 + 站点 cookie），播放由 Service Worker 改写 m3u8、CDN 域名走代理模板；数据存 localStorage，并由同一条桥把影片黑名单（共青春影院 v1 池操作日志，两端一份数据）、观看进度与整理库双向同步到 Google Drive（不再有导出 / 恢复）；播放地址按真实分片字节严格探活、播放器一点进去就是网页全屏，「继续观看」只落在下方卡片且只在本页起播，发现/片库都有无限翻页与「暂时恢复屏蔽」。共青春影院的 WAF 挡机房 IP，云代理取不到它的 HTML；`pages/worker.js` 只用于播放链路。改过 `lib/*.mjs` 后跑 `node tools/build-pages.mjs` 同步静态版的共享模块。
 
 **组成**：`server.mjs`（Node HTTP 服务 + 抓取/代理）、`lib/sites.mjs`（两站 URL 规则）、`lib/extract.mjs`（页面解析）、`lib/importer.mjs`（导入流程）、`lib/store.mjs`（片库与进度）、`lib/playlist.mjs`（HLS 改写）、`lib/fetch.mjs`（带边界的 HTTP 客户端）、`public/`（单页界面）、`test/run.mjs`（9 组测试）。
 

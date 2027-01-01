@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.45
+// @version      3.35.46
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1408,7 +1408,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.45';
+    : '3.35.46';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11346,7 +11346,7 @@ return IndexedLedger;
     var GM_TIMEOUT = 12000;
     var RELAY_TIMEOUT = 12000;
     var PEER_TTL = 90000;
-    var AUTOTAB_GAP = 60000;
+    var AUTOTAB_GAP = 20000;
     var OP_SCHEMA = 'vtb-sync-snapshot-v1';
     var PROG_SCHEMA = 'vtb-progress-snapshot-v1';
     var MAX_SNAPSHOTS = 20;
@@ -11376,16 +11376,16 @@ return IndexedLedger;
         return u;
       } catch (_) { return null; }
     }
-    function short(text, status) {
-      var t = String(text || '');
-      if (t.length < 100) return null;
-      return { status: status || 200, text: t.slice(0, MAX_TEXT) };
-    }
-    // 验证页与被 WAF 拦下的 HTML 不能当目录内容回传，否则页面会解析出空卡片。
+    // 验证页与被 WAF 拦下的 HTML 不能当目录或播放页内容回传。
     function htmlLike(t) {
       var s = String(t || '');
       return s.length >= 100 && /<html|<!doctype/i.test(s)
         && !/cdn-cgi\/challenge|cf-challenge|checking your browser|just a moment/i.test(s);
+    }
+    function short(text, status) {
+      var t = String(text || '');
+      if (!htmlLike(t)) return null;
+      return { status: status || 200, text: t.slice(0, MAX_TEXT) };
     }
     function gmFetch(url, referer) {
       return new Promise(function (resolve, reject) {
@@ -11428,7 +11428,7 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.45'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.46'));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
@@ -11472,8 +11472,9 @@ return IndexedLedger;
         (function tick() {
           var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
           if (peer && Date.now() - peer <= PEER_TTL) return resolve();
-          if (++n >= 20) return reject(Error('后台标签页未就绪'));
-          setTimeout(tick, 300);
+          // Cloudflare 托管验证常常要十几秒，别在心跳出现前就放弃。
+          if (++n >= 30) return reject(Error('后台标签页未就绪'));
+          setTimeout(tick, 500);
         })();
       });
     }
