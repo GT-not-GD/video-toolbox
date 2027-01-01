@@ -69,7 +69,10 @@ function balancedObjectAfter(text, key) {
 }
 
 function collectJsonStrings(obj, out) {
-  if (!obj || typeof obj !== 'object') return;
+  if (!obj || typeof obj !== 'object') {
+    if (typeof obj === 'string') out.push(obj); // 数组里的字符串也要收，播放列表常是数组
+    return;
+  }
   if (Array.isArray(obj)) {
     for (const v of obj) collectJsonStrings(v, out);
     return;
@@ -105,14 +108,103 @@ function mediaCandidates(text, base, out, typeHint) {
   }
 }
 
+// 播放器配置里 url/link 才是「本页这一集」的地址；播放列表里的地址属于整部剧，不能当本集线路。
+const PLAYER_KEYS = ['player_aaaa', 'player_data', 'player_json'];
+const PLAYLIST_KEYS = ['play_list', 'player_list', 'vod_play_list'];
+const CURRENT_FIELDS = ['url', 'link', 'playurl', 'video_url', 'videoUrl', 'src'];
+const NEXT_FIELDS = ['jump', 'link_next', 'url_next', 'next'];
+const MEDIA_PARAMS = /^(?:url|playurl|vurl|link|src|m3u8|video)$/i;
+
+// 播放器常把本集地址藏在 iframe 的 url= 参数里（如 ec.php?…&url=https://…/index.m3u8）。
+// URLSearchParams 会解掉一层编码；再兼容一次整体编码的地址。
+function queryMedia(raw, base, out, hint = '本集播放器') {
+  let text = String(raw || '').replace(/\\\//g, '/');
+  if (/%3a%2f%2f/i.test(text) && !/https?:\/\//i.test(text)) {
+    try { text = decodeURIComponent(text); } catch (_) { /* 原样继续 */ }
+  }
+  let u;
+  try { u = new URL(text, base); } catch (_) { return; }
+  if (!/^https?:$/i.test(u.protocol)) return;
+  for (const [key, value] of u.searchParams) {
+    if (!MEDIA_PARAMS.test(key)) continue;
+    let val = value;
+    if (!/https?:\/\//i.test(val) && /%3a%2f%2f/i.test(val)) {
+      try { val = decodeURIComponent(val); } catch (_) { /* 原样继续 */ }
+    }
+    mediaCandidates(val, base, out, hint);
+  }
+  // 只有地址本身就是媒体文件才收；ec.php?url=… 这类播放器壳不能当播放地址。
+  if (/\.(?:m3u8|mp4)(?:[?#]|$)/i.test(u.pathname)) mediaCandidates(u.href, base, out, hint);
+  return u;
+}
+
+// MacCMS 的播放列表是「第01集$地址#第02集$地址」或多条这种字符串组成的数组。
+// 按集号落成 {ep,url}：页面只给整剧列表时，客户端也能按集号取到本集地址。
+function playlistEntries(strs, base) {
+  const out = [];
+  let order = 0;
+  for (const raw of strs) {
+    for (const part of String(raw).replace(/\\\//g, '/').split(/[#\r\n]+/)) {
+      const m = /(?:^|[$：:])\s*(https?:\/\/[^\s"'`]+?\.(?:m3u8|mp4)(?:\?[^\s"'`]*)?)/i.exec(part);
+      if (!m) continue;
+      const list = [];
+      mediaCandidates(m[1], base, list, '播放列表');
+      const hit = list[0];
+      if (!hit || out.some((x) => x.url === hit.url)) continue;
+      order++;
+      const label = part.split('$')[0] || '';
+      const em = /(\d+)\s*(?:集|话|期|ep)/i.exec(label);
+      out.push({ ep: em ? Number(em[1]) : order, url: hit.url, type: hit.type });
+    }
+  }
+  return out;
+}
+
 export function extractStreams(html, baseUrl) {
   const out = [];
-  for (const key of ['player_aaaa', 'player_data', 'player_json', 'play_list']) {
+  const current = [];
+  const playlist = [];
+  let next = '';
+  const addCurrent = (list) => {
+    for (const c of list) {
+      if (!current.some((x) => x.url === c.url)) current.push({ ...c, source: '本集播放器', current: true });
+    }
+  };
+  for (const key of PLAYER_KEYS) {
     const obj = balancedObjectAfter(html, key);
-    if (obj) {
-      const strs = [];
-      collectJsonStrings(obj, strs);
-      for (const s of strs) mediaCandidates(s, baseUrl, out, key);
+    if (!obj) continue;
+    const strs = [];
+    collectJsonStrings(obj, strs);
+    for (const s of strs) mediaCandidates(s, baseUrl, out, key);
+    for (const field of CURRENT_FIELDS) {
+      if (typeof obj[field] !== 'string') continue;
+      const list = [];
+      queryMedia(obj[field], baseUrl, list);
+      addCurrent(list);
+      if (!next) {
+        try {
+          for (const [k, v] of new URL(obj[field], baseUrl).searchParams) {
+            if (/^(?:jump|next|link_next)$/i.test(k) && /\/(?:bofang|play)\//i.test(v)) { next = absolute(v, baseUrl) || ''; break; }
+          }
+        } catch (_) { /* 不是播放器 URL */ }
+      }
+    }
+    for (const field of NEXT_FIELDS) {
+      if (!next && typeof obj[field] === 'string' && /\/(?:bofang|play)\//i.test(obj[field])) {
+        next = absolute(obj[field], baseUrl) || '';
+      }
+    }
+  }
+  // 整部剧的播放列表：留作诊断，但打上 playlist 标记，客户端不拿它当本集线路。
+  for (const key of PLAYLIST_KEYS) {
+    const obj = balancedObjectAfter(html, key);
+    if (!obj) continue;
+    const strs = [], list = [];
+    collectJsonStrings(obj, strs);
+    for (const s of strs) mediaCandidates(s, baseUrl, list, key);
+    for (const c of list) out.push({ ...c, playlist: true });
+    for (const e of playlistEntries(strs, baseUrl)) {
+      if (!playlist.some((x) => x.ep === e.ep && x.url === e.url)) playlist.push(e);
     }
   }
   for (const s of scripts(html)) mediaCandidates(s, baseUrl, out, '页面脚本');
@@ -120,7 +212,7 @@ export function extractStreams(html, baseUrl) {
     const src = attr(tag[0], 'src') || attr(tag[0], 'data-src');
     if (src && STREAM_PATH_RE.test(src)) {
       const abs = absolute(src, baseUrl);
-      if (abs) out.push({ url: abs, type: /\.m3u8/i.test(src) ? 'm3u8' : 'mp4', source: 'video 标签' });
+      if (abs) out.push({ url: abs, type: /\.m3u8/i.test(src) ? 'm3u8' : 'mp4', source: 'video 标签', trusted: true });
     }
   }
   const iframes = [];
@@ -128,12 +220,40 @@ export function extractStreams(html, baseUrl) {
     const src = attr(tag[0], 'src') || attr(tag[0], 'data-src');
     if (!src || /^javascript:|about:blank/i.test(src)) continue;
     const abs = absolute(src, baseUrl);
-    if (abs && !iframes.some((x) => x.url === abs)) iframes.push({ url: abs, type: 'iframe', source: '播放器框架' });
+    if (!abs) continue;
+    const list = [];
+    const u = queryMedia(abs, baseUrl, list);
+    addCurrent(list);
+    if (!next && u) {
+      const jump = u.searchParams.get('jump') || u.searchParams.get('next') || '';
+      if (/\/(?:bofang|play)\//i.test(jump)) next = absolute(jump, baseUrl) || '';
+    }
+    if (!iframes.some((x) => x.url === abs)) iframes.push({ url: abs, type: 'iframe', source: '播放器框架' });
+  }
+  // 非严格 JSON 的播放器配置：从脚本里的 url=/jump= 赋值兜底，避免退回整剧播放列表。
+  if (!current.length || !next) {
+    for (const s of scripts(html)) {
+      if (!current.length) {
+        for (const m of s.matchAll(/(?:\burl\b|\bplayurl\b|\blink\b)\s*[:=]\s*(["'])([^"']+)\1/gi)) {
+          const list = [];
+          queryMedia(m[2], baseUrl, list);
+          addCurrent(list);
+        }
+      }
+      if (!next) {
+        for (const m of s.matchAll(/\b(?:jump|link_next|url_next|next)\b\s*[:=]\s*(["'])([^"']+)\1/gi)) {
+          if (/\/(?:bofang|play)\//i.test(m[2])) { next = absolute(m[2], baseUrl) || ''; break; }
+        }
+      }
+    }
   }
   const seen = new Set();
   return {
     streams: out.filter((x) => !seen.has(x.url) && seen.add(x.url)),
     iframes,
+    current,
+    playlist,
+    next,
   };
 }
 

@@ -132,6 +132,15 @@ const sha256hex = async (text) => createHash('sha256').update(text, 'utf8').dige
   assert.match(app, /function onPlaybackError/);
   assert.match(app, /NEXT_LEAD/);
   assert.match(app, /function togglePlayerEpisodes/);
+  // 第十轮：按钮做成进度条上的小 icon，每集只用自己的播放地址。
+  assert.match(html, /class="player-tools"/);
+  assert.doesNotMatch(html, /class="head-actions"/);
+  assert.match(html, /id="btn-fullscreen" class="tool"/);
+  assert.match(app, /streamOwners/);
+  assert.match(app, /STREAMS_CACHE_V/);
+  assert.match(app, /if \(playCtx && playCtx\.ep\.href !== ep\.href\)/);
+  assert.match(await fs.readFile(path.join(ROOT, 'lib', 'extract.js'), 'utf8'), /function queryMedia/);
+  assert.match(await fs.readFile(path.join(ROOT, 'lib', 'extract.js'), 'utf8'), /playlist: true/);
   assert.match(app, /fullscreenchange/);
   assert.match(app, /syncMessage\('block'/);
   assert.match(app, /syncMessage\('progress'/);
