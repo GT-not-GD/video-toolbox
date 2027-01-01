@@ -97,7 +97,7 @@ function cleanCandidate(token) {
 
 function mediaCandidates(text, base, out, typeHint) {
   // 先还原 JS 里转义过的斜杠，再按引号/括号/空白切词，避免从 URL 中间的冒号起半截匹配。
-  const tokens = text.replace(/\\\//g, '/').split(/["'`\s<>,;()\[\]{}]/);
+  const tokens = text.replace(/\\\//g, '/').split(/["'`\s<>,;()\[\]{}#$]/);
   for (const token of tokens) {
     const raw = cleanCandidate(token);
     if (!raw || !STREAM_PATH_RE.test(raw)) continue;
@@ -154,7 +154,7 @@ function playlistEntries(strs, base) {
       order++;
       const label = part.split('$')[0] || '';
       const em = /(\d+)\s*(?:集|话|期|ep)/i.exec(label);
-      out.push({ ep: em ? Number(em[1]) : order, url: hit.url, type: hit.type });
+      out.push({ ep: em ? Number(em[1]) : order, url: hit.url, type: hit.type, explicit: !!em });
     }
   }
   return out;
@@ -165,6 +165,12 @@ export function extractStreams(html, baseUrl) {
   const current = [];
   const playlist = [];
   let next = '';
+  let pageEp = 0; // 播放器配置里的本集集号，用来识别桥/缓存串页
+  const addPlaylist = (entries) => {
+    for (const e of entries) {
+      if (!playlist.some((x) => x.ep === e.ep && x.url === e.url)) playlist.push(e);
+    }
+  };
   const addCurrent = (list) => {
     for (const c of list) {
       if (!current.some((x) => x.url === c.url)) current.push({ ...c, source: '本集播放器', current: true });
@@ -194,6 +200,14 @@ export function extractStreams(html, baseUrl) {
         next = absolute(obj[field], baseUrl) || '';
       }
     }
+    if (!pageEp) {
+      const nid = obj.nid ?? obj.nid_num ?? obj.ep;
+      if (nid != null && /^\d+$/.test(String(nid))) pageEp = Number(nid);
+      if (!pageEp && typeof obj.link === 'string') {
+        const m = /\/(?:bofang|play)\/\d+-\d+-(\d+)\.html/i.exec(obj.link);
+        if (m) pageEp = Number(m[1]);
+      }
+    }
   }
   // 整部剧的播放列表：留作诊断，但打上 playlist 标记，客户端不拿它当本集线路。
   for (const key of PLAYLIST_KEYS) {
@@ -203,11 +217,15 @@ export function extractStreams(html, baseUrl) {
     collectJsonStrings(obj, strs);
     for (const s of strs) mediaCandidates(s, baseUrl, list, key);
     for (const c of list) out.push({ ...c, playlist: true });
-    for (const e of playlistEntries(strs, baseUrl)) {
-      if (!playlist.some((x) => x.ep === e.ep && x.url === e.url)) playlist.push(e);
-    }
+    addPlaylist(playlistEntries(strs, baseUrl));
   }
-  for (const s of scripts(html)) mediaCandidates(s, baseUrl, out, '页面脚本');
+  // 播放列表往往就写在普通 <script> 里（MacCMS 模板），同样按「第NN集$地址」解析。
+  const scriptTexts = scripts(html);
+  addPlaylist(playlistEntries(scriptTexts, baseUrl));
+  for (const s of scriptTexts) mediaCandidates(s, baseUrl, out, '页面脚本');
+  // 已被认成播放列表条目的地址标成 playlist，绝不能再当「本集页面候选」。
+  const playlistUrls = new Set(playlist.map((x) => x.url));
+  for (const s of out) if (playlistUrls.has(s.url)) s.playlist = true;
   for (const tag of html.matchAll(/<(?:video|source)\b[^>]*>/gi)) {
     const src = attr(tag[0], 'src') || attr(tag[0], 'data-src');
     if (src && STREAM_PATH_RE.test(src)) {
@@ -253,6 +271,7 @@ export function extractStreams(html, baseUrl) {
     iframes,
     current,
     playlist,
+    pageEp,
     next,
   };
 }

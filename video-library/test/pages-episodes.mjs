@@ -99,7 +99,7 @@ ctx.fetchViaProxy = async (url) => {
 item.streams[eps[2].href] = { streams: [{ url: epUrl(1), type: 'm3u8', source: '页面脚本' }], resolvedAt: Date.now() };
 const again = await resolveAndProbe(eps[2], item);
 assert.equal(again.best.url, epUrl(3), '旧版缓存里存的第 1 集地址不能继续用');
-assert.equal(item.streams[eps[2].href].v, 3, '旧缓存要换成每集一条地址的新缓存');
+assert.equal(item.streams[eps[2].href].v, 4, '旧缓存要换成每集一条地址的新缓存');
 assert.equal(item.streams[eps[2].href].streams[0].url, epUrl(3));
 
 // 4. 桥/标签页回传错集时宁可报错：jump 指向的集号不晚于所选集。
@@ -124,12 +124,54 @@ const guarded = await resolveAndProbe(eps[2], item);
 assert.equal(guarded.best.url, epUrl(3), '不能选回第 2 集播过的地址');
 assert.ok(!guarded.streams.some((s) => s.url === epUrl(2)), '别集地址要挡在探活之前');
 
+// 5b. 用户实测：选第 172 / 144 集却播第 1 集。播放列表写在普通脚本里，
+// 没有 play_list 对象也没有 player_aaaa，绝不能拿列表第一条当本集地址。
+{
+  const bigEps = [144, 172].map((n) => ({ ep: n, sid: '6', source: '6', label: `第${n}集`,
+    href: `${ORIGIN}/bofang/102611-6-${n}.html` }));
+  const bigList = Array.from({ length: 172 }, (_, i) => `第${i + 1}集$${epUrl(i + 1)}`).join('#');
+  const plainScript = (n) => `<!doctype html><html><body>
+<script>var vod_play_list="${bigList}";</script>
+<script>var page_label="凡人修仙传第${n}集";</script>
+</body></html>`;
+  const bigItem = { ...item, episodes: bigEps, streams: {} };
+  ctx.streamOwners.clear();
+  ctx.fetchViaProxy = async (url) => plainScript(Number(/\/bofang\/102611-6-(\d+)\.html/.exec(url)?.[1]) || 1);
+  for (const ep of bigEps) {
+    const out = extractStreams(plainScript(ep.ep), ep.href);
+    assert.equal(out.playlist.length, 172, '普通脚本里的整剧列表也要按集号解析');
+    assert.equal(out.playlist.find((x) => x.ep === ep.ep)?.url, epUrl(ep.ep));
+    assert.ok(out.streams.every((x) => x.playlist), '整剧列表地址不能留在页面候选里');
+    const plan = await resolveAndProbe(ep, bigItem);
+    assert.equal(plan.best.url, epUrl(ep.ep), `第${ep.ep}集必须播自己的地址，不能是第 1 集`);
+    assert.equal(plan.streams.length, 1);
+    assert.match(plan.streams[0].source, new RegExp(`第${ep.ep}集`));
+  }
+  // v3 缓存里已经写错的「第 1 集地址」必须作废。
+  bigItem.streams[bigEps[1].href] = { v: 3, streams: [{ url: epUrl(1), type: 'm3u8', source: '页面脚本' }], next: '' };
+  const fixed = await resolveAndProbe(bigEps[1], bigItem);
+  assert.equal(fixed.best.url, epUrl(172), '旧缓存里的第 1 集地址不能继续用');
+  assert.equal(bigItem.streams[bigEps[1].href].v, 4);
+  // 列表里没有的集号明确报错，不再退回列表第一条。
+  const missing = { ep: 200, sid: '6', source: '6', label: '第200集', href: `${ORIGIN}/bofang/102611-6-200.html` };
+  await assert.rejects(() => resolveAndProbe(missing, bigItem), /没解析出第200集的地址/);
+  // 播放器配置写明的集号与 URL 不符 → 判串页。
+  ctx.fetchViaProxy = async () => `<script>var player_aaaa={"nid":1,"link":"/bofang/102611-6-1.html","url":"${epUrl(1)}"};</script>`;
+  delete bigItem.streams[bigEps[1].href];
+  await assert.rejects(() => resolveAndProbe(bigEps[1], bigItem), /取到的播放页是第1集，不是第172集/);
+  ctx.fetchViaProxy = async (url) => {
+    const m = /\/bofang\/102611-6-(\d+)\.html/.exec(url);
+    if (!m) throw Error('假上游没有 ' + url);
+    return playHtml(Number(m[1]));
+  };
+}
+
 // 6. 客户端接线：换集先停旧画面，播放时按地址归属拦截串集。
 assert.match(app, /if \(playCtx && playCtx\.ep\.href !== ep\.href\)/);
 assert.match(app, /stopPlayback\(\);\s*\n\s*playCtx = null;/);
 assert.match(app, /const owner = streamOwners\.get\(stream\.url\)/);
 assert.match(app, /streamOwners\.set\(stream\.url, ep\.href\)/);
-assert.match(app, /STREAMS_CACHE_V = 3/);
+assert.match(app, /STREAMS_CACHE_V = 4/);
 assert.match(app, /该线路唯一的播放地址/);
 assert.match(app, /BRIDGE_TIMEOUT = 60000/);
 assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');
