@@ -172,6 +172,20 @@ assert.equal(ctx.state.lineChosenFor, '', '新标记后下次选集要重新选�
 const re = await ctx.measureLines(item, eps[0]);
 assert.ok(re[0].name !== 'GX', '标记后最佳路线换到别的线路');
 
+// 3b. 播放器里能看到自动选的是哪条线路，广告标记文案明确是「整条线路」而非单集。
+ctx.state.episode = eps[0];
+ctx.state.detail = item;
+ctx.playCtx = { ep: eps[0], item, number: 1 };
+// 前面第 3 步已把 GX 整条线路标记为有广告，徽标要同步反映。
+ctx.syncLineBadge();
+assert.equal($('#player-line').textContent, '线路 GX · 有广告');
+assert.equal($('#btn-line-ads').classList.contains('on'), true);
+assert.match($('#btn-line-ads').title, /整条线路/);
+vm.runInContext("linePrefs['7:GX'].ads = false;", ctx);
+ctx.syncLineBadge();
+assert.equal($('#player-line').textContent, '线路 GX');
+assert.match($('#btn-line-ads').title, /整条线路/);
+
 // 4. UI 结构：按钮、面板与布局修复都在。
 assert.match(html, /id="btn-line-test"/);
 assert.match(html, /id="btn-line-auto"/);
