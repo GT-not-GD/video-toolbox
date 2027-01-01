@@ -16,9 +16,9 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.46$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.47$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.46';/);
+assert.match(source, /: '3\.35\.47';/);
 assert.match(source, /function closeNow\(/);
 assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
@@ -37,6 +37,8 @@ assert.match(bridgeCode, /VTB_BLACKLIST\.syncNow/);
 assert.match(bridgeCode, /if \(!htmlLike\(t\)\) return null;/);
 assert.match(bridgeCode, /if \(\+\+n >= 30\) return reject\(Error\('后台标签页未就绪'\)\);/);
 assert.match(bridgeCode, /var AUTOTAB_GAP = 20000;/);
+assert.match(bridgeCode, /function closeTab\(\)/);
+assert.match(bridgeCode, /\.then\(function \(out\) \{ closeTab\(\); return out; \}/);
 assert.match(app, /async function openContinue/);
 assert.match(app, /function episodeStats/);
 assert.match(app, /async function probeStream/);
@@ -52,6 +54,7 @@ class Harness {
     this.listeners = new Map();
     this.next = 0;
     this.opened = [];
+    this.closed = [];
     this.onOpen = null;
     this.wakeups = { blacklist: 0, progress: 0 };
   }
@@ -91,6 +94,7 @@ class Harness {
       GM_openInTab: (url) => {
         h.opened.push(url);
         if (h.onOpen) h.onOpen(url);
+        return { close: () => h.closed.push(url) };
       },
       VTB_BLACKLIST: { syncNow: async () => { h.wakeups.blacklist++; return true; } },
       VTB_PROGRESS: { syncNow: async () => { h.wakeups.progress++; return true; } },
@@ -201,6 +205,7 @@ class Harness {
   assert.equal(res.ok, true, res.error);
   assert.match(res.text, /neirong/);
   assert.equal(h.opened.length, 1);
+  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证通过后要自动关掉自己开的后台标签页');
 }
 
 // 场景三：白名单外域名直接拒绝，不会被当任意代理用

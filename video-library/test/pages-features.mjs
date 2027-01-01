@@ -224,6 +224,18 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /async function pickBestLine/);
   assert.match(app, /autoLine: raw\.autoLine === true/);
   assert.match(app, /playlistQuality\(text\)/);
+  // 播放器内广告标记、线路显示、控制条自动隐藏、滚动条美化与标签删除。
+  assert.match(html, /id="btn-line-ads"/);
+  assert.match(html, /id="player-line"/);
+  assert.match(app, /function syncLineBadge/);
+  assert.match(app, /整条线路降为低优先度，不是单一一集/);
+  assert.match(app, /controls-hidden/);
+  assert.match(app, /function bindScrollbarHints/);
+  assert.match(css, /controls-hidden \.player-controls/);
+  assert.match(css, /\*::-webkit-scrollbar \{ width: 6px/);
+  assert.match(css, /\.scrolling::-webkit-scrollbar-thumb/);
+  assert.doesNotMatch(html, /id="detail-tags"|id="btn-save-detail"|标签（逗号分隔）/);
+  assert.doesNotMatch(app, /#detail-tags|btn-save-detail/);
   assert.match(app, /btn\.setAttribute\('aria-label', label\)/, '全屏小 icon 用提示文字表达状态');
   assert.match(storeSource, /数组顺序也固定/);
   assert.doesNotMatch(storeSource, /VALID_STATUS/);

@@ -47,7 +47,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.46+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.47+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -154,8 +154,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    setSyncStatus('失败', '未检测到视频工具箱 v3.35.46+ 的同步桥');
-    if (manual) toast('未检测到视频工具箱 v3.35.46+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.47+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.47+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -319,7 +319,7 @@ async function fetchViaProxy(target, referer = '') {
     }
   }
   const hint = bridgeHost
-    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.46+ 已启用后刷新本页（代理的 403/404 是 WAF 拦截，不是地址失效）'
+    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.47+ 已启用后刷新本页（代理的 403/404 是 WAF 拦截，不是地址失效）'
     : '抓取通道全部失败';
   throw new Error(`${hint} → ${errors.join(' | ')}`);
 }
@@ -713,7 +713,6 @@ function openDetailItem(item, isLib) {
     <div class="kv">${esc(siteName(item.site))} · ${esc(item.meta?.year || '')} ${esc(item.meta?.category || '')} ${esc(item.meta?.region || '')} · ${episodeStats(item).episodes} 集 / ${episodeStats(item).links} 个链接</div>
     <div class="kv"><a href="${esc(item.detailUrl)}" target="_blank" rel="noopener noreferrer">原站详情页 ↗</a> · ${isLib ? `加入 ${new Date(item.addedAt).toLocaleString('zh-CN')}` : '尚未加入片库'}</div>
     <div class="desc">${esc(item.description || '暂无简介')}</div>`;
-  $('#detail-tags').value = (item.tags || []).join(', ');
   $('#stream-list').classList.add('hidden');
   if (!sameItem) state.source = '';
   renderEpisodes();
@@ -789,7 +788,9 @@ function renderPlayerEpisodes() {
   const seq = episodeSequence(item, ep);
   const head = document.createElement('div');
   head.className = 'pe-head';
-  head.textContent = `选集 · 本线路 ${seq.length} 集`;
+  const lineName = String(ep?.source || ep?.sid || '默认');
+  const lineAds = !!linePrefs[lineKey(item, ep)]?.ads;
+  head.textContent = `选集 · 线路 ${lineName}${lineAds ? '（有广告）' : ''} · ${seq.length} 集`;
   box.replaceChildren(head);
   for (const e of seq) {
     const b = document.createElement('button');
@@ -1004,6 +1005,24 @@ async function resolveEpisode(item, href) {
 // ── 线路整合：把所有资源线合成一条「最佳路线」 ───────────────────────────────
 // 每条线路每集仍只有 1 个地址；这里只是把同一集在各线路的地址各取一条，验证可播、
 // 量测耗时与画质，再自动选一条当后续播放/下一集/预取的统一线路。
+// 控制条自动隐藏：进场/鼠标移动时由这里唤醒（vm 里是空实现）。
+let wakeControls = () => {};
+// 播放器里随时能看到自动选的是哪条线路，以及它有没有被标记为「整条线路有广告」。
+function syncLineBadge() {
+  const ep = playCtx?.ep || state.episode;
+  const item = playCtx?.item || state.detail;
+  const name = String(ep?.source || ep?.sid || '默认');
+  const key = lineKey(item, ep);
+  const ads = !!linePrefs[key]?.ads;
+  const label = $('#player-line'), btn = $('#btn-line-ads');
+  label.textContent = `线路 ${name}${ads ? ' · 有广告' : ''}`;
+  label.title = `当前播放线路 ${name}${ads ? '（已标记有广告，整条线路低优先度）' : ''}`;
+  btn.classList.toggle('on', ads);
+  btn.title = ads
+    ? `取消 ${name} 线的广告标记（标记针对整条线路，不是单一一集）`
+    : `把 ${name} 线标记为有广告（整条线路降为低优先度，不是单一一集）`;
+  btn.setAttribute('aria-label', btn.title);
+}
 const LINE_PREFS_KEY = 'vtb_line_prefs_v1';
 const LINE_LIMIT = 8;
 let linePrefs = (() => {
@@ -1121,7 +1140,7 @@ async function pickBestLine(item, ep) {
       state.source = winner.ep.source || state.source;
       state.lineChosenFor = item.id;
       state.lineChosen = winner.key;
-      renderEpisodes(); renderPlayerEpisodes();
+      renderEpisodes(); renderPlayerEpisodes(); syncLineBadge();
       playerHint(`已选最佳线路 ${winner.name} · ${winner.label}`, 3500);
     }
     return winner || null;
@@ -1248,6 +1267,7 @@ function playerHint(text, ms = 4200) {
 function enterCinema() {
   $('#modal-player').classList.add('cinema');
   syncFullscreenButton();
+  wakeControls();
 }
 function syncFullscreenButton() {
   const on = $('#modal-player').classList.contains('cinema') || !!document.fullscreenElement;
@@ -1271,7 +1291,7 @@ function leaveFullscreen() {
   } catch (_) {}
 }
 function exitCinema() {
-  $('#modal-player').classList.remove('cinema');
+  $('#modal-player').classList.remove('cinema', 'controls-hidden');
   syncFullscreenButton();
   leaveFullscreen();
 }
@@ -1319,7 +1339,8 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   playCtx = { item, ep, number, href: ep.href, stream, plan, tried, saved, gen: ++playGen };
   state.episode = ep;
   state.source = ep.source || state.source;
-  $('#player-title').textContent = `${item.title} · ${ep.label || `第${number}集`}`;
+  $('#player-title').textContent = `${item.title} · ${ep.label || `第${number}集`} · ${ep.source || ep.sid || '默认'}线`;
+  syncLineBadge();
   modal('#modal-player', true);
   enterCinema();
   let host = '';
@@ -1517,6 +1538,32 @@ function syncAutoLineButton() {
   btn.title = settings.autoLine ? '选集时自动验证线路并沿用最佳的一条（点此关闭）' : '选集时自动验证线路并沿用最佳的一条（点此开启）';
 }
 syncAutoLineButton();
+syncLineBadge();
+// 播放器内直接标记广告：作用于「整条线路」，不是单一一集；标记后立刻重新自动选路。
+$('#btn-line-ads').addEventListener('click', async () => {
+  const ep = playCtx?.ep || state.episode;
+  const item = playCtx?.item || state.detail;
+  if (!item || !ep) return toast('先播放一集，再标记这条线路');
+  const name = String(ep.source || ep.sid || '默认');
+  const key = lineKey(item, ep);
+  const pref = linePrefs[key] || {};
+  const ads = pref.ads === true;
+  linePrefs[key] = { ...pref, ads: !ads, name };
+  saveLinePrefs();
+  state.lineChosenFor = '';
+  syncLineBadge();
+  renderPlayerEpisodes();
+  toast(ads
+    ? `已取消 ${name} 线的广告标记（整条线路，不是单一一集）`
+    : `已把 ${name} 线整条标记为有广告，之后自动选路会降低它的优先级`);
+  if (!ads && settings.autoLine) {
+    const winner = await pickBestLine(item, ep);
+    if (winner && winner.key !== key) {
+      await loadEpisode({ ep: ep.ep, source: winner.ep.source || '默认' });
+      playerHint(`已避开有广告的 ${name} 线，改走 ${winner.name} 线的同一集`, 4200);
+    }
+  }
+});
 $('#btn-line-auto').addEventListener('click', () => {
   settings.autoLine = !settings.autoLine;
   saveSettings();
@@ -1584,7 +1631,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.46+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.47+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }
@@ -1643,14 +1690,6 @@ $('#btn-add-library').addEventListener('click', () => {
   modal('#modal-detail', false);
   render();
   toast(out.reason === 'blacklisted' ? '这部片在黑名单里' : '已加入片库，去「我的片库」管理');
-});
-$('#btn-save-detail').addEventListener('click', () => {
-  if (!state.detail) return;
-  const item = store.patch(state.detail.id, {
-    tags: $('#detail-tags').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-  });
-  if (!item) return;
-  persist(); render(); toast('已保存');
 });
 $('#btn-fetch-ep').addEventListener('click', async () => {
   if (!state.detail?.detailUrl) return;
@@ -1789,10 +1828,41 @@ function bindPlayerControls() {
     else if (e.key === 'ArrowLeft') video.currentTime = Math.max(video.currentTime - 10, 0);
     else if (e.key === 'm') video.muted = !video.muted;
   });
+  // 影院态下控制条与标题栏在停止操作约 2.6 秒后淡出，鼠标移动/暂停/悬停控制条立即回来。
+  const playerModal = $('#modal-player'), bar = $('#player-controls');
+  let hideTimer = null;
+  const wake = () => {
+    if (!playerModal.classList.contains('cinema')) return;
+    playerModal.classList.remove('controls-hidden');
+    clearTimeout(hideTimer);
+    if (!video.paused) hideTimer = setTimeout(() => playerModal.classList.add('controls-hidden'), 2600);
+  };
+  wakeControls = wake;
+  const hideNow = () => {
+    clearTimeout(hideTimer);
+    if (playerModal.classList.contains('cinema') && !video.paused) playerModal.classList.add('controls-hidden');
+  };
+  playerModal.addEventListener('pointermove', wake);
+  playerModal.addEventListener('pointerdown', wake);
+  playerModal.addEventListener('mouseleave', hideNow);
+  bar.addEventListener('pointerenter', () => { clearTimeout(hideTimer); playerModal.classList.remove('controls-hidden'); });
+  video.addEventListener('play', wake);
+  video.addEventListener('pause', wake);
   syncPlay(); syncTime(); syncVolume();
 }
 
 bindPlayerControls();
+// 全站滚动条：滚动时才淡入细条，静止后自动隐形。
+function bindScrollbarHints() {
+  document.addEventListener('scroll', (e) => {
+    const el = e.target === document ? document.documentElement : e.target;
+    if (!el || typeof el.classList?.add !== 'function') return;
+    el.classList.add('scrolling');
+    clearTimeout(el.__vtbScrollTimer);
+    el.__vtbScrollTimer = setTimeout(() => el.classList.remove('scrolling'), 700);
+  }, true);
+}
+bindScrollbarHints();
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
 $('#btn-next-ep').addEventListener('click', () => playNext());
 $('#btn-player-episodes').addEventListener('click', () => togglePlayerEpisodes());

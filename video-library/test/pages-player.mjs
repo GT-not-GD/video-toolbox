@@ -126,7 +126,7 @@ assert.equal(player.classList.contains('cinema'), true);
 assert.equal(fsEl, null, '进场不得自己变成浏览器全屏');
 assert.equal($('#btn-fullscreen').title, '退出全屏');
 assert.equal($('#btn-fullscreen').classList.contains('on'), true);
-assert.equal($('#player-title').textContent, '测试片 · 第1集');
+assert.equal($('#player-title').textContent, '测试片 · 第1集 · 1线', '标题要写明自动选的线路');
 assert.match(html, /class="player-tools"/, '按钮要做成进度条上的小 icon');
 assert.doesNotMatch(html, /<div class="head-actions">/);
 assert.doesNotMatch(app, /#player-status/);
@@ -154,13 +154,13 @@ assert.equal(ctx.playCtx.number, 2);
 assert.equal(ctx.playCtx.stream.url, epStreams(2)[0].url, '无缝衔接不能还是第 1 集的地址');
 assert.equal(ctx.state.nextPlan, null);
 assert.equal(document.body.children.includes(pre), false, '预缓冲要清理掉');
-assert.equal($('#player-title').textContent, '测试片 · 第2集');
+assert.equal($('#player-title').textContent, '测试片 · 第2集 · 1线');
 
 // 4. 手动「下一集」也会自动解析、自动选线路、自动播放。
 await ctx.playNext();
 assert.equal(ctx.playCtx.number, 3);
 assert.equal(ctx.playCtx.stream.url, epStreams(3)[0].url, '详情/播放器内选集与下一集都必须是对应集数');
-assert.equal($('#player-title').textContent, '测试片 · 第3集');
+assert.equal($('#player-title').textContent, '测试片 · 第3集 · 1线');
 await ctx.playNext();
 assert.equal(ctx.playCtx.number, 3, '最后一集不跳转');
 

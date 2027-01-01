@@ -53,7 +53,7 @@ class El {
 }
 
 const ids = ['video', 'btn-play', 'seek', 'volume', 'btn-mute', 'time-now', 'time-dur',
-  'btn-native-fs', 'modal-player'];
+  'btn-native-fs', 'modal-player', 'player-controls'];
 const els = new Map(ids.map((id) => [id, new El(id)]));
 const video = els.get('video'), playBtn = els.get('btn-play'), seek = els.get('seek');
 const vol = els.get('volume'), mute = els.get('btn-mute'), fsBtn = els.get('btn-native-fs');
@@ -68,10 +68,13 @@ const document = {
   },
   fire(ev, arg = {}) { for (const fn of this.listeners.get(ev) || []) fn({ preventDefault() {}, ...arg }); },
 };
+const timers = [];
 const ctx = {
   $: (sel) => els.get(String(sel).replace('#', '')),
   document,
   leaveFullscreen: () => { leaveCalls++; },
+  setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+  clearTimeout: () => {},
   console,
 };
 vm.createContext(ctx);
@@ -145,4 +148,19 @@ const before = video.currentTime;
 document.fire('keydown', { key: 'ArrowRight' });
 assert.equal(video.currentTime, before, '播放器关着时快捷键不生效');
 
-console.log('Pages 控制条通过：播放/进度/音量/全屏同一行、真全屏仅用户点按钮申请');
+// 6. 影院态控制条静止后淡出，鼠标移动/悬停控制条立即回来。
+const bar = els.get('player-controls');
+video.paused = false;
+modal.classList.add('cinema');
+modal.fire('pointermove');
+assert.equal(modal.classList.contains('controls-hidden'), false, '刚移动要显示控制条');
+const hide = timers.at(-1);
+assert.equal(hide.ms, 2600);
+hide.fn();
+assert.equal(modal.classList.contains('controls-hidden'), true);
+bar.fire('pointerenter');
+assert.equal(modal.classList.contains('controls-hidden'), false, '悬停控制条时不再隐藏');
+modal.fire('mouseleave');
+assert.equal(modal.classList.contains('controls-hidden'), true);
+
+console.log('Pages 控制条通过：播放/进度/音量/全屏同一行、真全屏仅用户点按钮申请、控制条自动隐藏');

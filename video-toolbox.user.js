@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.46
+// @version      3.35.47
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1408,7 +1408,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.46';
+    : '3.35.47';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11428,7 +11428,7 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.46'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.47'));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
@@ -11483,9 +11483,15 @@ return IndexedLedger;
       var key = 'vtb_bridge_autotab_' + u.origin, last = Number(gmGet(key, 0)) || 0;
       if (Date.now() - last < AUTOTAB_GAP) return Promise.reject(Error('后台标签页刚开过，稍后再试'));
       gmSet(key, Date.now());
-      try { GM_openInTab(u.href, { active: false, insert: true, setParent: true }); }
+      var tab = null;
+      try { tab = GM_openInTab(u.href, { active: false, insert: true, setParent: true }); }
       catch (e) { return Promise.reject(Error('打开后台标签页失败：' + (e && e.message || e))); }
-      return waitForPeer(u).then(function () { return relayFetch(u); });
+      // 验证完成（或失败）后自动关掉这个后台标签页；只关自己开的，不动用户已开的站点标签页。
+      function closeTab() {
+        try { if (tab && typeof tab.close === 'function') tab.close(); } catch (_) {}
+      }
+      return waitForPeer(u).then(function () { return relayFetch(u); })
+        .then(function (out) { closeTab(); return out; }, function (e) { closeTab(); throw e; });
     }
     function fetchWithFallbacks(u, referer) {
       return gmFetch(u.href, referer)

@@ -10,6 +10,17 @@
   --danger: #e2605f;
 }
 * { box-sizing: border-box; }
+/* 滚动条全站统一：细条、平时隐形，滚动或悬停时才淡入 */
+* { scrollbar-width: thin; }
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; transition: background .2s ease; }
+*:hover::-webkit-scrollbar-thumb, *:focus-within::-webkit-scrollbar-thumb, .scrolling::-webkit-scrollbar-thumb { background: rgba(139,151,168,.45); }
+*::-webkit-scrollbar-thumb:hover { background: rgba(240,179,74,.75); }
+@supports (-moz-appearance: none) {
+  * { scrollbar-color: transparent transparent; }
+  .scrolling { scrollbar-color: rgba(139,151,168,.45) transparent; }
+}
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { background: var(--surface2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 13px; cursor: pointer; }
@@ -126,6 +137,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .player-controls #seek { flex: 1 1 auto; min-width: 60px; }
 .player-controls #volume { flex: 0 0 auto; width: 84px; }
 .player-controls .time { flex: 0 0 auto; font-size: 11px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.player-controls .line-label { flex: 0 0 auto; font-size: 11px; color: var(--accent2); white-space: nowrap; padding: 2px 7px; border: 1px solid #2c4f78; border-radius: 5px; }
+.player-tools #btn-line-ads.on { opacity: 1; color: var(--danger); border-color: #6b3030; background: rgba(40,16,16,.75); }
 .player-tools { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
 .player-tools button.tool { width: 24px; height: 24px; padding: 3px; display: flex; align-items: center; justify-content: center; line-height: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(8,10,14,.46); color: #e7ecf4; opacity: .62; }
 .player-tools button.tool:hover, .player-tools button.tool:focus-visible { opacity: 1; border-color: var(--accent); background: rgba(8,10,14,.85); }
@@ -173,7 +186,7 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
 .probe.warn { color: var(--accent); border-color: #6b5424; }
 .probe.bad { color: var(--danger); border-color: #6b3030; }
 .probe.untested { color: var(--dim); }
-/* 网页全屏：面板铺满视口，控制条浮在画面上；真全屏由原生控制条负责 */
+/* 网页全屏：面板铺满视口，自绘控制条浮在画面上并在静止后淡出 */
 #modal-player.cinema { padding: 0; background: #000; }
 #modal-player.cinema .panel.player-panel { width: 100%; height: 100%; max-height: 100%; border: 0; border-radius: 0; }
 #modal-player.cinema .panel-head { position: absolute; inset: 0 0 auto 0; z-index: 2; border-bottom: 0; background: linear-gradient(180deg, rgba(0,0,0,.82), transparent); }
@@ -181,10 +194,14 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
 #modal-player.cinema #video { flex: 1 1 auto; height: 100%; max-height: none; object-fit: contain; }
 #modal-player.cinema .player-hint { top: 68px; }
 #modal-player.cinema .player-episodes { top: 64px; bottom: 58px; }
-#modal-player.cinema .player-controls { background: rgba(0,0,0,.78); }
+#modal-player.cinema .player-controls { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.78); transition: opacity .25s ease; }
+#modal-player.cinema .panel-head { transition: opacity .25s ease; }
+#modal-player.cinema.controls-hidden .player-controls, #modal-player.cinema.controls-hidden .panel-head { opacity: 0; pointer-events: none; }
+#modal-player.cinema.controls-hidden #video { cursor: none; }
 #modal-player.cinema #video { flex: 1 1 0; height: 0; min-height: 0; }
 @media (max-width: 620px) {
   .player-controls { gap: 5px; padding: 7px 8px; }
   .player-controls #volume { width: 56px; }
   .player-controls #seek { min-width: 40px; }
+  .player-controls .line-label { display: none; }
 }
