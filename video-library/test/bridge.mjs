@@ -16,9 +16,9 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.49$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.50$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.49';/);
+assert.match(source, /: '3\.35\.50';/);
 assert.match(source, /function closeNow\(/);
 assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
@@ -41,7 +41,10 @@ assert.match(bridgeCode, /function drainJobs\(\)/);
 assert.match(bridgeCode, /function attempt\(\)/);
 assert.match(bridgeCode, /var AUTOTAB_GAP = 5000;/);
 assert.match(bridgeCode, /function closeTab\(\)/);
-assert.match(bridgeCode, /function \(out\) \{ closeTab\(\); return \{ href: u\.href, out: out \}; \}/);
+assert.match(bridgeCode, /phase: 'verifying'/);
+assert.match(bridgeCode, /phase: 'ready'/);
+assert.match(bridgeCode, /phase: 'failed'/);
+assert.match(bridgeCode, /post\(\{ kind: 'status', phase: 'ready', origin: u\.origin \}\)/);
 assert.match(bridgeCode, /function verifyOnce\(/);
 assert.match(bridgeCode, /var warmups = \{\}/);
 assert.match(app, /async function openContinue/);
@@ -211,6 +214,8 @@ class Harness {
   assert.match(res.text, /neirong/);
   assert.equal(h.opened.length, 1);
   assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证通过后要自动关掉自己开的后台标签页');
+  const phases = pages.posted.filter((m) => m.kind === 'status').map((m) => m.phase);
+  assert.deepEqual(phases, ['verifying', 'ready'], '验证开始与完成都要通知页面，好自动重试');
 }
 
 // 场景二之四：Cloudflare 验证页还没过验证时不写心跳、不接任务，更不能提前关掉标签页；
@@ -232,6 +237,8 @@ class Harness {
   await new Promise((r) => setTimeout(r, 1600));
   assert.equal(h.store.has('vtb_bridge_peer_https://gqc2.top'), false, '验证页不该写心跳');
   assert.deepEqual(h.closed, [], '验证还没完成不能提前关标签页');
+  assert.deepEqual(pages.posted.filter((m) => m.kind === 'status').map((m) => m.phase), ['verifying'],
+    '验证期间要通知页面延长超时');
   assert.equal(pages.posted.some((m) => m.kind === 'res' && m.id === 'b5'), false, '验证页内容不能当站点 HTML');
   // 模拟浏览器完成验证：站点 DOM 出现，新文档 load 触发心跳并清挂起任务。
   verifyTab.document.documentElement.outerHTML = HTML;
@@ -241,6 +248,7 @@ class Harness {
   assert.equal(res.ok, true, res.error);
   assert.match(res.text, /neirong/);
   assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证成功拿到内容后才关标签页');
+  assert.deepEqual(pages.posted.filter((m) => m.kind === 'status').map((m) => m.phase), ['verifying', 'ready']);
 }
 
 // 场景二之五：同域名已有验证标签页在跑时，后续请求等它就绪后用自己 URL 接力，不串页、不掉代理

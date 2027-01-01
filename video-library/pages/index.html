@@ -105,8 +105,9 @@
     <div class="panel-body player-body">
       <video id="video" playsinline></video>
       <div id="player-hint" class="player-hint hidden"></div>
-      <div id="cache-meter" class="cache-meter"><span class="cache-label">分片预缓冲 · 等待本集清单</span><div class="cache-bar"><i></i></div></div>
-      <div id="player-episodes" class="player-episodes hidden"></div>
+      <div id="player-episodes" class="player-episodes hidden">
+        <div id="cache-meter" class="cache-meter"><span class="cache-label">分片预缓冲 · 等待本集清单</span><div class="cache-bar"><i></i></div></div>
+      </div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
       <div class="player-controls" id="player-controls" aria-label="播放控制">
         <button id="btn-play" class="ctl" type="button" title="播放" aria-label="播放">
