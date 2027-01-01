@@ -71,8 +71,16 @@
     <div class="panel-body detail-body">
       <div class="detail-main"><img id="detail-cover" alt=""><div id="detail-info"></div></div>
       <label class="lib-only">标签（逗号分隔）<input id="detail-tags" placeholder="悬疑, 高分"></label>
-      <div class="ep-head"><h3>选集 <span id="ep-count"></span></h3><button id="btn-fetch-ep">重新解析选集</button></div>
+      <div class="ep-head">
+        <h3>选集 <span id="ep-count"></span></h3>
+        <div class="ep-actions">
+          <button id="btn-line-test" title="验证所有线路能否播放、比较速度与画质，自动选最佳">整合线路 · 测速选最佳</button>
+          <button id="btn-line-auto" title="选集时自动验证线路并沿用最佳的一条">自动最佳线路：关</button>
+          <button id="btn-fetch-ep">重新解析选集</button>
+        </div>
+      </div>
       <div id="ep-sources" class="ep-sources"></div>
+      <div id="line-ranking" class="line-ranking hidden"></div>
       <div id="ep-list" class="ep-list"></div>
       <div id="stream-list" class="stream-list hidden"></div>
     </div>

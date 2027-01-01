@@ -34,6 +34,7 @@ const state = {
   detail: null, detailIsLib: false, source: '', episode: null, limit: 120,
   catEnd: false, catSeen: new Set(), catMisses: 0, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
+ lineBusy: false, lineChosenFor: '', lineChosen: '',
 };
 let hls = null, playCtx = null, progressTimer = null, toastTimer = null, swReady = null;
 let playGen = 0, hintTimer = null;
@@ -188,7 +189,7 @@ async function cloudSync(manual = false) {
 }
 
 function loadSettings() {
-  const base = { tpl: DEFAULT_TPL, fallbacks: DEFAULT_FALLBACKS.slice(), playProxy: true };
+  const base = { tpl: DEFAULT_TPL, fallbacks: DEFAULT_FALLBACKS.slice(), playProxy: true, autoLine: false };
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (!raw) return base;
@@ -196,6 +197,7 @@ function loadSettings() {
       tpl: typeof raw.tpl === 'string' && raw.tpl.includes('{url}') ? raw.tpl : base.tpl,
       fallbacks: Array.isArray(raw.fallbacks) ? raw.fallbacks.filter((x) => typeof x === 'string' && x.includes('{url}')).slice(0, 4) : base.fallbacks,
       playProxy: raw.playProxy !== false,
+      autoLine: raw.autoLine === true,
     };
   } catch { return base; }
 }
@@ -254,6 +256,15 @@ function mapLimit(items, limit, fn) {
     }
   });
   return Promise.all(workers).then(() => out);
+}
+
+// 主清单里的 BANDWIDTH / RESOLUTION 是现成的画质线索，用来给线路排优先级。
+function playlistQuality(text) {
+  const inf = /#EXT-X-STREAM-INF:[^\n]*/i.exec(String(text || ''));
+  if (!inf) return { bandwidth: 0, height: 0 };
+  const bw = /BANDWIDTH=(\d+)/i.exec(inf[0]);
+  const rs = /RESOLUTION=\d+x(\d+)/i.exec(inf[0]);
+  return { bandwidth: bw ? Number(bw[1]) : 0, height: rs ? Number(rs[1]) : 0 };
 }
 
 // 集数 = 不同集号；链接数 = 线路 × 集数，两者不是一回事。
@@ -839,7 +850,7 @@ async function probeStream(stream, href) {
       try { seg = new URL(next, seg).href; } catch { return { cls: 'bad', label: '嵌套分片地址无效' }; }
       continue;
     }
-    return { cls: 'ok', label: '可用', detail: `${res.status} · ${Date.now() - started}ms` };
+    return { cls: 'ok', label: '可用', detail: `${res.status} · ${Date.now() - started}ms`, ...playlistQuality(text) };
   }
   return { cls: 'bad', label: '分片探测未收敛' };
 }
@@ -989,6 +1000,134 @@ async function resolveEpisode(item, href) {
 }
 
 // 解析 + 探活一次搞定：返回选好的线路，供「点集即播」与「后台预取下一集」共用。
+
+// ── 线路整合：把所有资源线合成一条「最佳路线」 ───────────────────────────────
+// 每条线路每集仍只有 1 个地址；这里只是把同一集在各线路的地址各取一条，验证可播、
+// 量测耗时与画质，再自动选一条当后续播放/下一集/预取的统一线路。
+const LINE_PREFS_KEY = 'vtb_line_prefs_v1';
+const LINE_LIMIT = 8;
+let linePrefs = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LINE_PREFS_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch { return {}; }
+})();
+function saveLinePrefs() {
+  try { localStorage.setItem(LINE_PREFS_KEY, JSON.stringify(linePrefs)); } catch { /* 配额满不影响选路 */ }
+}
+function lineKey(item, ep) { return `${item?.siteId || item?.id || ''}:${ep?.source || ep?.sid || '默认'}`; }
+function lineScore(result, pref = {}) {
+  if (!result || result.cls === 'bad') return -1000;
+  let score = result.cls === 'ok' ? 100 : result.cls === 'untested' ? 55 : 20;
+  // 手动标记「有广告」后整条线路低优先度，但仍是能播时的最后备选。
+  if (pref.ads === true) score -= 80;
+  const ms = Number(result.ms) || 0;
+  if (ms > 0) score += Math.max(0, 30 - Math.min(30, ms / 100));
+  const height = Number(result.height) || 0;
+  if (height) score += Math.min(20, height / 1080 * 20);
+  const bandwidth = Number(result.bandwidth) || 0;
+  if (bandwidth) score += Math.min(12, bandwidth / 8000000 * 12);
+  const rate = Number(pref.okRate);
+  if (Number.isFinite(rate)) score += (rate - 0.5) * 20;
+  return score;
+}
+function lineRanking(rows, prefs = linePrefs) {
+  return rows.map((r) => ({ ...r, score: lineScore(r, prefs[r.key] || {}) }))
+    .sort((a, b) => b.score - a.score);
+}
+// 并发抓各线路本集的播放页（每页仍只解出一个地址），再逐条严格探活。
+async function measureLines(item, ep) {
+  const lines = (item?.episodes || []).filter((e) => e.ep === ep?.ep).slice(0, LINE_LIMIT);
+  const rows = await mapLimit(lines, 3, async (e) => {
+    const key = lineKey(item, e);
+    const row = { key, name: String(e.source || e.sid || '默认'), ep: e, cls: 'bad', label: '', stream: null };
+    try {
+      const out = await resolveEpisode(item, e.href);
+      const stream = out.streams?.[0];
+      if (!stream) { row.label = '没解析出本集地址'; return row; }
+      row.stream = stream;
+      const started = Date.now();
+      const probe = await probeStream(stream, e.href);
+      Object.assign(row, probe, { ms: Number(probe.ms) || Date.now() - started });
+    } catch (err) {
+      row.label = String(err?.message || err).slice(0, 80);
+    }
+    return row;
+  });
+  for (const r of rows) {
+    const pref = linePrefs[r.key] || {};
+    const okRate = Number.isFinite(Number(pref.okRate)) ? Number(pref.okRate) : 0.5;
+    linePrefs[r.key] = {
+      ...pref, name: r.name, ads: pref.ads === true,
+      ms: Number(r.ms) || 0, height: Number(r.height) || 0, bandwidth: Number(r.bandwidth) || 0,
+      okRate: Math.round((okRate * 0.7 + (r.cls === 'ok' ? 0.3 : 0)) * 1000) / 1000,
+      at: Date.now(),
+    };
+  }
+  saveLinePrefs();
+  return lineRanking(rows);
+}
+function renderLineRanking(item, ranked) {
+  const box = $('#line-ranking');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'dim';
+  head.textContent = '线路评分：先确认可播，再比速度与画质；标记有广告后整条线路降为低优先度';
+  box.appendChild(head);
+  for (const r of ranked) {
+    const row = document.createElement('div');
+    row.className = `line-row${r.stream && r.score > 0 ? '' : ' bad'}`;
+    const info = document.createElement('span');
+    const q = r.height ? `${r.height}p` : r.bandwidth ? `${Math.round(r.bandwidth / 100000) / 10}Mbps` : '画质未知';
+    info.textContent = `${r.name} · ${r.label}${r.ms ? ` · ${r.ms}ms` : ''} · ${q} · 评分 ${Math.round(r.score)}`;
+    const ads = linePrefs[r.key]?.ads === true;
+    const flag = document.createElement('button');
+    flag.textContent = ads ? '取消广告标记' : '标记有广告';
+    flag.className = ads ? 'on' : '';
+    flag.addEventListener('click', () => {
+      linePrefs[r.key] = { ...(linePrefs[r.key] || {}), ads: !ads, name: r.name };
+      saveLinePrefs();
+      renderLineRanking(item, lineRanking(ranked));
+      if (!ads && state.lineChosenFor === item.id) state.lineChosenFor = ''; // 下次选集重新选路
+      toast(ads ? `已取消 ${r.name} 的广告标记` : `已把 ${r.name} 整条线路设为低优先度`);
+    });
+    const use = document.createElement('button');
+    use.textContent = '用这条';
+    use.disabled = !r.stream;
+    use.addEventListener('click', () => {
+      state.source = r.ep.source || '默认';
+      state.lineChosenFor = item.id;
+      state.lineChosen = r.key;
+      renderEpisodes(); renderPlayerEpisodes();
+      toast(`已切到 ${r.name}，之后默认走这条线路`);
+    });
+    row.append(info, flag, use);
+    box.appendChild(row);
+  }
+}
+// 只在开启自动、或用户手动点「整合线路」时跑一次，结果沿用为「一条路线」。
+async function pickBestLine(item, ep) {
+  if (!item || !ep || state.lineBusy) return null;
+  state.lineBusy = true;
+  try {
+    const box = $('#line-ranking');
+    if (box) { box.classList.remove('hidden'); box.textContent = '正在验证各线路是否可播 / 测速 / 读清晰度…'; }
+    const ranked = await measureLines(item, ep);
+    renderLineRanking(item, ranked);
+    const winner = ranked.find((r) => r.stream && r.score > 0);
+    if (winner) {
+      state.source = winner.ep.source || state.source;
+      state.lineChosenFor = item.id;
+      state.lineChosen = winner.key;
+      renderEpisodes(); renderPlayerEpisodes();
+      playerHint(`已选最佳线路 ${winner.name} · ${winner.label}`, 3500);
+    }
+    return winner || null;
+  } finally { state.lineBusy = false; }
+}
+
 async function resolveAndProbe(ep, item = state.detail) {
   if (!item || !ep) return null;
   const out = await resolveEpisode(item, ep.href);
@@ -1043,10 +1182,19 @@ function renderStreamList(plan) {
 
 async function loadEpisode(ref, { autoPlay = true } = {}) {
   const item = state.detail;
-  const ep = findEpisode(item, ref);
+  let ep = findEpisode(item, ref);
   if (!ep) {
     toast('选集失败：这一集没有对应的播放链接，可点「重新解析选集」');
     return null;
+  }
+  // 「整合线路」开启时，只在本片第一次选集验证全部线路并切到最佳那一条；之后沿用，
+  // 下一集 / 片尾预取都走这条统一路线，不必每集重新打一遍所有线路的播放页。
+  if (settings.autoLine && !state.lineBusy && state.lineChosenFor !== item.id) {
+    const winner = await pickBestLine(item, ep);
+    if (winner?.ep) ep = findEpisode(item, { ep: ep.ep, source: winner.ep.source || '默认' }) || ep;
+  } else if (settings.autoLine && state.lineChosenFor === item.id) {
+    // 已整合为一条路线：任何入口（详情选集、续看、下一集）都沿用最佳线路的同一集号。
+    ep = findEpisode(item, { ep: ep.ep, source: state.source }) || ep;
   }
   // 换集先把上一集的画面停掉：解析失败也不会继续播旧集，看起来像「怎么选都是同一集」。
   if (playCtx && playCtx.ep.href !== ep.href) {
@@ -1362,6 +1510,31 @@ function closePlayer() {
 
 // ── 事件绑定 ────────────────────────────────────────────────────────────────
 
+function syncAutoLineButton() {
+  const btn = $('#btn-line-auto');
+  btn.textContent = `自动最佳线路：${settings.autoLine ? '开' : '关'}`;
+  btn.classList.toggle('on', !!settings.autoLine);
+  btn.title = settings.autoLine ? '选集时自动验证线路并沿用最佳的一条（点此关闭）' : '选集时自动验证线路并沿用最佳的一条（点此开启）';
+}
+syncAutoLineButton();
+$('#btn-line-auto').addEventListener('click', () => {
+  settings.autoLine = !settings.autoLine;
+  saveSettings();
+  syncAutoLineButton();
+  if (settings.autoLine) state.lineChosenFor = ''; // 开启后下一次选集立即重测
+  toast(settings.autoLine
+    ? '已开启：选集时自动验证各线路能否播放，按速度与画质选最佳并沿用'
+    : '已关闭自动最佳线路');
+});
+$('#btn-line-test').addEventListener('click', async () => {
+  const item = state.detail;
+  if (!item || state.lineBusy) return;
+  const ep = state.episode || findEpisode(item, { ep: item.progress?.ep || 1, source: state.source }) || item.episodes?.[0];
+  const btn = $('#btn-line-test');
+  btn.disabled = true;
+  try { await pickBestLine(item, ep); } finally { btn.disabled = false; }
+});
+
 $('#tab-catalog').addEventListener('click', () => switchView('catalog'));
 $('#tab-library').addEventListener('click', () => switchView('library'));
 for (const key of ['channel', 'sort', 'type', 'region', 'year']) {
@@ -1436,6 +1609,7 @@ $('#set-save').addEventListener('click', () => {
     tpl,
     fallbacks: $('#set-tpls').value.split('\n').map((s) => s.trim()).filter((s) => /^https:\/\/[^/]+\//i.test(s) && s.includes('{url}')).slice(0, 4),
     playProxy: $('#set-playproxy').checked,
+    autoLine: settings.autoLine === true,
   };
   saveSettings();
   render();
