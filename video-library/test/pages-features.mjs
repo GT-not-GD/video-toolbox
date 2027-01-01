@@ -212,6 +212,18 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(css, /\.detail-body > \* \{ flex: 0 0 auto/);
   assert.match(css, /\.stream-list \{[^}]*max-height: 116px/);
   assert.match(css, /\.ep-list \{[^}]*scrollbar-gutter: stable/);
+  // 播放器内选集不被压扁、音量滑块能推满、线路整合 UI 齐全。
+  assert.match(css, /\.player-episodes \{[^}]*grid-auto-rows: 32px/);
+  assert.match(css, /\.player-episodes button \{[^}]*min-height: 30px/);
+  assert.match(css, /\.player-controls input\[type="range"\] \{[^}]*padding: 0/);
+  assert.match(html, /id="btn-line-test"/);
+  assert.match(html, /id="btn-line-auto"/);
+  assert.match(html, /id="line-ranking"/);
+  assert.match(app, /function lineScore/);
+  assert.match(app, /async function measureLines/);
+  assert.match(app, /async function pickBestLine/);
+  assert.match(app, /autoLine: raw\.autoLine === true/);
+  assert.match(app, /playlistQuality\(text\)/);
   assert.match(app, /btn\.setAttribute\('aria-label', label\)/, '全屏小 icon 用提示文字表达状态');
   assert.match(storeSource, /数组顺序也固定/);
   assert.doesNotMatch(storeSource, /VALID_STATUS/);
