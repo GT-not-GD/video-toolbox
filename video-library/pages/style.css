@@ -125,6 +125,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 /* 播放器内的缓存进度：右上角小条，不与标题、提示或控制条重叠 */
 /* 缓存进度收进播放器「选集」抽屉，不再浮在画面上；换源/广告标记/已缓冲集也都在抽屉里 */
 .player-episodes .pe-fixed { grid-column: 1 / -1; }
+.player-episodes .pe-line-info { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log-view { max-height: 118px; overflow-y: auto; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
 .player-episodes .cache-meter { position: static; max-width: none; padding: 0 0 4px; font-size: 11px; color: var(--dim); background: none; border: 0; border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-episodes .cache-bar { margin-top: 3px; }
 .player-episodes .pe-cache-done { font-size: 11px; line-height: 1.35; color: var(--accent2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

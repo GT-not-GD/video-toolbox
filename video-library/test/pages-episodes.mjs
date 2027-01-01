@@ -33,6 +33,7 @@ const playHtml = (n) => `<!doctype html><html><body>
 
 const item = { id: 'lib-102611', title: '凡人修仙传', episodes: eps, streams: {} };
 const ctx = {
+  logEvent: () => {},
   console, URL, URLSearchParams, Date, Error, JSON, String, Number, Set, Map, Math, Promise, Object, Array,
   PROBE_CONCURRENCY: 3,
   extractStreams,
@@ -299,6 +300,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   const pings = [];
   let bridgeCalls = 0, proxyCalls = 0, bridgeSucceedsOn = 0, delay = 0;
   const fctx = {
+    logEvent: () => {},
     URL, Error, String, Array, Object, Promise, AbortSignal, Map,
     BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 45000, BRIDGE_FAST_TIMEOUT: 12000,
     BRIDGE_HOSTS: [/^(?:www\.)?gqc2\.top$/i],
