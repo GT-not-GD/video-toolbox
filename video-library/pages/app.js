@@ -11,7 +11,7 @@ const FILTER_KEY = 'vtb_catalog_v1';
 const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
 const BRIDGE_TAG = '__vtbBridge';
-const BRIDGE_TIMEOUT = 60000; // 桥内部 gmFetch→接力→后台标签页→再接力，30 秒会先超时
+const BRIDGE_TIMEOUT = 75000; // gmFetch→接力→后台标签页等 Cloudflare 验证（最长 45 秒）→再接力
 const SYNC_TIMEOUT = 90000;
 const SYNC_KEY = 'vtb_sync_v1';
 const SYNC_INTERVAL = 60000;
@@ -47,7 +47,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.47+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.48+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -154,8 +154,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    setSyncStatus('失败', '未检测到视频工具箱 v3.35.47+ 的同步桥');
-    if (manual) toast('未检测到视频工具箱 v3.35.47+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.48+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.48+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -319,7 +319,7 @@ async function fetchViaProxy(target, referer = '') {
     }
   }
   const hint = bridgeHost
-    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.47+ 已启用后刷新本页（代理的 403/404 是 WAF 拦截，不是地址失效）'
+    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.48+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
     : '抓取通道全部失败';
   throw new Error(`${hint} → ${errors.join(' | ')}`);
 }
@@ -1631,7 +1631,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.47+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.48+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }

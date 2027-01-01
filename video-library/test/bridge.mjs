@@ -16,9 +16,9 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.47$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.48$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.47';/);
+assert.match(source, /: '3\.35\.48';/);
 assert.match(source, /function closeNow\(/);
 assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
@@ -35,10 +35,13 @@ assert.match(bridgeCode, /async function syncBlock/);
 assert.match(bridgeCode, /async function syncProgress/);
 assert.match(bridgeCode, /VTB_BLACKLIST\.syncNow/);
 assert.match(bridgeCode, /if \(!htmlLike\(t\)\) return null;/);
-assert.match(bridgeCode, /if \(\+\+n >= 30\) return reject\(Error\('后台标签页未就绪'\)\);/);
+assert.match(bridgeCode, /var AUTOTAB_VERIFY_MS = 45000;/);
+assert.match(bridgeCode, /function pageReady\(\)/);
+assert.match(bridgeCode, /function drainJobs\(\)/);
+assert.match(bridgeCode, /function attempt\(\)/);
 assert.match(bridgeCode, /var AUTOTAB_GAP = 20000;/);
 assert.match(bridgeCode, /function closeTab\(\)/);
-assert.match(bridgeCode, /\.then\(function \(out\) \{ closeTab\(\); return out; \}/);
+assert.match(bridgeCode, /function \(out\) \{ closeTab\(\); return out; \}/);
 assert.match(app, /async function openContinue/);
 assert.match(app, /function episodeStats/);
 assert.match(app, /async function probeStream/);
@@ -72,7 +75,7 @@ class Harness {
     const win = {
       location: { hostname: host, pathname, href: `https://${host}${pathname}`, origin: `https://${host}` },
       postMessage: (m) => posted.push(m),
-      addEventListener: (type, fn) => { handlers[type] = fn; },
+      addEventListener: (type, fn) => { (handlers[type] || (handlers[type] = [])).push(fn); },
       fetch: fetchImpl || (async () => ({ ok: true, status: 200, text: async () => html })),
     };
     win.top = win;
@@ -103,11 +106,11 @@ class Harness {
     };
     vm.createContext(ctx);
     vm.runInContext(bridgeCode, ctx, { filename: 'module-Q.js' });
-    return { win, posted, handlers };
+    return { win, posted, handlers, document: ctx.document };
   }
 
   send(tab, data) {
-    if (tab.handlers.message) tab.handlers.message({ data, source: tab.win, origin: `https://${tab.win.location.hostname}` });
+    for (const fn of tab.handlers.message || []) fn({ data, source: tab.win, origin: `https://${tab.win.location.hostname}` });
   }
 
   async waitFor(fn, ms = 2000) {
@@ -206,6 +209,57 @@ class Harness {
   assert.match(res.text, /neirong/);
   assert.equal(h.opened.length, 1);
   assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证通过后要自动关掉自己开的后台标签页');
+}
+
+// 场景二之四：Cloudflare 验证页还没过验证时不写心跳、不接任务，更不能提前关掉标签页；
+// 等浏览器自己验证完、站点 DOM 出现后才回传内容并关标签页（修「太快关了，还没验证好」）。
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  const listPath = '/vodshow/dongman--hits---------.html';
+  const challenge = '<!doctype html><html><head><title>Just a moment...</title></head><body>'
+    + 'checking your browser cdn-cgi/challenge ' + 'x'.repeat(200) + '</body></html>';
+  let verifyTab = null;
+  h.onOpen = (url) => {
+    assert.equal(url, `https://gqc2.top${listPath}`);
+    verifyTab = h.tab({ host: 'gqc2.top', pathname: listPath, site: 'gqc', gmXhr,
+      html: challenge, fetchImpl: async () => { throw Error('HTTP 403'); } });
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(pages, { __vtbBridge: 1, kind: 'req', id: 'b5', url: `https://gqc2.top${listPath}` });
+  await new Promise((r) => setTimeout(r, 1600));
+  assert.equal(h.store.has('vtb_bridge_peer_https://gqc2.top'), false, '验证页不该写心跳');
+  assert.deepEqual(h.closed, [], '验证还没完成不能提前关标签页');
+  assert.equal(pages.posted.some((m) => m.kind === 'res' && m.id === 'b5'), false, '验证页内容不能当站点 HTML');
+  // 模拟浏览器完成验证：站点 DOM 出现，新文档 load 触发心跳并清挂起任务。
+  verifyTab.document.documentElement.outerHTML = HTML;
+  for (const fn of verifyTab.handlers.load || []) fn();
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'res' && m.id === 'b5'), 4000);
+  const res = pages.posted.find((m) => m.kind === 'res' && m.id === 'b5');
+  assert.equal(res.ok, true, res.error);
+  assert.match(res.text, /neirong/);
+  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证成功拿到内容后才关标签页');
+}
+
+// 场景二之五：同域名已有验证标签页在跑时，后续请求等它就绪后用自己 URL 接力，不串页、不掉代理
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  h.gmSet('vtb_bridge_autotab_https://gqc2.top', Date.now());
+  const other = '/bofang/102611-6-17.html';
+  h.send(h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr }),
+    { __vtbBridge: 1, kind: 'req', id: 'b6', url: `https://gqc2.top${other}` });
+  await new Promise((r) => setTimeout(r, 50));
+  const siteTab = h.tab({ host: 'gqc2.top', pathname: other, site: 'gqc', gmXhr,
+    fetchImpl: async () => { throw Error('HTTP 403'); } });
+  assert.ok(h.store.has('vtb_bridge_peer_https://gqc2.top'));
+  const pages2 = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(pages2, { __vtbBridge: 1, kind: 'req', id: 'b7', url: `https://gqc2.top${other}` });
+  await h.waitFor(() => pages2.posted.some((m) => m.kind === 'res' && m.id === 'b7'), 4000);
+  const res = pages2.posted.find((m) => m.kind === 'res' && m.id === 'b7');
+  assert.equal(res.ok, true, res.error);
+  assert.equal(h.opened.length, 0, '防重开窗口内不该再开第二个验证标签页');
+  assert.ok(siteTab.win.location.pathname === other);
 }
 
 // 场景三：白名单外域名直接拒绝，不会被当任意代理用

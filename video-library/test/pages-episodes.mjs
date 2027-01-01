@@ -285,7 +285,7 @@ assert.match(app, /整剧列表第\$\{parsed\.ep\}条/);
 assert.match(app, /未确认 · 页面脚本/);
 assert.match(app, /脚本地址第\$\{parsed\.ep\}条/);
 assert.match(app, /该线路唯一的播放地址/);
-assert.match(app, /BRIDGE_TIMEOUT = 60000/);
+assert.match(app, /BRIDGE_TIMEOUT = 75000/);
 assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');
 assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404 必须给出可操作的诊断');
 
@@ -298,7 +298,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   let bridgeCalls = 0, proxyCalls = 0, bridgeSucceedsOn = 0;
   const fctx = {
     URL, Error, String, Array, Object, Promise, AbortSignal,
-    BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 60000,
+    BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 75000,
     BRIDGE_HOSTS: [/^(?:www\.)?gqc2\.top$/i],
     bridgeVersion: 1,
     window: { postMessage: (m) => pings.push(m) },
@@ -318,7 +318,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   const target = 'https://gqc2.top/bofang/102611-6-1.html';
   await assert.rejects(() => fetchViaProxy(target, 'https://gqc2.top/'), (err) => {
     assert.match(err.message, /影片站页面抓取失败/);
-    assert.match(err.message, /工具箱 v3\.35\.47\+ 已启用后刷新本页/);
+    assert.match(err.message, /工具箱 v3\.35\.48\+ 已启用后刷新本页/);
     assert.match(err.message, /代理的 403\/404 是 WAF 拦截，不是地址失效/);
     assert.match(err.message, /用户脚本桥（重试）/);
     assert.match(err.message, /HTTP 404/);
