@@ -231,6 +231,50 @@ assert.ok(!guarded.streams.some((s) => s.url === epUrl(2)), '别集地址要挡�
   };
 }
 
+// 5d. 用户实测诊断：「播放列表 1 条/带集号 0 条/按顺序 1 条，页面候选 172 条，框架 0 个」。
+// 站方把整剧 172 个地址写成普通脚本里的一整个数组，没有「第NN集$」标签也没有 # 分隔。
+{
+  const total = 172;
+  const bigEps = Array.from({ length: total }, (_, i) => ({
+    ep: i + 1, sid: '6', source: '6', label: `第${i + 1}集`,
+    href: `${ORIGIN}/bofang/102611-6-${i + 1}.html`,
+  }));
+  const bigItem = { ...item, episodes: bigEps, streams: {} };
+  const arrJson = JSON.stringify(Array.from({ length: total }, (_, i) => epUrl(i + 1)));
+  const arrayHtml = `<!doctype html><html><body><script>var play_data = ${arrJson};\nvar a=1;</script></body></html>`;
+  ctx.streamOwners.clear();
+  ctx.fetchViaProxy = async () => arrayHtml;
+  const out = extractStreams(arrayHtml, bigEps[150].href);
+  assert.equal(out.playlist.length, total, '脚本地址数组要整份落成按顺序的播放列表');
+  assert.ok(out.playlist.every((x) => !x.explicit));
+  assert.equal(out.playlist[150].url, epUrl(151));
+  assert.equal(out.streams.filter((x) => !x.playlist).length, 0, '地址数组不能留成页面候选');
+  for (const n of [1, 151, 172]) {
+    const plan = await resolveAndProbe(bigEps[n - 1], bigItem);
+    assert.equal(plan.best.url, epUrl(n), `第${n}集要拿到数组里第${n}条地址`);
+    assert.equal(plan.streams.length, 1);
+    assert.match(plan.streams[0].source, new RegExp(`整剧列表第${n}条`));
+  }
+  // 提取器连一条列表都没认出（单行脚本）时，客户端按候选顺序 + 选集数量旁证兜底。
+  const single = `<!doctype html><html><body><script>var play_data = ${arrJson};</script></body></html>`;
+  ctx.fetchViaProxy = async () => single;
+  const sOut = extractStreams(single, bigEps[150].href);
+  assert.equal(sOut.playlist.length, 0, '单行脚本不满足列表形状，提取器不收');
+  assert.ok(sOut.streams.length >= 151);
+  delete bigItem.streams[bigEps[150].href];
+  const fallback = await resolveAndProbe(bigEps[150], bigItem);
+  assert.equal(fallback.best.url, epUrl(151), '候选顺序兜底也要取第 151 条');
+  assert.match(fallback.streams[0].source, /脚本地址第151条/);
+  // 候选数与选集列表对不上、又无 pageEp/jump 旁证时，不许按位置猜。
+  const wrongItem = { ...item, episodes: bigEps.slice(0, 3), streams: {} };
+  await assert.rejects(() => resolveAndProbe(bigEps[150], wrongItem), /没解析出第151集的地址/);
+  ctx.fetchViaProxy = async (url) => {
+    const m = /\/bofang\/102611-6-(\d+)\.html/.exec(url);
+    if (!m) throw Error('假上游没有 ' + url);
+    return playHtml(Number(m[1]));
+  };
+}
+
 // 6. 客户端接线：换集先停旧画面，播放时按地址归属拦截串集。
 assert.match(app, /if \(playCtx && playCtx\.ep\.href !== ep\.href\)/);
 assert.match(app, /stopPlayback\(\);\s*\n\s*playCtx = null;/);
@@ -239,6 +283,7 @@ assert.match(app, /streamOwners\.set\(stream\.url, ep\.href\)/);
 assert.match(app, /STREAMS_CACHE_V = 4/);
 assert.match(app, /整剧列表第\$\{parsed\.ep\}条/);
 assert.match(app, /未确认 · 页面脚本/);
+assert.match(app, /脚本地址第\$\{parsed\.ep\}条/);
 assert.match(app, /该线路唯一的播放地址/);
 assert.match(app, /BRIDGE_TIMEOUT = 60000/);
 assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');

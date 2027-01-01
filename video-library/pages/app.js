@@ -888,7 +888,7 @@ function mediaBytes(bytes) {
 // 一条线路的一集只有 1 个播放地址。播放页里的整部剧播放列表、其它线路/集数的
 // 地址只是模板数据，绝不能列成「本集的 8 条线路」，更不能取列表第一条当本集。
 // 本集播放器/iframe 的 url=、播放列表里按集号或位置标出的那一条、video 标签。
-async function resolvePlayPage(url, depth = 0) {
+async function resolvePlayPage(url, depth = 0, item = null) {
   if (depth > 1) return { streams: [], current: [], next: '' };
   let html;
   try {
@@ -944,8 +944,22 @@ async function resolvePlayPage(url, depth = 0) {
   }
   if (!chosen && out.iframes.length) {
     const frame = out.iframes[0];
-    const sub = await resolvePlayPage(frame.url, depth + 1);
+    const sub = await resolvePlayPage(frame.url, depth + 1, item);
     if (sub.streams.length) chosen = { ...sub.streams[0], referer: frame.url };
+  }
+  // 万一提取器没把脚本里的地址数组认成播放列表，候选仍按出现顺序构成整剧列表：
+  // 数量与选集列表对得上（或 pageEp / 下集链接旁证）时，按 nid 取第 N 条，绝不取第 1 条。
+  if (!chosen && parsed?.kind === 'play') {
+    const seq = out.streams.filter((s) => !s.trusted);
+    const series = (item?.episodes || []).filter((e) => String(e.sid ?? '') === String(parsed.sid ?? ''));
+    const jumpEp = next ? parseSiteUrl(next)?.ep : 0;
+    const countOk = series.length > 0 && Math.abs(seq.length - series.length) <= 2;
+    if (seq.length >= parsed.ep && (countOk || out.pageEp === parsed.ep || jumpEp === parsed.ep + 1)) {
+      chosen = {
+        ...seq[parsed.ep - 1], source: `本集播放列表 · 第${parsed.ep}集（脚本地址第${parsed.ep}条）`,
+        current: true, referer: url,
+      };
+    }
   }
   // 页面只写了唯一一条不属于整剧列表的地址时，允许当「未确认」地址用；
   // 多条候选仍不取第一条，因为那正是整剧列表的第 1 集地址。
@@ -967,7 +981,7 @@ async function resolveEpisode(item, href) {
   if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams)) {
     return { streams: cached.streams, next: cached.next || '' };
   }
-  const out = await resolvePlayPage(href);
+  const out = await resolvePlayPage(href, 0, item);
   item.streams = item.streams || {};
   item.streams[href] = { streams: out.streams, next: out.next || '', resolvedAt: Date.now(), v: STREAMS_CACHE_V };
   if (store.get(item.id)) persist();
