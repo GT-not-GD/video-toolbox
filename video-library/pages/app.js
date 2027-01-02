@@ -2452,7 +2452,7 @@ $('#btn-player-line-test').addEventListener('click', async () => {
     renderPlayerSources(); syncLineBadge();
     playerHint(winner
       ? `已测完 ${names.length} 条线路，最佳 ${winner}（下一集起沿用）`
-      : `已测完 ${names.length} 条线路，本轮没有可自动选用的无广告线路`, 4200);
+      : `已测完 ${names.length} 条线路，本轮没有可自动选用的线路（可在下方手动选）`, 4200);
     toast(winner ? `全部 ${names.length} 条线路已测，最佳 ${winner}` : `全部 ${names.length} 条线路已测，暂无更好的线路`);
   } finally { btn.disabled = false; btn.textContent = label; }
 });

@@ -51,6 +51,7 @@ assert.match(app, /const lines = detailEpisodes\(ctx\.item\)\.filter\(\(e\) => e
 assert.match(app, /playbackFailoverGen === gen/);
 assert.match(app, /已标记有广告 · 仍可选用/);
 assert.doesNotMatch(app, /仅手动选用/);
+assert.doesNotMatch(app, /没有可自动选用的无广告线路/, '广告线路已是备选，别再显示旧文案');
 
 // 3. 播放器内「诊断」：真源码把线路评分和最近日志写进 #player-diag-view。
 {
