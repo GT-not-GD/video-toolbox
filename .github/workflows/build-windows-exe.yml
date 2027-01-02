@@ -8,6 +8,7 @@ on:
     branches:
       - 'main'
       - 'arena/a5e1f775-video-toolbox'
+      - 'arena/8cf4288c-video-toolbox'
     paths:
       - '.github/workflows/build-windows-exe.yml'
       - 'video-library/desktop/**'

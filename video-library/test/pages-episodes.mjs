@@ -301,7 +301,7 @@ assert.match(app, /b\.title = `\[\$\{s\.type\.toUpperCase\(\)\}\] \$\{s\.url\}`/
 assert.match(app, /BRIDGE_TIMEOUT = 45000/);
 assert.match(app, /BRIDGE_FAST_TIMEOUT = 12000/);
 assert.match(app, /kind: 'ping' \}, '\*'\)/, '桥失败后要重 ping');
-assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404 必须给出可操作的诊断');
+assert.match(app, /代理的 403\/404 .*WAF 拦截，不是地址失效/, '404 必须给出可操作的诊断');
 
 // 7. 抓播放页 HTML：桥单飞验证、失败立即报错不喷公共代理；同 URL 并发合并成一次。
 {
@@ -324,7 +324,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
       if (bridgeSucceedsOn && bridgeCalls === bridgeSucceedsOn) return '<!doctype html><html>播放页</html>';
       throw Error('用户脚本桥无响应');
     },
-    templates: () => ['https://vtb-proxy.example/proxy?url={url}&referer={referer}', 'https://api.codetabs.com/v1/proxy?quest={url}'],
+    templates: () => ['https://vtb-proxy.example/proxy?url={url}&referer={referer}', 'https://backup.workers.dev/proxy?url={url}'],
     proxyHref: (url, tpl) => tpl.replace('{url}', encodeURIComponent(url)),
     decodeBody: () => '<!doctype html><html>404</html>',
     fetch: async () => { proxyCalls++; return { ok: false, status: proxyCalls === 1 ? 403 : 404 }; },
@@ -336,7 +336,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   await assert.rejects(() => fetchViaProxy(target, 'https://gqc2.top/'), (err) => {
     assert.match(err.message, /影片站页面抓取失败/);
     assert.match(err.message, /工具箱 v3\.35\.51\+/);
-    assert.match(err.message, /代理的 403\/404 是 WAF 拦截，不是地址失效/);
+    assert.match(err.message, /代理的 403\/404 .*WAF 拦截，不是地址失效/);
     assert.match(err.message, /用户脚本桥:/);
     assert.doesNotMatch(err.message, /HTTP 404/, '桥在时不该再打必被 WAF 拦的公共代理');
     return true;

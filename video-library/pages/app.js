@@ -10,7 +10,15 @@ const SCOPE = new URL('./', import.meta.url).href;
 const SETTINGS_KEY = 'vtb_settings_v1';
 const FILTER_KEY = 'vtb_catalog_v1';
 const DEFAULT_TPL = 'https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}';
-const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
+/* 公共代理（api.allorigins.win / corsproxy.io / api.codetabs.com）在 2026-12-31 实测对两站 HTML 全 403/404，
+   不转发 Referer、会限流，已被确认不可用。默认备用模板因此留空：主模板就是用户自建的 Worker，
+   需要第二套代理时由用户在「代理设置」里填自己的 Worker，不再自动回落到公共代理。 */
+const DEFAULT_FALLBACKS = [];
+const LEGACY_PUBLIC_HOSTS = /^(?:www\.)?(?:api\.allorigins\.win|corsproxy\.io|api\.codetabs\.com)$/i;
+function isLegacyPublicTpl(tpl) {
+  try { return LEGACY_PUBLIC_HOSTS.test(new URL(String(tpl)).hostname); }
+  catch { return false; }
+}
 const BRIDGE_TAG = '__vtbBridge';
 const BRIDGE_TIMEOUT = 45000; // 首个请求容纳一次浏览器验证（脚本侧同域名单飞）
 const BRIDGE_FAST_TIMEOUT = 12000; // 验证过之后的正常请求，慢就是不通，别拖着玩家
@@ -310,9 +318,12 @@ function loadSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (!raw) return base;
+    // 旧版本把公共代理写进了 localStorage：升级后自动剔除，主模板回落到自建 Worker，
+    // 用户手填的自定义 Worker 不受影响。
+    const legacy = (x) => typeof x === 'string' && x.includes('{url}') && !isLegacyPublicTpl(x);
     return {
-      tpl: typeof raw.tpl === 'string' && raw.tpl.includes('{url}') ? raw.tpl : base.tpl,
-      fallbacks: Array.isArray(raw.fallbacks) ? raw.fallbacks.filter((x) => typeof x === 'string' && x.includes('{url}')).slice(0, 4) : base.fallbacks,
+      tpl: legacy(raw.tpl) ? raw.tpl : base.tpl,
+      fallbacks: Array.isArray(raw.fallbacks) ? raw.fallbacks.filter(legacy).slice(0, 4) : base.fallbacks,
       playProxy: raw.playProxy !== false,
       autoLine: raw.autoLine === true,
       cacheMB: cacheBudgetMB(raw.cacheMB ?? DEFAULT_CACHE_MB),
@@ -571,7 +582,7 @@ async function fetchViaProxy(target, referer = '') {
   htmlPending.set(key, p);
   return p;
 }
-// 影片站 HTML 被 WAF 挡机房 IP：只有用户脚本桥能取，公共代理/Worker 一律 403/404。
+// 影片站 HTML 常被 WAF 挡机房 IP：用户脚本桥是主通道，公共代理已确认全 403/404、不再列入模板。
 // 桥在却失败时直接报错，不再拿一串必被 WAF 拦的 404 当「地址失效」。
 async function fetchViaProxyRaw(target, referer = '') {
   const errors = [];
@@ -595,7 +606,7 @@ async function fetchViaProxyRaw(target, referer = '') {
         verifyFailed = { target, referer, at: Date.now(), epHref: state.episode?.href || '' };
       }
       const wait = bridgeVerifying ? '正在等浏览器验证，通过后会自动重试' : '等浏览器验证完成再重试';
-      throw new Error(`影片站页面抓取失败：工具箱 v3.35.51+ 已启用的话，${wait}（公共代理的 403/404 是 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
+      throw new Error(`影片站页面抓取失败：工具箱 v3.35.51+ 已启用的话，${wait}（代理的 403/404 多为 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
     }
   }
   for (const tpl of templates()) {
@@ -683,7 +694,7 @@ async function mediaSource(stream, href = '') {
   const viaSW = settings.playProxy && await ensureSW();
   return viaSW ? assetUrl(stream.url, stream.referer || href) : stream.url;
 }
-/* 直连分片可能被页面 CORS 拦下：先直取，再走与播放代理同款的公共代理模板取二进制。 */
+/* 直连分片可能被页面 CORS 拦下：先直取，再走与播放代理同款的自建 Worker 模板取二进制。 */
 async function segmentResponse(url, referer = '') {
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(20000) });

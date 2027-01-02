@@ -12,7 +12,7 @@
 
 **直接下载 [VideoLibrary-1.3.0-portable.exe](https://github.com/GT-not-GD/video-toolbox/releases/download/desktop-v1.3-exe/VideoLibrary-1.3.0-portable.exe) 双击运行即可**（约 106 MB，来自 [Release desktop-v1.3-exe](https://github.com/GT-not-GD/video-toolbox/releases/tag/desktop-v1.3-exe)）。**不需要安装 Node.js、npm、Electron，也不需要配置环境变量或端口**：Electron 运行时与前端界面都已打进这个单文件便携版，由 [Windows 打包工作流](./.github/workflows/build-windows-exe.yml) 在 GitHub Actions 的 Windows 构建机上自动产出。Windows 首次运行若出现 SmartScreen「未知发布者」，点「更多信息 → 仍要运行」（未做代码签名，属正常）。
 
-桌面端把 `video-library/pages/` 前端装进 Electron 壳，用单一隐藏窗口完成站点验证与抓取，片库/进度/设置/分片缓存都保存在本机固定 origin（`127.0.0.1:8791`），关窗即退出、不留后台进程；v1.3 还带本机直连媒体代理（不依赖第三方 CORS 代理）与「视图 → 兼容渲染」黑屏修复开关。源码与开发说明见 [video-library/desktop/README.md](./video-library/desktop/README.md)，"源码 + 启动脚本" 形态的旧包 `video-library-desktop-v1.1.zip` 需要 Node.js ≥ 20，仅保留作开发/备用入口。
+桌面端把 `video-library/pages/` 前端装进 Electron 壳，用单一隐藏窗口完成站点验证与抓取，片库/进度/设置/分片缓存都保存在本机固定 origin（`127.0.0.1:8791`），关窗即退出、不留后台进程；v1.3 还带本机直连媒体代理（`desktop/src/server.js` 接管 `/__vtb__/asset`，不依赖第三方 CORS 代理，也不经过自建 Worker；因此桌面版「代理设置」里的主模板对播放不生效）与「视图 → 兼容渲染」黑屏修复开关。自建 Worker 模板 `https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}` 仍是 Pages 网页版的默认代理、以及「SW 未接管且直连分片被 CORS 拦下」时唯一的兜底；已实测全 403/404 的公共代理（allorigins / corsproxy.io / codetabs）不再列入任何默认模板。源码与开发说明见 [video-library/desktop/README.md](./video-library/desktop/README.md)，"源码 + 启动脚本" 形态的旧包 `video-library-desktop-v1.1.zip` 需要 Node.js ≥ 20，仅保留作开发/备用入口。
 
 `video-library/pages/` 与 GitHub Pages 网页版**保留为桌面版的界面资源与备用入口**（桌面版本质就是它的本地壳，删掉就跑不起来），`video-toolbox.user.js` 的抓取桥只在继续用网页版时才需要。桌面端 v1.1 未接入 Google Drive OAuth，数据存本地。
 
