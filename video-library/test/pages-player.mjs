@@ -12,7 +12,10 @@ const html = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
 const start = app.indexOf('// 解析 + 探活一次搞定');
 const end = app.indexOf('// ── 事件绑定', start);
 assert.ok(start > 0 && end > start, '未找到播放段');
-const code = app.slice(start, end);
+const progStart = app.indexOf('function effectiveProgress(item)');
+const progEnd = app.indexOf('function progressEpisode', progStart);
+assert.ok(progStart > 0 && progEnd > progStart, '未找到进度对齐函数');
+const code = app.slice(progStart, progEnd) + app.slice(start, end);
 
 class El {
   constructor(id = '') {
@@ -131,6 +134,11 @@ assert.equal(fsEl, null, '进场不得自己变成浏览器全屏');
 assert.equal($('#btn-fullscreen').title, '退出全屏');
 assert.equal($('#btn-fullscreen').classList.contains('on'), true);
 assert.equal($('#player-title').textContent, '测试片 · 第1集 · 1线', '标题要写明自动选的线路');
+// 续播位置读的是卡片同一份进度（云端 overlays.progress 较新时以它为准）。
+ctx.store.data.overlays.progress.push({ key: '', title: '测试片', ep: 1, pos: 123, dur: 600, updatedAt: 9000 });
+ctx.play(item, eps[0], first[0], { item, ep: eps[0], streams: first, results: first.map(() => ({ cls: 'ok' })), best: first[0] });
+assert.equal(ctx.playCtx.saved, 123, '起播续播位置与卡片记录一致');
+ctx.store.data.overlays.progress.length = 0;
 assert.match(html, /class="player-tools"/, '按钮要做成进度条上的小 icon');
 assert.doesNotMatch(html, /<div class="head-actions">/);
 assert.doesNotMatch(app, /#player-status/);

@@ -114,9 +114,8 @@
       </div>
       <!-- 换源独立面板：每条线路一行完整信息，不和 173 集棋盘挤在同一个抽屉里 -->
       <div id="player-lines-panel" class="player-lines-panel hidden">
-        <div class="plp-head"><b id="plp-title">换源</b><button id="plp-close" class="plp-close" type="button" title="关闭换源" aria-label="关闭换源">×</button></div>
+        <div class="plp-head"><b id="plp-title">换源</b><button id="btn-player-line-test" class="plp-test" type="button" title="重新验证全部线路能否播放，并刷新画质、速度、成功率与广告标记">测试所有源信息</button><button id="plp-close" class="plp-close" type="button" title="关闭换源" aria-label="关闭换源">×</button></div>
         <div id="player-lines-info" class="pe-line-info">当前线路：等待线路信息</div>
-        <button id="btn-player-ads" class="pe-ads" type="button" title="标记当前线路有广告（整条线路，不是单一一集）">标记这条线路有广告</button>
         <div id="player-lines" class="plp-list"></div>
       </div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
@@ -131,7 +130,6 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM17 9c1.5 1.5 1.5 4.5 0 6"/></svg>
         </button>
         <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
-        <button id="player-line" class="line-label" type="button" title="当前播放线路 · 点此换源">线路 —</button>
         <div class="player-tools" aria-label="选集、广告标记与全屏">
           <button id="btn-player-episodes" class="tool" type="button" title="选集" aria-label="选集">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>

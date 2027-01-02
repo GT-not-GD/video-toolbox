@@ -56,7 +56,7 @@ class El {
 const els = new Map();
 const $ = (sel) => { if (!els.has(sel)) els.set(sel, new El(sel)); return els.get(sel); };
 const drawer = $('#player-episodes');
-const meter = $('#cache-meter'), done = $('#cache-done'), lines = $('#player-lines'), ads = $('#btn-player-ads');
+const meter = $('#cache-meter'), done = $('#cache-done'), lines = $('#player-lines');
 for (const e of [meter, done]) e.classList.add('pe-fixed');
 drawer.replaceChildren(meter, done);
 
@@ -110,8 +110,8 @@ assert.match(useOf(0).children[1].textContent, /无广告标记/);
 assert.match(useOf(0).title, /画质未验证.*整条线路/);
 assert.equal(rowOf(0).classList.contains('on'), true, '当前线路高亮');
 assert.match(rowOf(0).children[1].textContent, /标记有广告/);
-assert.match(ads.textContent, /标记 GX 线有广告/);
-assert.match(ads.title, /整条线路/);
+assert.match(rowOf(0).children[1].textContent, /标记有广告/, '标记广告只留在每行的按钮');
+assert.match(rowOf(0).children[1].title, /整条线路/);
 assert.match($('#player-lines-info').textContent, /当前线路：GX 线/);
 assert.equal(drawer.children[3].dataset.cacheKey, 'lib-7:GX:1');
 assert.equal(drawer.children[4].dataset.cacheKey, 'lib-7:GX:2');
@@ -129,11 +129,9 @@ assert.match(toasts.at(-1), /已换到 FB 线/);
 // 3. 播放器内标记广告：写进整条线路的偏好，两个按钮文案同步；仍是 GX（换源只改了 state）。
 assert.ok(vm.runInContext('linePrefs', ctx), 'linePrefs 初始化');
 vm.runInContext("linePrefs['7:GX'] = { ads: false, name: 'GX' };", ctx);
-ctx.syncLineBadge = () => ctx.syncPlayerAdsButton();
 await ctx.toggleLineAds();
 assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), true, '标记的是整条线路，不是单一一集');
-assert.match($('#btn-player-ads').textContent, /取消 GX 线的广告标记/);
-assert.match($('#btn-player-ads').title, /整条线路/);
+assert.match(lines.children[0].children[1].textContent, /取消广告标记/, '逐行按钮同步广告状态');
 assert.equal(state.lineChosenFor, '', '标记后下次选集重新选路');
 await ctx.toggleLineAds();
 assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), false, '再点一次可取消');
@@ -163,7 +161,8 @@ assert.equal(drawer.children[3].classList.contains('cached'), false);
 
 // 6. 界面/源码契约：全站不浮出缓存条，换源与广告行都在抽屉里，格子不被挤扁。
 assert.match(html, /id="player-lines" class="plp-list"/);
-assert.match(html, /id="btn-player-ads"/);
+assert.doesNotMatch(html, /id="btn-player-ads"/, '换源面板只剩逐行广告按钮');
+assert.match(html, /id="btn-player-line-test"/, '换源面板里能直接测试所有源信息');
 assert.match(html, /id="cache-done" class="pe-cache-done pe-fixed"/);
 assert.match(css, /\.plp-list \{[^}]*overflow-y: auto/);
 assert.match(html, /id="player-lines-panel" class="player-lines-panel hidden">/);

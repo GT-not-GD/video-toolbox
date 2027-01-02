@@ -87,7 +87,7 @@ const ctx = {
   toast: (m) => toasts.push(m), epStatus: (m) => statuses.push(m),
   playerHint: () => {}, loadCatalog: () => { ctx.catalogCalls = (ctx.catalogCalls || 0) + 1; },
   loadEpisode: async () => {}, renderEpisodes: () => {}, renderPlayerEpisodes: () => {},
-  syncLineBadge: () => {}, syncPlayerAdsButton: () => {},
+  syncLineBadge: () => {},
   findEpisode: () => ep, esc: (x) => String(x),
   linePrefs: {
     '7:GX': { name: 'GX', ads: false, height: 1080, bandwidth: 8000000, ms: 220, okRate: 0.65 },
