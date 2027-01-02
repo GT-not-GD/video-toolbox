@@ -70,6 +70,14 @@ const document = {
 };
 const timers = [];
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   $: (sel) => els.get(String(sel).replace('#', '')),

@@ -46,6 +46,7 @@ const state = {
   nextPlan: null, prefetching: false, nextFailed: 0,
  lineBusy: false, lineMeasureAt: 0, lineTestAt: 0, lineTestTotal: 0, lineTestDone: 0,
  lineChosenFor: '', lineChosen: '', swWaiting: false, swAt: 0, busyAt: 0, cacheAt: 0,
+ skipStart: null, download: null, panelHoldUntil: 0,
   showDiagnostics: false, cache: null, cacheTracks: new Map(), lineMeasureFor: '',
 };
 let cacheToken = 0;
@@ -369,6 +370,11 @@ function activityStatus() {
     phase = 'sw'; busy = true; at = state.swAt || now;
     text = '正在等 Service Worker 接管本页（播放代理准备中）';
     detail = '最多等 10 秒；等不到会改用直连地址起播并实测线路';
+  } else if (state.download && Number(state.download.total)) {
+    phase = 'download'; busy = true; at = state.download.at || now;
+    done = Number(state.download.done) || 0; total = Number(state.download.total) || 0;
+    text = `正在打包下载本集影片（${done}/${total} 片）`;
+    detail = `${Math.round((Number(state.download.bytes) || 0) / 1024 / 1024)} MB · 从本地缓存拼出可剪辑的文件`;
   } else if (bridgeVerifying) {
     phase = 'bridge'; busy = true; at = bridgeVerifyAt || now;
     text = '正在等浏览器验证（工具箱打开【共青春】验证页）';
@@ -682,6 +688,7 @@ function cacheSnapshot(c) {
   const prev = state.cacheTracks.get(c.key) || {};
   state.cacheTracks.set(c.key, {
     ...prev, key: c.key, label: c.label || prev.label || '', urls: c.urls || prev.urls || [],
+    src: c.src || prev.src || '',
     cached: c.done || 0, total: c.total || prev.total || 0, complete: c.complete === true,
   });
   paintCachedBadges();
@@ -754,7 +761,7 @@ async function runSegmentCache(plan, gen, token) {
   if (!alive()) return;
   const label = () => plan.ep.label || `第${plan.ep.ep}集`;
   const epKey = cacheEpisodeKey(plan.item, plan.ep);
-  const withKey = (c) => ({ ...c, key: epKey, urls, complete: false });
+  const withKey = (c) => ({ ...c, key: epKey, urls, src, complete: false });
   const src = assetUrl(plan.best.url, plan.best.referer || plan.ep.href);
   // SW 没接管时 __vtb__/asset 是 404；别把预缓冲的失败日志和 404 写进缓存判断。
   if (!await ensureSW()) {
@@ -1699,8 +1706,8 @@ function syncLineBadge() {
   const btn = $('#btn-line-ads');
   btn.classList.toggle('on', ads);
   btn.title = ads
-    ? `取消 ${name} 线的广告标记（标记针对整条线路，不是单一一集）`
-    : `把 ${name} 线标记为有广告（整条线路降为低优先度，不是单一一集）`;
+    ? `取消 ${name} 线的画面广告标记（标记针对整条线路，不是单一一集）`
+    : `把 ${name} 线标记为无法快进屏蔽的画面广告（赌博横幅等；整条线路降为低优先度）`;
   btn.setAttribute('aria-label', btn.title);
 }
 // 换源与标记广告都在播放器内的独立面板：不用退出影片、不用回详情页，也不挤选集抽屉。
@@ -1715,7 +1722,7 @@ function lineIntro(name, item, ep) {
       : played ? '画质未读到（已实测可播）' : '画质未验证';
   const speed = ms ? `${ms} ms` : startMs ? `起播 ${startMs} ms（实测）`
     : played ? '已实测起播' : '未测速';
-  const ads = p.ads === true ? '已标记有广告' : '无广告标记';
+  const ads = p.ads === true ? '已标记画面广告（快进不了）' : '无广告标记';
   const rate = Number.isFinite(Number(p.okRate))
     ? `${played ? '已实测可播 · ' : ''}成功率 ${Math.round(Number(p.okRate) * 100)}%`
     : played ? '已实测可播' : '未验证可播';
@@ -1766,7 +1773,7 @@ function renderPlayerSources() {
     nameEl.textContent = `${name}${name === cur ? ' · 当前' : ''}`;
     const detailEl = document.createElement('span');
     detailEl.className = 'plp-detail';
-    detailEl.textContent = `${info.quality} · ${info.speed} · ${info.ads ? '已标记有广告 · 仍可选用' : '无广告标记'} · ${info.rate}`;
+    detailEl.textContent = `${info.quality} · ${info.speed} · ${info.ads ? '画面广告 · 仍可选用（快进不了）' : '无广告标记'} · ${info.rate}`;
     use.appendChild(nameEl); use.appendChild(detailEl);
     use.addEventListener('mouseenter', () => syncPlayerLineInfo(name));
     use.addEventListener('focus', () => syncPlayerLineInfo(name));
@@ -1775,8 +1782,8 @@ function renderPlayerSources() {
     use.addEventListener('click', () => switchPlayerSource(name));
     const flag = document.createElement('button');
     flag.className = 'plp-flag';
-    flag.textContent = info.ads ? '取消广告标记' : '标记有广告';
-    flag.title = `${info.ads ? '取消' : '标记'} ${name} 整条线路有广告（不是单一一集）`;
+    flag.textContent = info.ads ? '取消画面广告标记' : '标记画面广告';
+    flag.title = `${info.ads ? '取消' : '标记'} ${name} 整条线路有无法快进屏蔽的画面广告（赌博横幅等；片中插播广告请用「屏蔽广告片段」）`;
     flag.addEventListener('click', () => setLineAds(name, info.ads));
     row.appendChild(use); row.appendChild(flag);
     box.appendChild(row);
@@ -1791,6 +1798,10 @@ function renderPlayerSources() {
 async function setLineAds(name, ads) {
   const item = playCtx?.item || state.detail;
   if (!item) return toast('先打开一部片，再标记线路');
+  // 点「标记画面广告」后常会跟着一轮 pickBestLine/起播；期间别让换源面板跟着控制条淡出。
+  const panelWasOpen = !$('#player-lines-panel').classList.contains('hidden');
+  holdPlayerPanels(15000);
+  wakeControls();
   const ep = playCtx?.ep || state.episode;
   const current = String(ep?.source || ep?.sid || state.source || '默认');
   const key = lineKey(item, { source: name });
@@ -1798,18 +1809,20 @@ async function setLineAds(name, ads) {
   saveLinePrefs();
   state.lineChosenFor = ''; // 标记/取消都让下次选集重新按广告优先度评估
   state.lineMeasureFor = ''; state.lineMeasureAt = 0; // 允许重测全部线路
-  logEvent('ads', `${ads ? '取消' : '标记'} ${name} 整条线路有广告`);
+  logEvent('ads', `${ads ? '取消' : '标记'} ${name} 整条线路的画面广告（快进不了）`);
   renderPlayerSources(); syncLineBadge(); renderPlayerEpisodes();
-  toast(ads ? `已取消 ${name} 线的广告标记（整条线路）`
-    : `已把 ${name} 线整条标记为有广告，自动选路会降低它的优先级`);
+  toast(ads ? `已取消 ${name} 线的画面广告标记（整条线路）`
+    : `已把 ${name} 线标记为快进不了的画面广告，自动选路会降低它的优先级`);
   // 刚把当前线路标成广告：有更好的无广告线路才立刻换，否则仍留在广告线路（它依然可播）。
   if (!ads && settings.autoLine && current === name && ep) {
     const winner = await pickBestLine(item, ep);
     if (winner && winner.name !== name) {
       await loadEpisode({ ep: ep.ep, source: winner.ep.source || '默认' });
-      playerHint(`已避开有广告的 ${name} 线，改走 ${winner.name} 线的同一集`, 4200);
+      playerHint(`已避开有画面广告的 ${name} 线，改走 ${winner.name} 线的同一集`, 4200);
     }
   }
+  // 标记完仍留在换源面板，不因为重新选路/起播把它藏起来。
+  if (panelWasOpen) { togglePlayerLines(true); holdPlayerPanels(4000); wakeControls(); }
 }
 async function switchPlayerSource(name) {
   const item = playCtx?.item || state.detail;
@@ -1942,11 +1955,11 @@ function renderLineRanking(item, ranked) {
     const info = document.createElement('span');
     const q = r.height ? `${r.height}p` : r.bandwidth ? `${Math.round(r.bandwidth / 100000) / 10}Mbps` : '画质未知';
     const ads = linePrefs[r.key]?.ads === true;
-    const status = ads ? '已标记有广告 · 仍可选用' : r.label;
+    const status = ads ? '画面广告 · 仍可选用（快进不了）' : r.label;
     info.textContent = `${r.name} · ${status} · ${q} · ${Math.round(r.score)} 分`;
     info.title = `${r.name} · ${status}${r.ms ? ` · ${r.ms}ms` : ''} · ${q} · 评分 ${Math.round(r.score)}`;
     const flag = document.createElement('button');
-    flag.textContent = ads ? '取消广告标记' : '标记有广告';
+    flag.textContent = ads ? '取消画面广告标记' : '标记画面广告';
     flag.className = ads ? 'on' : '';
     flag.addEventListener('click', () => {
       linePrefs[r.key] = { ...(linePrefs[r.key] || {}), ads: !ads, name: r.name };
@@ -2263,6 +2276,8 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   const saved = prog?.ep === number && prog?.dur > 0 ? prog.pos : 0;
   playCtx = { item, ep, number, href: ep.href, stream, plan, tried, saved, gen: ++playGen,
     startedAt: Date.now(), verified: false };
+  state.skipStart = null; // 换集/换线后上一次的「广告起点」不该继续生效
+  renderSkipList();
   state.episode = ep;
   state.source = ep.source || state.source;
   $('#player-title').textContent = `${item.title} · ${ep.label || `第${number}集`} · ${ep.source || ep.sid || '默认'}线`;
@@ -2389,6 +2404,8 @@ function onTimeUpdate() {
   const v = $('#video');
   if (!playCtx) return;
   notePlaybackVerified();
+  enforceSkipRanges();
+  renderSkipTime();
   if (!Number.isFinite(v.duration) || v.duration <= 0) return;
   const left = v.duration - v.currentTime;
   if (left > 0 && left <= NEXT_LEAD) prefetchNext();
@@ -2471,15 +2488,18 @@ async function playNext() {
 function togglePlayerEpisodes(force = null) {
   const box = $('#player-episodes');
   const show = force === null ? box.classList.contains('hidden') : force;
-  if (show) { togglePlayerLines(false); renderPlayerEpisodes(); refreshCachedBadges(); }
+  if (show) { togglePlayerLines(false); togglePlayerSkip(false); renderPlayerEpisodes(); refreshCachedBadges(); }
   box.classList.toggle('hidden', !show);
 }
 // 换源面板与选集抽屉互斥，各自占播放器右侧整块，不互相挤压。
 function togglePlayerLines(force = null) {
   const box = $('#player-lines-panel');
   const show = force === null ? box.classList.contains('hidden') : force;
-  if (show) { togglePlayerEpisodes(false); renderPlayerSources(); }
+  if (show) { togglePlayerEpisodes(false); togglePlayerSkip(false); renderPlayerSources(); }
   box.classList.toggle('hidden', !show);
+}
+function holdPlayerPanels(ms = 10000) {
+  state.panelHoldUntil = Math.max(Number(state.panelHoldUntil) || 0, Date.now() + ms);
 }
 
 function saveProgress() {
@@ -2894,11 +2914,20 @@ function bindPlayerControls() {
   // 影院态下控制条与标题栏在停止操作约 2.6 秒后淡出，鼠标移动/暂停/悬停控制条立即回来。
   const playerModal = $('#modal-player'), bar = $('#player-controls');
   let hideTimer = null;
+  const hide = () => {
+    if (!playerModal.classList.contains('cinema')) return;
+    // 标记画面广告 / 测全部线路这类操作期间，换源面板不要跟着进度条一起淡出。
+    if (typeof state !== 'undefined' && Date.now() < (Number(state.panelHoldUntil) || 0)) {
+      hideTimer = setTimeout(hide, 1000); return;
+    }
+    clearTimeout(hideTimer);
+    if (!video.paused) playerModal.classList.add('controls-hidden');
+  };
   const wake = () => {
     if (!playerModal.classList.contains('cinema')) return;
     playerModal.classList.remove('controls-hidden');
     clearTimeout(hideTimer);
-    if (!video.paused) hideTimer = setTimeout(() => playerModal.classList.add('controls-hidden'), 2600);
+    if (!video.paused) hideTimer = setTimeout(hide, 2600);
   };
   wakeControls = wake;
   const hideNow = () => {
@@ -2909,6 +2938,23 @@ function bindPlayerControls() {
   playerModal.addEventListener('pointerdown', wake);
   playerModal.addEventListener('mouseleave', hideNow);
   bar.addEventListener('pointerenter', () => { clearTimeout(hideTimer); playerModal.classList.remove('controls-hidden'); });
+  // 播放器内状态条：平时收起，鼠标靠近顶部才淡入，离开顶部就收起。
+  const statusStrip = $('#player-activity');
+  let statusTimer = null;
+  playerModal.addEventListener('pointermove', (e) => {
+    if (!statusStrip || typeof e.clientY !== 'number') return;
+    if (e.clientY <= 72) {
+      statusStrip.classList.add('show');
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => statusStrip.classList.remove('show'), 2500);
+    } else if (e.clientY > 140) {
+      clearTimeout(statusTimer);
+      statusStrip.classList.remove('show');
+    }
+  });
+  // 在换源面板里点任何按钮（尤其标记画面广告）都把面板多留一会儿。
+  const linesPanel = $('#player-lines-panel');
+  linesPanel?.addEventListener?.('pointerdown', () => { holdPlayerPanels(12000); wake(); });
   video.addEventListener('play', wake);
   video.addEventListener('pause', wake);
   syncPlay(); syncTime(); syncVolume();
@@ -2926,6 +2972,217 @@ function bindScrollbarHints() {
   }, true);
 }
 bindScrollbarHints();
+
+/* ── 片中插播广告：标记起止 → 播到起点自动快进到终点 ──
+   分片预缓冲把这一集缓在 Cache Storage 里，跳过去通常已经在缓冲区，
+   因此 currentTime 一跳就接着播，不用重新走代理拿清单。样本广告视频到位后，
+   可以在这份缓存上比对画面再自动生成片段，不必用户每次手动标记。 */
+const SKIP_KEY = 'vtb_skip_ranges_v1';
+let skipRanges = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SKIP_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (!Array.isArray(v)) continue;
+      const list = v.filter((r) => Array.isArray(r) && Number.isFinite(Number(r[0]))
+        && Number.isFinite(Number(r[1])) && Number(r[1]) > Number(r[0]))
+        .map((r) => [Math.max(0, Number(r[0])), Number(r[1])]);
+      if (list.length) out[k] = normalizeRanges(list).slice(0, 20);
+    }
+    return out;
+  } catch { return {}; }
+})();
+function saveSkipRanges() {
+  try { localStorage.setItem(SKIP_KEY, JSON.stringify(skipRanges)); } catch { /* 配额满不影响播放 */ }
+}
+function skipKey(item, ep) {
+  return `${item?.id || item?.siteId || ''}:${ep?.ep || ''}:${ep?.source || ep?.sid || '默认'}`;
+}
+function skipRangesFor(item, ep) {
+  const list = skipRanges[skipKey(item, ep)];
+  return Array.isArray(list) ? list : [];
+}
+function normalizeRanges(list) {
+  const sorted = list.map((r) => [Math.max(0, Number(r[0]) || 0), Math.max(0, Number(r[1]) || 0)])
+    .filter((r) => r[1] - r[0] >= 0.5).sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1] + 0.4) last[1] = Math.max(last[1], r[1]);
+    else out.push([r[0], r[1]]);
+  }
+  return out;
+}
+function addSkipRange(a, b) {
+  const item = playCtx?.item || state.detail, ep = playCtx?.ep || state.episode;
+  if (!item || !ep) return toast('先播放一集，再标记广告片段');
+  const start = Math.max(0, Number(a) || 0), end = Number(b) || 0;
+  if (end - start < 0.5) return toast('广告片段至少 0.5 秒：先标起点，播到广告结束再标终点');
+  const key = skipKey(item, ep);
+  skipRanges[key] = normalizeRanges([...skipRangesFor(item, ep), [start, end]]).slice(0, 20);
+  saveSkipRanges(); renderSkipList();
+  logEvent('skip', `新增屏蔽片段 ${fmtTime(start)}–${fmtTime(end)}（第${playCtx?.number || ep.ep}集 · ${ep.source || ep.sid || '默认'}线）`);
+  toast(`已屏蔽 ${fmtTime(start)}–${fmtTime(end)}，播到起点就自动快进`);
+}
+function removeSkipRange(index) {
+  const item = playCtx?.item || state.detail, ep = playCtx?.ep || state.episode;
+  const list = skipRangesFor(item, ep);
+  if (index < 0 || index >= list.length) return;
+  list.splice(index, 1);
+  skipRanges[skipKey(item, ep)] = list;
+  saveSkipRanges(); renderSkipList();
+  toast('已删除这一段屏蔽片段');
+}
+function renderSkipTime() {
+  const el = $('#psp-time'), v = $('#video');
+  if (el && v) el.textContent = fmtTime(v.currentTime || 0);
+}
+function renderSkipList() {
+  const box = $('#player-skip-list');
+  if (!box) return;
+  box.replaceChildren();
+  const list = skipRangesFor(playCtx?.item || state.detail, playCtx?.ep || state.episode);
+  if (!list.length) {
+    const empty = document.createElement('div');
+    empty.className = 'psp-row';
+    empty.textContent = '本集还没有屏蔽片段';
+    box.appendChild(empty);
+  }
+  list.forEach(([a, b], i) => {
+    const row = document.createElement('div');
+    row.className = 'psp-row';
+    const label = document.createElement('span');
+    label.textContent = `${fmtTime(a)} – ${fmtTime(b)}（${Math.round(b - a)} 秒，自动快进）`;
+    const del = document.createElement('button');
+    del.textContent = '删除';
+    del.addEventListener('click', () => removeSkipRange(i));
+    row.append(label, del);
+    box.appendChild(row);
+  });
+  const startBtn = $('#btn-skip-start');
+  if (startBtn) {
+    startBtn.classList.toggle('on', state.skipStart !== null);
+    startBtn.textContent = state.skipStart === null ? '标记广告起点' : `起点 ${fmtTime(state.skipStart)}`;
+  }
+  renderSkipTime();
+}
+function togglePlayerSkip(force = null) {
+  const box = $('#player-skip-panel');
+  const show = force === null ? box.classList.contains('hidden') : force;
+  if (show) {
+    togglePlayerLines(false); togglePlayerEpisodes(false);
+    renderSkipList(); holdPlayerPanels(6000); wakeControls();
+  }
+  box.classList.toggle('hidden', !show);
+}
+function enforceSkipRanges() {
+  const ctx = playCtx;
+  if (!ctx) return;
+  const v = $('#video');
+  const t = Number(v?.currentTime);
+  if (!Number.isFinite(t)) return;
+  const hit = skipRangesFor(ctx.item, ctx.ep).find(([a, b]) => t >= a - 0.3 && t < b - 0.05);
+  if (!hit) return;
+  const key = `${ctx.gen}:${hit[0]}:${hit[1]}`;
+  if (ctx.lastSkipKey === key && Date.now() - (ctx.lastSkipAt || 0) < 3000) return;
+  ctx.lastSkipKey = key; ctx.lastSkipAt = Date.now();
+  const dur = Number(v.duration);
+  const target = Math.min(Number.isFinite(dur) && dur > 0 ? dur : Infinity, hit[1] + 0.08);
+  if (Number.isFinite(target)) v.currentTime = target;
+  logEvent('skip', `已快进屏蔽广告片段 ${fmtTime(hit[0])}–${fmtTime(hit[1])}（第${ctx.number}集）`);
+  playerHint(`已跳过广告片段 ${fmtTime(hit[0])}–${fmtTime(hit[1])}`, 2500);
+}
+
+/* 下载影片：把本集已缓存的分片按清单顺序拼成一个可播放/可剪辑的文件。
+   缓存不是「一整个 mp4」，而是逐片存在 Cache Storage；这里打包成 .ts（或 fMP4 的 .mp4），
+   用户剪出广告样本发来后，就能在这份缓存上比对画面自动找出广告片段。 */
+async function playlistInitUrl(manifest) {
+  try {
+    const r = await fetch(manifest, { signal: AbortSignal.timeout(20000) });
+    if (!r?.ok) return '';
+    const text = await r.text();
+    const m = /#EXT-X-MAP:[^\n]*URI="([^"]+)"/i.exec(text);
+    if (!m) return '';
+    return new URL(m[1], manifest).href;
+  } catch { return ''; }
+}
+async function downloadCachedVideo() {
+  const ctx = playCtx;
+  if (!ctx) return toast('先播放一集，再下载影片');
+  if (state.download) return toast('正在打包上一部影片，稍等一下');
+  // 本集缓冲完后 state.cache 会切成下一集，所以按集清单取，别把下一集打包成本集。
+  const epKey = cacheEpisodeKey(ctx.item, ctx.ep);
+  const track = state.cacheTracks?.get(epKey);
+  const manifest = (state.cache?.key === epKey && state.cache.src)
+    || track?.src || state.cache?.src || assetUrl(ctx.stream.url, ctx.stream.referer || ctx.ep.href);
+  let urls = Array.isArray(track?.urls) ? track.urls.slice()
+    : (state.cache?.key === epKey && Array.isArray(state.cache.urls) ? state.cache.urls.slice() : []);
+  if (!urls.length) {
+    try { urls = await segmentUrls(manifest); }
+    catch (err) { return toast(`读不到本集分片清单：${err.message}`); }
+  }
+  if (!urls.length) return toast('本集还没有可下载的分片（预缓冲关闭或还没开始）');
+  // fMP4 的 #EXT-X-MAP 初始化分片不在普通分片行里，下载时要补上文件头，否则剪出来不能播。
+  const initUrl = await playlistInitUrl(manifest);
+  if (initUrl && !urls.includes(initUrl)) urls = [initUrl, ...urls];
+  const cache = await openCache().catch(() => null);
+  state.download = { done: 0, total: urls.length, bytes: 0, at: Date.now() };
+  renderActivity();
+  const parts = [];
+  let bytes = 0, cached = 0;
+  try {
+    for (let i = 0; i < urls.length; i++) {
+      let res = cache ? await cache.match(urls[i]).catch(() => null) : null;
+      if (res) cached++;
+      if (!res?.ok) {
+        try { res = await fetch(urls[i], { signal: AbortSignal.timeout(20000) }); } catch { res = null; }
+      }
+      const buf = res?.ok ? await res.arrayBuffer().catch(() => null) : null;
+      if (buf?.byteLength) { parts.push(new Uint8Array(buf)); bytes += buf.byteLength; }
+      state.download.done = i + 1; state.download.bytes = bytes;
+      renderActivity();
+    }
+  } finally { state.download = null; renderActivity(); }
+  if (!parts.length) return toast('缓存里还没有本集分片，等预缓冲跑一会儿再下载');
+  let head = '';
+  try { head = new TextDecoder().decode(parts[0].subarray(0, 64)); } catch { /* 二进制头不影响判断 */ }
+  const mp4 = /ftyp|moof|styp|sidx/.test(head);
+  const ext = mp4 ? 'mp4' : 'ts';
+  const blob = new Blob(parts, { type: mp4 ? 'video/mp4' : 'video/mp2t' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${String(ctx.item.title || '影片').replace(/[\\/:*?"<>|]/g, '_')}-第${ctx.number}集-${ctx.ep.source || ctx.ep.sid || '默认'}线.${ext}`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  logEvent('download', `已打包 ${parts.length}/${urls.length} 片 · ${Math.round(bytes / 1024 / 1024)} MB · ${a.download}（本地下载，不上传）`);
+  toast(`已下载 ${parts.length}/${urls.length} 片${cached < urls.length ? `（${cached} 片来自缓存，其余现取）` : ''}，剪广告样本给我即可`);
+}
+
+$('#btn-skip-segment').addEventListener('click', () => togglePlayerSkip());
+$('#psp-close').addEventListener('click', () => togglePlayerSkip(false));
+$('#btn-skip-start').addEventListener('click', () => {
+  const v = $('#video');
+  state.skipStart = Number(v?.currentTime) || 0;
+  renderSkipList();
+  toast(`已记下广告起点 ${fmtTime(state.skipStart)}，播到广告结束点「标记终点并保存」`);
+});
+$('#btn-skip-end').addEventListener('click', () => {
+  const v = $('#video');
+  if (state.skipStart === null) return toast('先点「标记广告起点」，再播到广告结束');
+  const start = state.skipStart;
+  state.skipStart = null;
+  addSkipRange(start, Number(v?.currentTime) || 0);
+});
+$('#btn-skip-clear').addEventListener('click', () => {
+  const item = playCtx?.item || state.detail, ep = playCtx?.ep || state.episode;
+  skipRanges[skipKey(item, ep)] = [];
+  state.skipStart = null;
+  saveSkipRanges(); renderSkipList();
+  toast('已清除本集全部屏蔽片段');
+});
+$('#btn-player-download').addEventListener('click', () => downloadCachedVideo());
+renderSkipList();
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
 $('#btn-next-ep').addEventListener('click', () => playNext());
 $('#btn-player-episodes').addEventListener('click', () => togglePlayerEpisodes());

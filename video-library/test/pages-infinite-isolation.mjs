@@ -46,6 +46,13 @@ const state = {
   limit: 120, error: '', filters: {}, blockPreview: false,
 };
 const ctx = {
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   console: { warn: (m) => warns.push(String(m)), log: () => {} },
   URL, String, Number, Object, Array, Set, Map, Promise, Error, JSON, Math, Date,

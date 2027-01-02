@@ -61,6 +61,14 @@ const saved = [];
 const ep = { ep: 12, source: '6', label: '第12集', href: 'https://gqc2.top/bofang/7-6-12.html' };
 const item = { id: 'lib-7', siteId: '7', title: '云深不知梦', episodes: [ep] };
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   console, Date, Math, Number, String, Object, Array, Set, Map, JSON, Error, Promise, URL: globalThis.URL,
   Blob: class {}, AbortSignal, setTimeout: () => 1, clearTimeout: () => {},
   document: { createElement: () => new El('a'), body: new El('body') },

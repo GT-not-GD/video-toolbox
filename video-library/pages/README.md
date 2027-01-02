@@ -180,19 +180,31 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 - `notePlaybackVerified()` 在 `loadedmetadata` / `timeupdate` / hls.js `LEVEL_LOADED` 时把**真实 `videoHeight`、起播耗时、hls.js 带宽估计、已实测可播**写回 `linePrefs`，`lineIntro()` 就显示 `608p（2.4 Mbps） · 起播 1.2 s（实测） · 已实测可播 · 成功率 …`，不再说「画质未验证 · 未测速」。
 - `syncLineTestButton()` 在测速结束时还原按钮文字，不再留着「测试中… 6/6」。
 
+## 广告：能快进的和快进不了的
+
+两类广告分开处理，语义不再混在一起：
+
+- **片中插播广告（可快进屏蔽）**：播放器控制条新增「屏蔽广告片段」icon，打开面板后点「标记广告起点」，播到广告结束点「标记终点并保存」。片段按 `片id:集号:线路` 存在 `vtb_skip_ranges_v1`，排序合并重叠、单集最多 20 段；`timeupdate` 里 `enforceSkipRanges()` 一旦落进片段就把 `currentTime` 直接跳到终点后 0.08 秒，并用 gen+3 秒去重防抖。因为 `runSegmentCache()` 已经把本集分片按序写进 Cache Storage，跳过去通常已在缓冲区，属于无缝续播。换集/换线会清掉未完成的「起点」。
+- **画面广告（快进不了）**：换源面板逐行的「标记画面广告」现在专指赌博横幅、叠在画面上的浮层等快进也躲不掉的广告；标记后只把整条线路降优先度、仍可选用，文案写明「快进不了」。控制条那颗广告 icon 的提示同步改成「无法快进屏蔽的画面广告」。点标记时 `holdPlayerPanels()` 会保住换源面板不跟着控制条淡出，标记完仍留在面板里。
+- **样本广告视频到手之后的路线**：用户可用换源面板的「下载影片」把本集缓存拼出来剪一段广告发来；届时可在这份缓存上比对画面（按分片/时间点）自动生成屏蔽片段，不必每次手动标记。当前缓存是**逐分片**存在 Cache Storage（`vtb-segments-v1`，上限 2000 MB），不是一个整 mp4：下载时按清单顺序把分片合成 `.ts`，fMP4 清单会读 `#EXT-X-MAP` 补上初始化片并输出 `.mp4`；缓存里缺的片才现取，打包进度 `n/N` 走状态条。
+
+## 面板与状态条的隐藏规则
+
+影院态静置 2.6 秒后 `controls-hidden` 同时淡出控制条、标题栏、**换源面板 / 选集抽屉 / 屏蔽片段面板**；鼠标一动就一起回来。三个面板互斥（换源、选集、屏蔽片段）。在换源面板里点按钮、尤其是标记画面广告时 `holdPlayerPanels()` 会暂缓这次淡出，避免「一标记广告面板就没了」。播放器内的状态条默认隐藏，只有鼠标靠近顶部（≤72px）才淡入，离开（>140px）或 2.5 秒后收起；顶部全局状态条不受影响。
+
 ## 本地开发与测试
 
 ```bash
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 23 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证
+npm test                      # 24 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证 + 广告片段快进/下载影片
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
 `test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条与 10 条线路的假上游验证可播/速度/画质评分、广告软扣分、更好的第 7 条线路胜出、桥超时不写成解析失败、验证完成后重测全部线路与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-player-lines-cache.mjs` 用真源码 + 假 DOM 验证抽屉内换源播同一集、整线广告标记可切换、缓存账本按 Cache Storage 真实条目给出「已缓冲完哪几集」并在淘汰后撤销标记；`test/pages-log.mjs` 把日志模块、桥状态段与换源简介段的**真源码**放进 vm，验证分辨率/广告简介、看片时不写「正在等待浏览器验证」、验证完成/失败恢复集状态，以及日志环形上限、视图、导出/复制的环境头与内容；`test/pages-progress-ui.mjs` 用真的 `Store`/`continueEntries()`、jsdom 的 `index.html` 与 `effectiveProgress`/`progressEpisode`/`renderEpisodes`/`resumeEntry` 真源码，验证卡片第12集与详情/续播/各线路高亮一致、重复广告按钮与蓝色徽标已删，并把换源面板「测试所有源信息」的绑定放进 vm 跑一遍；`test/pages-infinite-isolation.mjs` 把目录追加/哨兵/归属函数的真源码放进 vm，验证无「下页」链接时按 URL 规则继续翻、桥超时不永久判死、已知总页数/200 页硬上限，以及别部剧的播放链接不会成为选集/线路/地址归属；`test/pages-boot-lines.mjs` 用桥状态段、首屏重试链、`restartCatalog()` 与 `fetchViaProxyRaw` 的真源码配合可控定时器，验证 verifying/failed/ready 下目录自动重拉到出现卡片、不复用旧请求、线路测试与验证期间给 90 秒、探活 8 秒，并核对脚本 3.35.51 的标签页保持常量；`test/bridge.mjs` 新增「多个线路请求连续发出时标签页不能先关」场景；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集、空解析结果不会被永久缓存。
 
-`test/pages-activity.mjs` 验证状态条各阶段（验证/测线路 n/N/抓目录/缓冲/播放/空闲）、空白页提示、测速按钮还原与「实测起播写回分辨率/耗时/带宽」；`test/pages-player-actions.mjs` 验证「整合线路/重新解析选集/诊断/删除」都搬进播放器换源面板、广告线路只软扣分仍可选、播放出错真的解析本集其它线路，以及播放器内诊断区显示线路评分与日志；`index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
+`test/pages-skip-download.mjs` 验证广告片段合并/快进/删除、面板互斥、状态条靠近顶部、缓存打包下载（含 fMP4 初始化片）；`test/pages-activity.mjs` 验证状态条各阶段（验证/测线路 n/N/抓目录/缓冲/播放/空闲）、空白页提示、测速按钮还原与「实测起播写回分辨率/耗时/带宽」；`test/pages-player-actions.mjs` 验证「整合线路/重新解析选集/诊断/删除」都搬进播放器换源面板、广告线路只软扣分仍可选、播放出错真的解析本集其它线路，以及播放器内诊断区显示线路评分与日志；`index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 
 ## 播放地址探活与集数口径
 

@@ -30,6 +30,14 @@ const bootCode = [
   const state = { view: 'catalog', cards: [], busy: false, episode: null, cat: { page: 1 },
     lineMeasureFor: '', lineMeasureAt: 0 };
   const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
     logEvent: () => {}, console, Error, String, Number, Object, Array, Math, Promise, Date, Map, Set,
     window: {

@@ -187,6 +187,13 @@ class FakeDriveTransport {
 }
 
 const ctx = {
+  togglePlayerLines: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   DRIVE: { DriveTransport: FakeDriveTransport },

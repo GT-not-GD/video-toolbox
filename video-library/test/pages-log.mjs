@@ -68,6 +68,14 @@ const URL = { createObjectURL: (blob) => { URL.lastBlob = blob; return 'blob:log
 const ep = { ep: 1, source: 'GX', label: '第1集', href: 'https://gqc2.top/bofang/7-GX-1.html' };
 const item = { id: 'lib-7', siteId: '7', title: '测试片', episodes: [ep, { ...ep, source: 'FB' }] };
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   saveLinePrefs: () => {}, detailEpisodes: (it) => (it?.episodes || []), renderPlayerDiagnostics: () => {},
   pendingEpisodeRetry: null, settings: { cacheMB: 300, playProxy: true, autoLine: true }, measureLinesInBackground: () => {}, pickBestLine: async () => null,
@@ -109,7 +117,7 @@ assert.equal(gx.short, '1080p · 无广告');
 assert.match(gx.full, /220 ms · 无广告标记 · 成功率 65%/);
 const fb = vm.runInContext("lineIntro('FB', state.detail, state.episode)", ctx);
 assert.equal(fb.ads, true);
-assert.match(fb.full, /480p（1\.2 Mbps） · 1800 ms · 已标记有广告 · 成功率 20%/);
+assert.match(fb.full, /480p（1\.2 Mbps） · 1800 ms · 已标记画面广告（快进不了） · 成功率 20%/);
 assert.equal(vm.runInContext("lineIntro('画质未测', state.detail, state.episode).quality", ctx), '画质未验证');
 vm.runInContext('renderPlayerSources()', ctx);
 const lineBox = $('#player-lines');
@@ -119,22 +127,22 @@ const useOf = (i) => rowOf(i).children[0];
 assert.equal(useOf(0).children[0].textContent, 'GX · 当前');
 assert.equal(useOf(1).children[0].textContent, 'FB');
 assert.match(useOf(0).children[1].textContent, /1080p（8 Mbps） · 220 ms · 无广告标记 · 成功率 65%/);
-assert.match(useOf(1).children[1].textContent, /480p（1\.2 Mbps） · 1800 ms · 已标记有广告 · 仍可选用 · 成功率 20%/);
+assert.match(useOf(1).children[1].textContent, /480p（1\.2 Mbps） · 1800 ms · 画面广告 · 仍可选用（快进不了） · 成功率 20%/);
 assert.equal(rowOf(1).classes.has('ad-line'), true);
-assert.match(useOf(1).title, /480p（1\.2 Mbps）.+已标记有广告/);
-assert.equal(rowOf(1).children[1].textContent, '取消广告标记');
+assert.match(useOf(1).title, /480p（1\.2 Mbps）.+已标记画面广告/);
+assert.equal(rowOf(1).children[1].textContent, '取消画面广告标记');
 assert.match($('#plp-title').textContent, /换源 · 2 条线路/);
 const info = $('#player-lines-info');
 assert.match(info.textContent, /当前线路：GX 线 · 1080p（8 Mbps） · 220 ms · 无广告标记 · 成功率 65%/);
 assert.match(info.textContent, /自动最佳线路：开（已选 GX）/);
 useOf(1).fire('mouseenter');
-assert.match(info.textContent, /预备切换：FB 线 .*已标记有广告/);
+assert.match(info.textContent, /预备切换：FB 线 .*已标记画面广告/);
 useOf(1).fire('mouseleave');
 assert.match(info.textContent, /当前线路：GX 线/);
 // 面板里可以直接给任意线路标记/取消广告，不必先切过去。
 rowOf(0).children[1].fire('click');
 assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), true);
-assert.match(toasts.at(-1), /GX 线整条标记为有广告/);
+assert.match(toasts.at(-1), /已把 GX 线标记为快进不了的画面广告/);
 rowOf(0).children[1].fire('click');
 assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), false);
 

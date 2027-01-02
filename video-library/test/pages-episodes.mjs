@@ -33,6 +33,14 @@ const playHtml = (n) => `<!doctype html><html><body>
 
 const item = { id: 'lib-102611', title: '凡人修仙传', episodes: eps, streams: {} };
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   console, URL, URLSearchParams, Date, Error, JSON, String, Number, Set, Map, Math, Promise, Object, Array,

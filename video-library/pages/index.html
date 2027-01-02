@@ -129,8 +129,20 @@
           <button id="btn-player-fetch-ep" title="从原站重新解析本片选集">重新解析选集</button>
           <button id="btn-player-diagnostics" title="在视频里查看线路评分与诊断日志">诊断</button>
           <button id="btn-player-log-export" title="导出诊断日志 txt">导出日志</button>
+          <button id="btn-player-download" title="把已缓存的本集影片打包下载，方便剪出广告样本">下载影片</button>
           <button id="btn-player-delete" class="danger" title="从片库删除当前这部片">删除本片</button>
         </div>
+      </div>
+      <!-- 片中插播广告：标记起止后自动快进；叠在画面上的广告用换源面板的「标记画面广告」 -->
+      <div id="player-skip-panel" class="player-skip-panel hidden">
+        <div class="psp-head"><b>屏蔽广告片段</b><span id="psp-time">00:00</span><button id="psp-close" type="button" title="关闭" aria-label="关闭">×</button></div>
+        <p class="psp-note">片中插播的广告，在这里标记起点与终点，播到起点就自动快进到终点；分片已预缓冲时无缝。叠在画面上的赌博横幅等快进不了，请用换源面板的「标记画面广告」。要剪广告样本给我，用换源面板的「下载影片」。</p>
+        <div class="psp-actions">
+          <button id="btn-skip-start" type="button">标记广告起点</button>
+          <button id="btn-skip-end" type="button">标记终点并保存</button>
+          <button id="btn-skip-clear" type="button">清除本集片段</button>
+        </div>
+        <div id="player-skip-list" class="psp-list"></div>
       </div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
       <div class="player-controls" id="player-controls" aria-label="播放控制">
@@ -145,6 +157,9 @@
         </button>
         <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
         <div class="player-tools" aria-label="选集、广告标记与全屏">
+          <button id="btn-skip-segment" class="tool" type="button" title="屏蔽广告片段：标记起止、自动快进" aria-label="屏蔽广告片段">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l7 14M20 5l-7 14M6 5h.01M18 5h.01M9 19h6"/></svg>
+          </button>
           <button id="btn-player-episodes" class="tool" type="button" title="选集" aria-label="选集">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
