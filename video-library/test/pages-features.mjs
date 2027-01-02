@@ -115,6 +115,10 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
     { match: 'variant.m3u8', body: list('https://cdn.example.net/good.ts'), type: 'application/vnd.apple.mpegurl' },
     { match: 'fmp4.m3u8', body: list('https://cdn.example.net/init.mp4'), type: 'application/vnd.apple.mpegurl' },
     { match: 'init.mp4', body: fmp4 },
+    { match: 'moof.m3u8', body: list('https://cdn.example.net/moof.mp4'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'moof.mp4', body: new Uint8Array([0, 0, 0, 24, 0x6d, 0x6f, 0x6f, 0x66, 0, 0, 0, 0]) },
+    { match: 'm2ts.m3u8', body: list('https://cdn.example.net/m2ts.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'm2ts.ts', body: (() => { const b = new Uint8Array(384); b[0] = 0x47; b[192] = 0x47; return b; })() },
   ];
   rules = cases; calls = [];
   const good = await probeStream(stream('https://cdn.example.net/good.mp4'), href);
@@ -134,7 +138,10 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.equal((await probeStream(stream('https://cdn.example.net/denied.m3u8', 'm3u8'), href)).label, '分片 403');
   assert.equal((await probeStream(stream('https://cdn.example.net/master.m3u8', 'm3u8'), href)).cls, 'ok', '主清单跟一跳到 variant');
   assert.equal((await probeStream(stream('https://cdn.example.net/fmp4.m3u8', 'm3u8'), href)).cls, 'ok', 'fMP4 分片');
+  assert.equal((await probeStream(stream('https://cdn.example.net/moof.m3u8', 'm3u8'), href)).cls, 'ok', 'fMP4 moof 媒体分片也是能播的视频');
+  assert.equal((await probeStream(stream('https://cdn.example.net/m2ts.m3u8', 'm3u8'), href)).cls, 'ok', '192 字节 TS 包也是能播的视频');
   assert.equal(mediaBytes(new Uint8Array([0x47])), false, '不足 8 字节不算视频');
+  assert.equal(mediaBytes(new Uint8Array([0, 0, 0, 16, 0x73, 0x74, 0x79, 0x70])), true, 'styp 分片头');
   assert.equal(firstMediaLine('#EXTM3U\n#EXT-X-VERSION:3\n/a.ts\n'), '/a.ts');
 
   ctx.settings.playProxy = false;
@@ -181,6 +188,7 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /function catalogNextPage\(\)/);
   assert.match(app, /const CAT_MAX_PAGE = 200/);
   assert.match(app, /window\.addEventListener\('scroll'/);
+  assert.match(app, /\$\('#scroll-sentinel'\)\.classList\.add\('hidden'\)/, '片库视图不挂发现页的翻页提示');
   assert.match(app, /loadCatalog\(true\)/);
   assert.match(app, /function initInfiniteScroll/);
   assert.match(app, /syncMessage\('unblock'/);

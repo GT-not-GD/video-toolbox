@@ -347,4 +347,16 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   assert.equal(fctx.bridgeWarm, true, '成功后走快速超时');
 }
 
+// 6. 旧版把「这次没解析到」缓存成永久空结果；现在遇到空缓存必须重新抓一次。
+{
+  const href = `${ORIGIN}/bofang/102611-6-3.html`;
+  const it = { ...item, streams: { [href]: { v: 4, streams: [], next: '' } } };
+  let tries = 0;
+  ctx.fetchViaProxy = async () => { tries++; return playHtml(3); };
+  const out = await resolveEpisode(it, href);
+  assert.equal(tries, 1, '空缓存不能当命中，要真的重新抓播放页');
+  assert.equal(out.streams.length, 1, '这条线路其实能播');
+  assert.equal(it.streams[href].streams.length, 1, '重新解出的地址才写进缓存');
+}
+
 console.log('Pages 选集身份通过：整剧播放列表不当成本集线路、每集解析出自己的地址、错页与旧缓存不串集');

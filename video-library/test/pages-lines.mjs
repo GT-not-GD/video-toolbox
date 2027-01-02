@@ -84,7 +84,8 @@ const ctx = {
   document, $, localStorage,
   mapLimit: (items, _n, fn) => Promise.all(items.map(fn)),
   settings: { playProxy: true, autoLine: false },
-  state: { detail: item, episode: null, source: 'GX', lineBusy: false, lineChosenFor: '', lineChosen: '', nextPlan: null },
+  state: { detail: item, episode: null, source: 'GX', lineBusy: false, lineMeasureFor: '', lineMeasureAt: 0,
+    lineChosenFor: '', lineChosen: '', nextPlan: null },
   store: { get: () => null },
   toast: () => {},
   esc: (x) => String(x),
@@ -135,7 +136,7 @@ const fast = { cls: 'ok', ms: 200, height: 1080, bandwidth: 8000000 };
 const slow = { cls: 'ok', ms: 3000, height: 480, bandwidth: 1000000 };
 assert.ok(ctx.lineScore(fast) > ctx.lineScore(slow), '快且高清的线路评分更高');
 assert.equal(ctx.lineScore({ cls: 'bad', ms: 10, height: 2160 }), -1000);
-assert.ok(ctx.lineScore(fast, { ads: true }) < ctx.lineScore(slow), '标记有广告后整条线路降为低优先度');
+assert.equal(ctx.lineScore(fast, { ads: true }), -1000, '标记有广告是硬排除，不再靠 -80 软扣分');
 assert.ok(ctx.lineScore({ cls: 'untested' }) < ctx.lineScore(fast));
 
 // 1. 验证所有线路：各自只取一个地址，逐条探活、量测、写偏好并排名。
@@ -144,13 +145,17 @@ const rows = await ctx.measureLines(item, eps[0]);
 assert.equal(rows.length, 4, '每条线路各一条候选');
 assert.equal(resolveCalls, 4, '每条线路只解析自己那一集的一个播放页');
 assert.equal(rows.find((r) => r.name === 'GX').stream.url, streamOf(eps[0]).url);
-assert.equal(rows.find((r) => r.name === 'ZY').score, -1000, '探活失败的线路垫底');
+assert.equal(rows.find((r) => r.name === 'ZY').cls, 'unknown', '探活超时不算坏线');
+assert.ok(rows.find((r) => r.name === 'ZY').score > -1000, '一次探活抖动不把能播的线路写成解析失败');
+assert.match(rows.find((r) => r.name === 'ZY').label, /本次探活未通过/);
 assert.equal(rows[0].name, 'GX', '可播且快、未被标记广告的线路排第一');
 assert.ok(rows.find((r) => r.name === 'ZL').score < rows.find((r) => r.name === 'FB').score,
   '被标记广告的线路即使更快更清晰也排到后面');
 assert.equal(saved()['7:GX'].height, 1080);
 assert.equal(saved()['7:GX'].okRate, 0.65, '成功率按指数滑动平均更新');
 assert.equal(saved()['7:ZL'].ads, true, '手动广告标记要保留');
+assert.equal(saved()['7:ZY'].okRate, 0.9, '本次没测到时不改旧成功率');
+assert.equal(rows.find((r) => r.name === 'ZL').score, -1000, '有广告线路直接垫底');
 
 // 2. 自动整合：选最佳线路后把本片锁定为「一条路线」，不每集重测。
 const winner = await ctx.pickBestLine(item, eps[0]);
@@ -187,6 +192,65 @@ vm.runInContext("linePrefs['7:GX'].ads = false;", ctx);
 ctx.syncLineBadge();
 assert.equal($('#player-line').textContent, '线路 GX');
 assert.match($('#btn-line-ads').title, /整条线路/);
+
+// 5. 源测试要合理：10 条线路全测到，更好的第 7 条胜出；有广告的线路硬排除；
+//    桥超时/空解析只算「本次没测到」，不写成解析失败、不改旧成功率。
+{
+  const names = Array.from({ length: 10 }, (_, i) => `L${i + 1}`);
+  const quality = names.map((n, i) => ({
+    name: n, cls: 'ok', ms: 2000, height: 480, bandwidth: 1200000,
+    ...(n === 'L7' ? { ms: 150, height: 1080, bandwidth: 12000000 } : {}),
+    ...(n === 'L9' ? { ms: 100, height: 2160, bandwidth: 20000000 } : {}),
+  }));
+  const qOf = (n) => quality.find((q) => q.name === n);
+  const manyEps = names.map((n) => ({ ep: 1, sid: n, source: n, label: '第1集',
+    href: `https://gqc2.top/bofang/8-${n}-1.html` }));
+  const item2 = { id: 'lib-8', title: '测试片2', siteId: '8', episodes: manyEps, streams: {},
+    progress: { ep: 1, pos: 0, dur: 0 } };
+  let manyCalls = 0;
+  ctx.resolveEpisode = async (_it, href) => {
+    manyCalls++;
+    const e = manyEps.find((x) => x.href === href);
+    if (!e) throw Error('未知播放页');
+    if (e.source === 'L1') throw Error('影片站页面抓取失败：工具箱 v3.35.50+ 已启用的话，正在等浏览器验证 → 用户脚本桥: 无响应');
+    if (e.source === 'L2') return { streams: [], next: '' }; // 空解析不能被永久缓存
+    return { streams: [{ type: 'm3u8', url: `https://cdn.example/${e.source}/ep1/index.m3u8`,
+      referer: e.href, current: true }], next: '' };
+  };
+  ctx.probeStream = async (s) => {
+    const q = qOf(s.url.split('/')[3]);
+    return { cls: q.cls, label: '可用', ms: q.ms, height: q.height, bandwidth: q.bandwidth };
+  };
+  vm.runInContext("linePrefs['8:L9'] = { ads: true }; linePrefs['8:L1'] = { okRate: 0.8 };", ctx);
+  const rows = await ctx.measureLines(item2, manyEps[0]);
+  assert.equal(rows.length, 10, '10 条线路都要测，不再只测前 4 条');
+  assert.equal(manyCalls, 10, '每条线路各取自己那一集的播放页');
+  assert.equal(rows[0].name, 'L7', '又快又清晰、没标广告的线路排第一');
+  const failed = rows.find((r) => r.name === 'L1');
+  assert.equal(failed.cls, 'unknown', '桥超时不是解析失败');
+  assert.match(failed.label, /本次没测到/);
+  assert.ok(failed.score > -1000, '一次桥抖动不把能播的线路判成坏线');
+  assert.equal(vm.runInContext("linePrefs['8:L1'].okRate", ctx), 0.8, '旧成功率保留');
+  assert.match(rows.find((r) => r.name === 'L2').label, /下次自动重测/);
+  assert.equal(rows.find((r) => r.name === 'L9').score, -1000, '有广告线路直接垫底');
+  const winner = await ctx.pickBestLine(item2, manyEps[0]);
+  assert.equal(winner.name, 'L7', '自动最佳线路绝不选有广告的那条');
+  assert.equal(ctx.state.source, 'L7');
+  assert.equal(ctx.guessLineEpisode(item2, manyEps[0]).source, 'L7', '起播猜测也避开广告线路');
+
+  // 验证完成后允许重测全部线路；冷却内不重复打桥。
+  ctx.state.lineBusy = false;
+  ctx.state.lineMeasureFor = item2.id;
+  ctx.state.lineMeasureAt = Date.now();
+  const before = manyCalls;
+  ctx.measureLinesInBackground(item2, manyEps[0]);
+  assert.equal(manyCalls, before, '冷却内不重复测');
+  ctx.state.lineMeasureFor = ''; ctx.state.lineMeasureAt = 0;
+  ctx.measureLinesInBackground(item2, manyEps[0]);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(manyCalls, before + 10, '验证完成后重新测过全部线路');
+  ctx.state.lineBusy = false;
+}
 
 // 4. UI 结构：按钮、面板与布局修复都在。
 assert.match(html, /id="btn-line-test"/);
