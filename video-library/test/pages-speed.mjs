@@ -31,6 +31,7 @@ const item = { id: 'lib-7', title: '测试片', episodes: lines };
 const linePrefs = { '7:GX': { ads: true }, '7:FB': { okRate: 0.9, ms: 120 } };
 const ctx = {
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
+  isTransientLineError: (e) => /超时|无响应|验证/.test(String(e?.message || e)), pendingEpisodeRetry: null,
   console, Error, String, Number, Object, Array, Math, Promise, Date, JSON,
   document: { createElement: () => new El() }, $,
   settings: { autoLine: true },
@@ -67,6 +68,13 @@ assert.ok(played, '要立刻调用 play()');
 assert.equal(played[1].source, 'FB');
 assert.equal(ctx.state.lineBusy, true, '测速仍在后台跑');
 assert.equal(ctx.state.lineMeasureFor, item.id);
+
+// 2b. 验证期间点集失败要登记自动重试，不用用户连点几次。
+ctx.state.lineMeasureFor = ''; ctx.state.lineMeasureAt = 0;
+ctx.resolveAndProbe = async () => { throw Error('影片站页面抓取失败：用户脚本桥无响应'); };
+await ctx.loadEpisode(lines[1]);
+assert.ok(ctx.pendingEpisodeRetry, '点一次失败后登记自动重试');
+assert.equal(ctx.pendingEpisodeRetry.ep, lines[1]);
 
 // 3. 手动「整合线路」仍走完整的 pickBestLine，但不在起播关键路径上。
 assert.match(app, /btn-line-test'\)\.addEventListener\('click', async \(\) =>/);

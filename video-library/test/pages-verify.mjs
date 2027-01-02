@@ -33,7 +33,8 @@ const ctx = {
   BRIDGE_VERIFY_TIMEOUT: 90000,
   bridgeVersion: 1, bridgeReadyResolve: () => {}, bridgePending: new Map(), syncPending: new Map(),
   bridgeWarm: false, bridgeVerifying: false, verifyFailed: null, bridgeStatusShown: false, bridgeGraceUntil: 0,
-  state: { view: 'catalog', cards: [], busy: false, episode: null },
+  pendingEpisodeRetry: null, settings: { autoLine: false }, measureLinesInBackground: () => {},
+  state: { view: 'catalog', cards: [], busy: false, episode: null, lineMeasureFor: '', lineMeasureAt: 0 },
   $, playCtx: null,
   toast: (m) => toasts.push(m), playerHint: (m) => hints.push(m), epStatus: (m) => statuses.push(m),
   loadCatalog: () => { catalogCalls++; }, loadEpisode: () => { episodeCalls++; },
@@ -76,6 +77,14 @@ ctx.state.episode = { href: 'https://gqc2.top/bofang/7-1-2.html' };
 ctx.verifyFailed = { target: ctx.state.episode.href, referer: '', at: Date.now(), epHref: ctx.state.episode.href };
 fire({ kind: 'status', phase: 'ready' });
 assert.equal(episodeCalls, 1, '要自动重试同一集');
+
+// 4b. 验证期间点集失败（桥没抛超时但页面解析失败）也在 ready 后自动重跑同一次点击。
+ctx.state.episode = { ep: 3, href: 'https://gqc2.top/bofang/7-1-3.html' };
+ctx.pendingEpisodeRetry = { ep: ctx.state.episode, at: Date.now() };
+ctx.verifyFailed = null;
+fire({ kind: 'status', phase: 'ready' });
+assert.equal(episodeCalls, 2, '验证完成后自动重播刚才失败的那一集');
+assert.equal(ctx.pendingEpisodeRetry, null);
 
 // 5. 缓存进度确实收进「选集」抽屉，不再浮在画面上。
 assert.match(html, /id="player-episodes" class="player-episodes hidden">\s*<div id="cache-meter" class="cache-meter pe-fixed"/);

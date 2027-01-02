@@ -16,6 +16,7 @@ const BRIDGE_TIMEOUT = 45000; // 首个请求容纳一次浏览器验证（脚�
 const BRIDGE_FAST_TIMEOUT = 12000; // 验证过之后的正常请求，慢就是不通，别拖着玩家
 const BRIDGE_VERIFY_TIMEOUT = 90000; // 收到「正在验证」后延长在途请求的超时，别把验证成功的回包丢掉
 let bridgeWarm = false, bridgeVerifying = false, verifyFailed = null, bridgeStatusShown = false;
+let pendingEpisodeRetry = null; // 验证期间失败的「点集起播」，ready 后自己再跑一次，不用连点
 let bridgeGraceUntil = 0; // 刚验证完的 20 秒内，GM/接力各 8 秒仍可能占满 12 秒快超时
 const htmlPending = new Map();
 const SYNC_TIMEOUT = 90000;
@@ -40,7 +41,7 @@ const state = {
   detail: null, detailIsLib: false, source: '', episode: null, limit: 120,
   catEnd: false, catSeen: new Set(), catMisses: 0, catFailAt: 0, catRetryTimer: null, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
- lineBusy: false, lineChosenFor: '', lineChosen: '',
+ lineBusy: false, lineMeasureAt: 0, lineChosenFor: '', lineChosen: '',
   showDiagnostics: false, cache: null, cacheTracks: new Map(), lineMeasureFor: '',
 };
 let cacheToken = 0;
@@ -147,16 +148,32 @@ function onBridgeStatus(d) {
   }
   bridgeWarm = true;
   bridgeGraceUntil = Date.now() + 20000;
+  // 验证期间被判「没测到」的线路不算坏线，清掉标记让下一次选集重测全部线路。
+  state.lineMeasureFor = '';
+  state.lineMeasureAt = 0;
   const f = verifyFailed;
   verifyFailed = null;
-  if (f && Date.now() - f.at < 180000) retryAfterVerification(f);
+  if ((f && Date.now() - f.at < 180000) || pendingEpisodeRetry) retryAfterVerification(f || {});
 }
 function retryAfterVerification(f) {
   logEvent('retry', '验证完成后自动重试之前超时的操作');
   toast(playCtx ? '浏览器验证完成，后台请求已恢复' : '浏览器验证完成，正在自动重试');
-  if (state.view === 'catalog' && !state.cards.length && !state.busy) { loadCatalog(); return; }
+  const retry = pendingEpisodeRetry;
+  pendingEpisodeRetry = null;
+  if (state.view === 'catalog' && !state.cards.length) {
+    if (!state.busy) loadCatalog();
+    else setTimeout(() => {
+      if (state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
+    }, 2500);
+  }
   if (f.epHref && state.detail && !playCtx && state.episode?.href === f.epHref) {
     loadEpisode(state.episode);
+  } else if (retry && Date.now() - retry.at < 180000 && state.detail && !playCtx
+    && state.episode?.href === retry.ep?.href) {
+    loadEpisode(retry.ep);
+  }
+  if (settings.autoLine && state.detail && state.episode && !playCtx) {
+    measureLinesInBackground(state.detail, state.episode);
   }
 }
 
@@ -894,6 +911,9 @@ function renderLibrary() {
   const grid = $('#grid');
   grid.replaceChildren();
   $('#pager').classList.add('hidden');
+  // 片库视图不显示发现页的翻页哨兵，免得「正在加载第 N 页…」一直挂在卡片下方像卡死。
+  $('#scroll-sentinel').classList.add('hidden');
+  $('#scroll-sentinel').textContent = '';
   if (!store.data.items.length && !cont.size) {
     setEmpty('片库还是空的', '到「发现」里点开一部片，按「加入片库」；状态和标签会同步到 Drive。');
   } else hideEmpty();
@@ -961,8 +981,16 @@ function renderLibrary() {
 function resumeEntry(x, item) {
   const it = item || x.item;
   if (it) {
+    // 卡片用的是同步过来的观看记录，详情棋盘用的是 item.progress：两份不一致就会
+    // 「卡片写第12集、进去高亮第5集」。续播前按记录对齐，再选中那一集。
+    const epNo = Number(x?.ep) || 0;
+    if (epNo > 0 && it.progress) {
+      it.progress = { ...it.progress, ep: epNo, pos: Number(x.pos) || 0,
+        dur: Number(x.dur) || 0, updatedAt: x.updatedAt || Date.now() };
+    }
+    const ep = (it.episodes || []).find((e) => e.ep === epNo) || it.episodes?.[0];
+    if (ep) state.episode = ep;
     openDetail(it.id);
-    const ep = it.episodes.find((e) => e.ep === x.ep) || it.episodes[0];
     if (ep) setTimeout(() => loadEpisode(ep), 60);
   } else if (/^\d{1,32}$/.test(String(x.siteId || ''))) {
     openContinue(x);
@@ -1283,8 +1311,21 @@ async function readHead(res) {
   const reader = res.body && res.body.getReader ? res.body.getReader() : null;
   if (!reader) return new Uint8Array();
   try {
-    const { value } = await reader.read();
-    return value ? value.slice(0, 4096) : new Uint8Array();
+    const parts = [];
+    let size = 0;
+    // 代理/Service Worker 不转发 Range，第一块可能只有几字节；读满 4KB 或几块再判字节头。
+    for (let i = 0; i < 6 && size < 4096; i++) {
+      const { value, done } = await reader.read();
+      if (done || !value) break;
+      parts.push(value);
+      size += value.length;
+      if (size >= 4096) break;
+    }
+    if (!parts.length) return new Uint8Array();
+    const out = new Uint8Array(Math.min(size, 4096));
+    let at = 0;
+    for (const p of parts) { const n = Math.min(p.length, out.length - at); out.set(p.subarray(0, n), at); at += n; if (at >= out.length) break; }
+    return out;
   } finally {
     try { await reader.cancel(); } catch (_) { /* 已读完 */ }
   }
@@ -1313,8 +1354,11 @@ function nestedPlaylist(bytes) {
 function mediaBytes(bytes) {
   const b = bytes;
   if (!b || b.length < 8) return false;
-  if (b[0] === 0x47 && (b.length < 189 || b[188] === 0x47)) return true;
-  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return true;
+  // TS 同步字节：188 字节标准包，也兼容 192/204 字节的 M2TS 包。
+  if (b[0] === 0x47 && (b.length < 189 || [188, 192, 204].some((n) => b.length < n + 1 || b[n] === 0x47))) return true;
+  // ISO-BMFF：ftyp（初始化片）、moof / styp / sidx（fMP4 媒体分片）都是能播的视频，别当错误页。
+  const box = new TextDecoder('latin1').decode(b.subarray(4, 8));
+  if (['ftyp', 'moof', 'styp', 'sidx'].includes(box)) return true;
   if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return true;
   if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return true;
   return nestedPlaylist(b);
@@ -1417,13 +1461,19 @@ async function resolveEpisode(item, href) {
     throw new Error(`播放地址属于别的影片（${parsedHref.id}），已拦下避免串戏`);
   }
   const cached = item.streams?.[href];
-  if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams)) {
+  // 空结果只是「这次没解析到」，绝不能缓存成永久的解析失败（否则别的线路一直显示不能用）。
+  if (cached?.v === STREAMS_CACHE_V && Array.isArray(cached.streams) && cached.streams.length) {
     return { streams: cached.streams, next: cached.next || '' };
   }
   const out = await resolvePlayPage(href, 0, item);
-  item.streams = item.streams || {};
-  item.streams[href] = { streams: out.streams, next: out.next || '', resolvedAt: Date.now(), v: STREAMS_CACHE_V };
-  if (store.get(item.id)) persist();
+  if (out.streams.length) {
+    item.streams = item.streams || {};
+    item.streams[href] = { streams: out.streams, next: out.next || '', resolvedAt: Date.now(), v: STREAMS_CACHE_V };
+    if (store.get(item.id)) persist();
+  } else {
+    delete item.streams?.[href];
+    logEvent('episode', `第 ${parseSiteUrl(href)?.ep || '?'} 集暂时没解析出地址，下次自动重测`, 'warn');
+  }
   return { streams: out.streams, next: out.next || '' };
 }
 
@@ -1475,7 +1525,10 @@ function syncPlayerLineInfo(name = '') {
   const ep = playCtx?.ep || state.episode;
   const cur = name || String(ep?.source || ep?.sid || state.source || '默认');
   const info = lineIntro(cur, item, ep);
-  const auto = settings.autoLine ? ` · 自动最佳线路：开${state.lineChosenFor === item?.id ? `（已选 ${cur}）` : ''}` : '';
+  const chosenAds = linePrefs[lineKey(item, { ...ep, source: cur })]?.ads === true;
+  const auto = settings.autoLine
+    ? ` · 自动最佳线路：开${state.lineChosenFor === item?.id && !chosenAds ? `（已选 ${cur}）`
+      : chosenAds ? '（当前是手动选的广告线路）' : '（避开广告线路，重新选路中）'}` : '';
   const tip = `${name ? '预备切换' : '当前线路'}：${info.full}${auto}；标记与验证都针对整条线路，点线路播当前同一集`;
   box.textContent = tip;
   box.title = tip;
@@ -1506,7 +1559,7 @@ function renderPlayerSources() {
     nameEl.textContent = `${name}${name === cur ? ' · 当前' : ''}`;
     const detailEl = document.createElement('span');
     detailEl.className = 'plp-detail';
-    detailEl.textContent = `${info.quality} · ${info.speed} · ${info.ads ? '已标记有广告' : '无广告标记'} · ${info.rate}`;
+    detailEl.textContent = `${info.quality} · ${info.speed} · ${info.ads ? '已标记有广告 · 仅手动选用' : '无广告标记'} · ${info.rate}`;
     use.appendChild(nameEl); use.appendChild(detailEl);
     use.addEventListener('mouseenter', () => syncPlayerLineInfo(name));
     use.addEventListener('focus', () => syncPlayerLineInfo(name));
@@ -1528,17 +1581,28 @@ function renderPlayerSources() {
   }).join('、')}`);
 }
 // 面板里可给任意一条线路标记广告，不必先切过去；针对整条线路而不是单一一集。
-function setLineAds(name, ads) {
+async function setLineAds(name, ads) {
   const item = playCtx?.item || state.detail;
   if (!item) return toast('先打开一部片，再标记线路');
+  const ep = playCtx?.ep || state.episode;
+  const current = String(ep?.source || ep?.sid || state.source || '默认');
   const key = lineKey(item, { source: name });
   linePrefs[key] = { ...(linePrefs[key] || {}), ads: !ads, name };
   saveLinePrefs();
   state.lineChosenFor = ''; // 标记/取消都让下次选集重新按广告优先度评估
+  state.lineMeasureFor = ''; state.lineMeasureAt = 0; // 允许重测全部线路
   logEvent('ads', `${ads ? '取消' : '标记'} ${name} 整条线路有广告`);
   renderPlayerSources(); syncLineBadge(); renderPlayerEpisodes();
   toast(ads ? `已取消 ${name} 线的广告标记（整条线路）`
-    : `已把 ${name} 线整条标记为有广告，之后自动选路降低它的优先级`);
+    : `已把 ${name} 线整条标记为有广告，自动选路会避开它`);
+  // 刚把当前线路标成广告，就立刻改用一条没广告的线路播同一集，不用等下一次选集。
+  if (!ads && settings.autoLine && current === name && ep) {
+    const winner = await pickBestLine(item, ep);
+    if (winner && winner.name !== name) {
+      await loadEpisode({ ep: ep.ep, source: winner.ep.source || '默认' });
+      playerHint(`已避开有广告的 ${name} 线，改走 ${winner.name} 线的同一集`, 4200);
+    }
+  }
 }
 async function switchPlayerSource(name) {
   const item = playCtx?.item || state.detail;
@@ -1571,7 +1635,8 @@ function syncPlayerAdsButton() {
 }
 
 const LINE_PREFS_KEY = 'vtb_line_prefs_v1';
-const LINE_LIMIT = 4; // 后台测速最多看 4 条，别让 8 条线路把桥打满
+const LINE_LIMIT = 16; // 站方常见 6–12 条线路：全部要测，别再只测前 4 条就下结论
+const LINE_RETEST_MS = 30000; // 有线路「本次没测到」时，验证完成后允许重测的冷却
 let linePrefs = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(LINE_PREFS_KEY) || '{}');
@@ -1583,10 +1648,11 @@ function saveLinePrefs() {
 }
 function lineKey(item, ep) { return `${item?.siteId || item?.id || ''}:${ep?.source || ep?.sid || '默认'}`; }
 function lineScore(result, pref = {}) {
+  // 手动标记「有广告」是硬排除：自动选路绝不再选它，只能由用户在换源面板里手动指定。
+  if (pref.ads === true) return -1000;
   if (!result || result.cls === 'bad') return -1000;
-  let score = result.cls === 'ok' ? 100 : result.cls === 'untested' ? 55 : 20;
-  // 手动标记「有广告」后整条线路低优先度，但仍是能播时的最后备选。
-  if (pref.ads === true) score -= 80;
+  let score = result.cls === 'ok' ? 100
+    : (result.cls === 'untested' || result.cls === 'unknown') ? 55 : 20;
   const ms = Number(result.ms) || 0;
   if (ms > 0) score += Math.max(0, 30 - Math.min(30, ms / 100));
   const height = Number(result.height) || 0;
@@ -1601,27 +1667,59 @@ function lineRanking(rows, prefs = linePrefs) {
   return rows.map((r) => ({ ...r, score: lineScore(r, prefs[r.key] || {}) }))
     .sort((a, b) => b.score - a.score);
 }
-// 并发抓各线路本集的播放页（每页仍只解出一个地址），再逐条严格探活。
+// 桥/验证/WAF/代理抖动造成的失败不算「这条线路解析失败」：那只是本次没测到。
+function isTransientLineError(err) {
+  const m = String(err?.message || err);
+  return /影片站页面抓取失败|用户脚本桥|浏览器验证|无响应|同站标签页接力|超时|WAF|拿到的不是播放页|防盗链 403|HTTP 403|HTTP 404|没解析出第|没解析出本集地址/i.test(m);
+}
+// 探活失败也可能是 CDN/代理临时抖动或 fMP4 分片没认出来，别把能播的线路写成坏线。
+function isHardProbeFailure(label) {
+  return /返回网页|不是 m3u8 清单|分片返回错误页|分片地址无效|嵌套分片地址无效/i.test(String(label || ''));
+}
+// 并发抓本集在**所有**线路上的播放页（每页只解出一个地址），再逐条探活、量画质。
+// 旧版只测前 4 条、又把桥超时当解析失败写进偏好，于是有广告的那条反而成了唯一「可用」线路。
 async function measureLines(item, ep) {
-  const lines = (item?.episodes || []).filter((e) => e.ep === ep?.ep).slice(0, LINE_LIMIT);
+  const all = (item?.episodes || []).filter((e) => e.ep === ep?.ep);
+  // 先测已知好用、没标广告的线路；其余线路照样测，上限只防异常数据打爆桥。
+  const known = (e) => {
+    const p = linePrefs[lineKey(item, e)] || {};
+    return (p.ads === true ? -1000 : 0) + (Number(p.okRate) || 0) * 40 + (Number(p.height) || 0) / 200;
+  };
+  const lines = all.slice().sort((a, b) => known(b) - known(a)).slice(0, LINE_LIMIT);
   const rows = await mapLimit(lines, 2, async (e) => {
     const key = lineKey(item, e);
-    const row = { key, name: String(e.source || e.sid || '默认'), ep: e, cls: 'bad', label: '', stream: null };
+    const row = { key, name: String(e.source || e.sid || '默认'), ep: e,
+      cls: 'unknown', label: '本次没测到', stream: null, transient: true };
     try {
       const out = await resolveEpisode(item, e.href);
       const stream = out.streams?.[0];
-      if (!stream) { row.label = '没解析出本集地址'; return row; }
+      if (!stream) { row.label = '本集暂时没解析出地址（下次自动重测）'; return row; }
       row.stream = stream;
+      row.transient = false;
       const started = Date.now();
       const probe = await probeStream(stream, e.href);
       Object.assign(row, probe, { ms: Number(probe.ms) || Date.now() - started });
+      if (row.cls === 'bad' && !isHardProbeFailure(row.label)) {
+        row.label = `本次探活未通过（${row.label || '未知'}），仍可手动选用`;
+        row.cls = 'unknown'; row.transient = true;
+      } else if (row.cls === 'warn') {
+        row.cls = 'unknown'; row.transient = true;
+      }
     } catch (err) {
-      row.label = String(err?.message || err).slice(0, 80);
+      const msg = String(err?.message || err).slice(0, 80);
+      row.transient = isTransientLineError(err);
+      row.label = row.transient ? '本次没测到（桥/验证），稍后自动重测' : `解析未成功：${msg}`;
+      row.cls = 'unknown';
     }
     return row;
   });
   for (const r of rows) {
     const pref = linePrefs[r.key] || {};
+    if (r.cls === 'unknown') {
+      // 一次抖动不给整条线路判死刑：保留已有的画质/测速/成功率，等验证完成后重测。
+      linePrefs[r.key] = { ...pref, name: r.name, ads: pref.ads === true, at: Date.now() };
+      continue;
+    }
     const okRate = Number.isFinite(Number(pref.okRate)) ? Number(pref.okRate) : 0.5;
     linePrefs[r.key] = {
       ...pref, name: r.name, ads: pref.ads === true,
@@ -1646,9 +1744,10 @@ function renderLineRanking(item, ranked) {
     row.className = `line-row${r.stream && r.score > 0 ? '' : ' bad'}`;
     const info = document.createElement('span');
     const q = r.height ? `${r.height}p` : r.bandwidth ? `${Math.round(r.bandwidth / 100000) / 10}Mbps` : '画质未知';
-    info.textContent = `${r.name} · ${r.label} · ${q} · ${Math.round(r.score)} 分`;
-    info.title = `${r.name} · ${r.label}${r.ms ? ` · ${r.ms}ms` : ''} · ${q} · 评分 ${Math.round(r.score)}`;
     const ads = linePrefs[r.key]?.ads === true;
+    const status = ads ? '已标记有广告 · 仅手动选用' : r.label;
+    info.textContent = `${r.name} · ${status} · ${q} · ${Math.round(r.score)} 分`;
+    info.title = `${r.name} · ${status}${r.ms ? ` · ${r.ms}ms` : ''} · ${q} · 评分 ${Math.round(r.score)}`;
     const flag = document.createElement('button');
     flag.textContent = ads ? '取消广告标记' : '标记有广告';
     flag.className = ads ? 'on' : '';
@@ -1679,13 +1778,16 @@ function renderLineRanking(item, ranked) {
 async function pickBestLine(item, ep) {
   if (!item || !ep || state.lineBusy) return null;
   state.lineBusy = true;
+  // 手动整合线路也是一轮完整测试，别让紧随其后的 loadEpisode 又开一轮后台测速。
+  state.lineMeasureFor = item.id;
+  state.lineMeasureAt = Date.now();
   try {
     const box = $('#line-ranking');
     state.showDiagnostics = true; syncDiagnostics();
     if (box) box.textContent = '正在验证各线路是否可播 / 测速 / 读清晰度…';
     const ranked = await measureLines(item, ep);
     renderLineRanking(item, ranked);
-    const winner = ranked.find((r) => r.stream && r.score > 0);
+    const winner = ranked.find((r) => r.stream && r.score > 0 && linePrefs[r.key]?.ads !== true);
     if (winner) {
       state.source = winner.ep.source || state.source;
       state.lineChosenFor = item.id;
@@ -1694,6 +1796,7 @@ async function pickBestLine(item, ep) {
       logEvent('line', `整合线路选最佳 ${winner.name} · ${winner.label} · ${lineIntro(winner.name, item, ep).quality}`);
       playerHint(`已选最佳线路 ${winner.name} · ${winner.label}`, 3500);
     }
+    if (!winner) logEvent('line', '本轮没有可自动选用的无广告线路，保留手动换源', 'warn');
     return winner || null;
   } finally { state.lineBusy = false; }
 }
@@ -1764,17 +1867,22 @@ function guessLineEpisode(item, ep) {
   const score = (e) => {
     const p = linePrefs[lineKey(item, e)] || {};
     const rate = Number.isFinite(Number(p.okRate)) ? Number(p.okRate) : 0.5;
-    return (p.ads === true ? -1000 : 0) + rate * 60 - (Number(p.ms) || 0) / 100
+    return (p.ads === true ? -10000 : 0) + rate * 60 - (Number(p.ms) || 0) / 100
       + (Number(p.height) || 0) / 200 + ((e.source || '默认') === (state.source || '默认') ? 5 : 0);
   };
-  return same.slice().sort((a, b) => score(b) - score(a))[0] || ep;
+  const sorted = same.slice().sort((a, b) => score(b) - score(a));
+  // 还有没标广告的线路就绝不退回广告线路。
+  return sorted.find((e) => linePrefs[lineKey(item, e)]?.ads !== true) || sorted[0] || ep;
 }
 function measureLinesInBackground(item, ep) {
-  if (state.lineBusy || state.lineMeasureFor === item.id) return;
+  if (state.lineBusy) return;
+  // 上次有「本次没测到」的线路时，冷却过后允许再测一轮；验证完成(ready)会主动清标记。
+  if (state.lineMeasureFor === item.id && Date.now() - (state.lineMeasureAt || 0) < LINE_RETEST_MS) return;
   state.lineMeasureFor = item.id;
+  state.lineMeasureAt = Date.now();
   state.lineBusy = true;
   measureLines(item, ep).then((ranked) => {
-    const winner = ranked.find((r) => r.stream && r.score > 0);
+    const winner = ranked.find((r) => r.stream && r.score > 0 && linePrefs[r.key]?.ads !== true);
     if (winner) {
       state.source = winner.ep.source || state.source;
       state.lineChosenFor = item.id;
@@ -1831,9 +1939,12 @@ async function loadEpisode(ref, { autoPlay = true } = {}) {
       playerHint(`${ep.label || `第${ep.ep}集`} 没有可用线路，可在「选集」里换一集或换线路`);
       return plan;
     }
+    pendingEpisodeRetry = null; // 这次点击已经成功，别在稍后的 ready 里又播一遍
     if (autoPlay) play(plan.item, plan.ep, plan.best, plan);
     return plan;
   } catch (err) {
+    // 桥/验证期间的失败会由 onBridgeStatus('ready') 自动重跑同一次点击，不用用户连点几次。
+    if (isTransientLineError(err) && !playCtx && autoPlay) pendingEpisodeRetry = { ep, at: Date.now() };
     logEvent('episode', `${ep.label || `第${ep.ep}集`} 解析失败：${err.message}`, 'warn');
     if (run !== probeRun) return null;
     box.replaceChildren();
@@ -2159,14 +2270,7 @@ async function toggleLineAds() {
   const name = String(ep.source || ep.sid || '默认');
   const key = lineKey(item, ep);
   const ads = linePrefs[key]?.ads === true;
-  setLineAds(name, ads);
-  if (!ads && settings.autoLine) {
-    const winner = await pickBestLine(item, ep);
-    if (winner && winner.key !== key) {
-      await loadEpisode({ ep: ep.ep, source: winner.ep.source || '默认' });
-      playerHint(`已避开有广告的 ${name} 线，改走 ${winner.name} 线的同一集`, 4200);
-    }
-  }
+  await setLineAds(name, ads);
 }
 $('#btn-line-ads').addEventListener('click', () => toggleLineAds());
 $('#btn-player-ads').addEventListener('click', () => toggleLineAds());
