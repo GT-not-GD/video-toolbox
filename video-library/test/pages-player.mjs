@@ -95,6 +95,7 @@ const ctx = {
   NEXT_LEAD: 60, PROBE_TIMEOUT: 6000, PROBE_CONCURRENCY: 3, PROGRESS_SYNC_GAP: 30000,
   settings: { playProxy: true },
   assetUrl: (u) => `asset:${u}`,
+  mediaSource: async (s) => `asset:${s.url}`,
   esc: (x) => String(x),
   toast: () => {},
   modal: (id, show) => $(id).classList.toggle('hidden', !show),

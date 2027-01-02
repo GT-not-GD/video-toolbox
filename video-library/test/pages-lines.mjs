@@ -127,6 +127,8 @@ const ctx = {
   syncDiagnostics: () => {}, epStatus: () => {},
   play: () => {},
   stopPlayback: () => {},
+  cacheToken: 0,
+  mediaSource: async (s) => `asset:${s.url}`,
   probeRun: 0,
   playCtx: null,
   hintTimer: null,
@@ -136,6 +138,8 @@ const ctx = {
 storage.set('vtb_line_prefs_v1', JSON.stringify({ '7:ZL': { ads: true }, '7:ZY': { okRate: 0.9 } }));
 vm.createContext(ctx);
 vm.runInContext(code, ctx, { filename: 'pages-lines.js' });
+// 选路测试只关心解析/评分，不跑真实播放器；函数声明会覆盖预置 stub，这里再固定回来。
+ctx.play = () => {}; ctx.stopPlayback = () => {};
 
 // 0. 纯函数：画质线索、评分与广告惩罚。
 assert.equal(JSON.stringify(ctx.playlistQuality('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\na.m3u8')),

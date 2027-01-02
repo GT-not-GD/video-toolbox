@@ -49,7 +49,10 @@ assert.match(app, /if \(swReady === pending\) swReady = null/, '没接管不能�
 assert.match(app, /Service Worker 未接管，改用直连地址起播/);
 assert.match(app, /直连抓取被浏览器拦下（播放不受影响），仍可选用/);
 assert.match(app, /const viaSW = await ensureSW\(\)/, 'SW 没接管要探播放器真正用的直连地址');
-assert.match(app, /Service Worker 未接管，跳过预缓冲/);
+assert.doesNotMatch(app, /Service Worker 未接管，跳过预缓冲/, 'SW 没接管也要按直连地址缓存，不能跳过');
+assert.match(app, /SW 没接管时改用直连地址（播放器本来就在用），不再跳过预缓冲/);
+assert.match(app, /async function mediaSource\(/);
+assert.match(app, /async function segmentResponse\(/);
 assert.match(app, /播放出错自动换 \$\{e\.source/);
 assert.match(app, /const lines = detailEpisodes\(ctx\.item\)\.filter\(\(e\) => e\.ep === ctx\.number/);
 assert.match(app, /playbackFailoverGen === gen/);

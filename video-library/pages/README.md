@@ -1,6 +1,6 @@
 # 影片整理库 · GitHub Pages 静态版
 
-部署在 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`。打开就是**内置的共青春影院频道目录**，不用粘任何链接：选频道、排序、类型、地区、年代，向下滚动自动追加下一页（真无限翻页：站方没写「下页」也会按 URL 规则推下一页），点卡片看详情和选集，点集数直接播。想留的按「加入片库」，之后在「我的片库」里看续播进度（状态「在看 / 看完」与标签编辑都已删除）；播放器一点进去就是网页内铺满，片尾前会自动后台预取下一集并无缝衔接；选集、下一集、网页全屏与播放/进度/音量/浏览器全屏同在一条自绘控制栏上，不再叠在原生控件上，每一集都解析自己那条播放地址；多线路可用「整合线路 · 测速选最佳」把**全部线路**（最多 16 条）都验证一遍，比速度与画质并合成一条最佳路线；被标记有广告的线路绝不会被自动选中。继续观看只显示在下方的卡片上，卡片不再写「N 线路」。发现栏的「暂时恢复屏蔽」可临时显示被屏蔽的影片并逐条解除，刷新后恢复隐藏。
+部署在 `https://gt-not-gd.github.io/video-toolbox/video-library/pages/`。打开就是**内置的共青春影院频道目录**，不用粘任何链接：选频道、排序、类型、地区、年代，一次加载 10 页，向下滚动超过本批 5 页后再自动加载下一批 10 页（真无限翻页：站方没写「下页」也会按 URL 规则推下一页），点卡片看详情和选集，点集数直接播。想留的按「加入片库」，之后在「我的片库」里看续播进度（状态「在看 / 看完」与标签编辑都已删除）；播放器一点进去就是网页内铺满，片尾前会自动后台预取下一集并无缝衔接；选集、下一集、网页全屏与播放/进度/音量/浏览器全屏同在一条自绘控制栏上，不再叠在原生控件上，每一集都解析自己那条播放地址；多线路可用「整合线路 · 测速选最佳」把**全部线路**（最多 16 条）都验证一遍，比速度与画质并合成一条最佳路线；被标记有广告的线路绝不会被自动选中。继续观看只显示在下方的卡片上，卡片不再写「N 线路」。发现栏的「暂时恢复屏蔽」可临时显示被屏蔽的影片并逐条解除，刷新后恢复隐藏。
 
 GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后端三件事搬到浏览器：
 
@@ -106,7 +106,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 ## 无限翻页、跨剧隔离与换源独立面板
 
-**发现页真的可以继续往下翻**：站方的分页条有时只写数字或换成别的文案，`parsePager()` 认不出「下页」时，页面不再把 `pager.next` 为空当成「已经到底」。`catalogNextPage()` 按 `pager.current + 1` 和 `buildListUrl()` 推导下一页，`loadCatalog(true, page)` 追加卡片而不清空已有结果；`IntersectionObserver` + `scroll` 双保险驱动 `#scroll-sentinel`，底部还有「继续向下滚动，自动加载更多… / 已经到底啦」提示。连续 3 页没有新卡片、到已知总页数或 200 页硬上限才停；单次桥失败只记 3 秒退避并自动再试一次（不必再手动滚一下），不会永久把翻页判死，手动「下一页」也走追加。
+**发现页一次 10 页、滚过 5 页再 10 页**：`loadCatalogBatch(true)` 进场（切换筛选/刷新/桥补连也走它）顺序加载第 1～10 页，每页仍由 `loadCatalog(true, page)` 追加卡片而不清空已有结果；`catalogNextPage()` 按 `pager.current + 1` 和 `buildListUrl()` 推导下一页，站方分页条认不出「下页」也不会把 `pager.next` 为空当成已经到底。批次结束时记下内容高度 `catBatch.span` 与新增页页数，`catalogBatchThreshold()` 用 `base + span × 5 / pages` 算出「滚过 5 页」的位置；`scroll` 与 `IntersectionObserver` 双保险，一旦 `scrollY + innerHeight` 越过阈值就 `maybeLoadNextBatch()` 再拉下一批 10 页（11～20，依此类推）。本批卡片不足 5 页高度时滚到底也直接开下一批，而不是一次只追加 1 页；批次进度写进顶部状态条，哨兵提示写「自动加载更多（滚过 5 页再加载 10 页）… / 已经到底啦」。连续 3 页没有新卡片、到已知总页数或 200 页硬上限才停；单次桥失败只记 3 秒退避并自动再试一次（一批全空时退避后最多自动再拉 3 批），不会永久把翻页判死，手动「下一页」仍走追加。
 
 **一部片的状态只属于一部片**：详情页的「相关推荐 / 猜你喜欢」常带别部剧的 `/bofang/{id}-{sid}-{ep}.html`，旧版 `extractMeta()` 把这些也收进 `episodes`，于是一部片的详情会出现另一部片的名字、集数与线路编号。现在按详情页自己的 `parseSiteUrl(canonical).id` 过滤（源文件 `lib/extract.mjs`，构建到 `pages/lib/extract.js`），`previewItem()`、`openDetailItem()` 再按 `detailEpisodes()` 洗一遍旧片库快照；`episodeStats()`、`findEpisode()`、`episodeSequence()`、`renderEpisodes()`、`playerLineNames()` 也统一走它。`loadEpisode()` 与 `resolveEpisode()` 遇到 id 不符的链接直接拦下，开另一部片详情时先 `closePlayer()` 收掉旧 `playCtx`；`streamOwners` 的 key 带上片 id，两部片共用一个 CDN 地址也不会被误判成串集。日志会写明「已剔除 N 条其它影片的选集链接」与每部片的集数/线路数，方便从导出的 txt 核对。
 
@@ -114,7 +114,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 **允许缓冲多少：`代理设置 → 分片预缓冲上限（MB）`，默认 300 MB，填 0 关闭，最大 2000 MB；「清空缓存」可立即清掉。** 300 MB 按实测主清单 `BANDWIDTH=800000`（约 0.8 Mbps）算，约等于一整集 28 分钟（≈170 MB）再加下一集前半段；想缓存两整集就填 600 MB 以上。播放本身也会经 Service Worker 顺手缓存分片，所以这个上限是「主动预缓冲」的预算，播放器即时需要的分片不受它限制；缓存条目另有 1600 片的硬上限，超出淘汰最旧的。缓存只在本浏览器 Cache Storage（`vtb-segments-v1`），不进 Drive、不写 localStorage。
 
-链路是 `app.js` 的 `runSegmentCache()` + `pages/cache.js` + `sw.js`：起播后读 m3u8（主清单最多跟一跳 variant），按集顺序、并发 2、低优先级地 `fetch` 每片并写进 Cache Storage；已缓存的直接跳过，从当前播放位置附近开始，避免和正在播的分片抢带宽。`sw.js` 在 hls.js 请求分片时先 `cache.match()`，命中就不打上游。**本集分片全部缓冲完后，如果有下一集会先备好下一集的播放计划（`resolveAndProbe` + `warmNext` 的片头即时缓冲），再接着缓存下一集的分片**，片尾 `onEnded()` 直接 `playPrepared()` 无缝衔接，不用等解析。换集 / 关播放器 / 改上限都会用 `cacheToken` 作废旧任务；预算满、清单读不到或分片失败都不会影响正在播的那一集。
+链路是 `app.js` 的 `runSegmentCache()` + `pages/cache.js` + `sw.js`：起播后读 m3u8（主清单最多跟一跳 variant），按集顺序、并发 2、低优先级地 `fetch` 每片并写进 Cache Storage；已缓存的直接跳过，从当前播放位置附近开始，避免和正在播的分片抢带宽。`sw.js` 在 hls.js 请求分片时先 `cache.match()`，命中就不打上游。**播放、探活、预缓冲、下载统一由 `mediaSource()` 决定地址口径**：Service Worker 已接管时用 `__vtb__/asset`，没接管（首装/浏览器验证期间，播放器本来就用直连地址起播）时直接用原始 m3u8/CDN 地址，不会再撞 Pages 的 404 而「什么都没缓存到」；直连分片被页面 CORS 拦下时 `segmentResponse()` 会退回播放代理同款的公共代理模板取二进制。`downloadCachedVideo()` 也按同一口径读本集清单，缓存没跑完甚至没有本集缓存账本时也能现取分片打包下载。**本集分片全部缓冲完后，如果有下一集会先备好下一集的播放计划（`resolveAndProbe` + `warmNext` 的片头即时缓冲），再接着缓存下一集的分片**，片尾 `onEnded()` 直接 `playPrepared()` 无缝衔接，不用等解析。换集 / 关播放器 / 改上限都会用 `cacheToken` 作废旧任务；预算满、清单读不到或分片失败都不会影响正在播的那一集。
 
 进度**不再浮在画面上**，收进播放器的「选集」抽屉顶部：点选集才看到 `#cache-meter`，形如「第172集 34/86 片 · 68 MB/300 MB · 本集」加一条细进度条；切到下一集时会变成「第173集 … · 下一集」，`代理设置` 里还有「缓存内 N 片」的占用统计。
 
@@ -179,6 +179,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 - SW 没接管时 `probeStream()` 改探**播放器真正用的直连地址**，照常量测画质/速度；只有浏览器 CORS 拦下这次 `fetch` 才记 `unknown`（`<video>`/hls.js 仍可能播得了），绝不误报坏线。
 - `notePlaybackVerified()` 在 `loadedmetadata` / `timeupdate` / hls.js `LEVEL_LOADED` 时把**真实 `videoHeight`、起播耗时、hls.js 带宽估计、已实测可播**写回 `linePrefs`，`lineIntro()` 就显示 `608p（2.4 Mbps） · 起播 1.2 s（实测） · 已实测可播 · 成功率 …`，不再说「画质未验证 · 未测速」。
 - `syncLineTestButton()` 在测速结束时还原按钮文字，不再留着「测试中… 6/6」。
+- **通过验证却没画质**：媒体清单通常没有 `#EXT-X-STREAM-INF` 的 `BANDWIDTH/RESOLUTION`，`probeStream()` 现在用 `#EXTINF` 时长 + 分片 `Content-Length` 估出一个带宽线索（`segmentBitrateHint()`）；`measureLines()` 本轮没读到画质时保留上一轮的实测值，`linePrefs` 写 `probed: true`。于是 `lineIntro()` 对「验过但清单没写分辨率」显示 `画质未读到（清单没写分辨率）`，不再自相矛盾地写「画质未验证」；有 `608p（0.8 Mbps）` 这类线索时照常显示。
 
 ## 广告：能快进的和快进不了的
 
@@ -190,7 +191,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 ## 面板与状态条的隐藏规则
 
-影院态静置 2.6 秒后 `controls-hidden` 同时淡出控制条、标题栏、**换源面板 / 选集抽屉 / 屏蔽片段面板**；鼠标一动就一起回来。三个面板互斥（换源、选集、屏蔽片段）。在换源面板里点按钮、尤其是标记画面广告时 `holdPlayerPanels()` 会暂缓这次淡出，避免「一标记广告面板就没了」。播放器内的状态条默认隐藏，只有鼠标靠近顶部（≤72px）才淡入，离开（>140px）或 2.5 秒后收起；顶部全局状态条不受影响。
+影院态静置 2.6 秒后 `controls-hidden` 同时淡出控制条、标题栏、**换源面板 / 选集抽屉 / 屏蔽片段面板**；鼠标一动就一起回来。三个面板互斥（换源、选集、屏蔽片段）。在换源面板里点按钮、尤其是标记画面广告时 `holdPlayerPanels()` 会暂缓这次淡出，避免「一标记广告面板就没了」。播放器内的状态条默认隐藏，只有鼠标靠近顶部（≤72px）才淡入，离开（>140px）或 2.5 秒后收起；顶部全局状态条不受影响。**状态条全站只留这一条**：原先在下方闪一下就消失的 `#toast` 横条连同样式已删除，`toast()` 改成把短提示写进 `state.uiNote`，由 `activityStatus()` 的 `notice` 阶段显示在顶部状态条，4 秒后自动过期。换源面板每行改用中性类名 `marked-line`（不再叫 `ad-line`，避免广告拦截扩展按 `ad-*` 规则把已标记广告的整行隐藏），`.plp-row` 显式 `display/visibility/opacity`，面板头 `#plp-count` 写「已列出 6/6 行」方便一眼看出是否又被扩展挡掉。
 
 ## 本地开发与测试
 
@@ -198,13 +199,13 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 24 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证 + 广告片段快进/下载影片
+npm test                      # 25 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证 + 广告片段快进/下载影片 + 批量翻页/单状态条/画质说明/直连缓存下载/换源 6 行
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
 `test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条与 10 条线路的假上游验证可播/速度/画质评分、广告软扣分、更好的第 7 条线路胜出、桥超时不写成解析失败、验证完成后重测全部线路与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-player-lines-cache.mjs` 用真源码 + 假 DOM 验证抽屉内换源播同一集、整线广告标记可切换、缓存账本按 Cache Storage 真实条目给出「已缓冲完哪几集」并在淘汰后撤销标记；`test/pages-log.mjs` 把日志模块、桥状态段与换源简介段的**真源码**放进 vm，验证分辨率/广告简介、看片时不写「正在等待浏览器验证」、验证完成/失败恢复集状态，以及日志环形上限、视图、导出/复制的环境头与内容；`test/pages-progress-ui.mjs` 用真的 `Store`/`continueEntries()`、jsdom 的 `index.html` 与 `effectiveProgress`/`progressEpisode`/`renderEpisodes`/`resumeEntry` 真源码，验证卡片第12集与详情/续播/各线路高亮一致、重复广告按钮与蓝色徽标已删，并把换源面板「测试所有源信息」的绑定放进 vm 跑一遍；`test/pages-infinite-isolation.mjs` 把目录追加/哨兵/归属函数的真源码放进 vm，验证无「下页」链接时按 URL 规则继续翻、桥超时不永久判死、已知总页数/200 页硬上限，以及别部剧的播放链接不会成为选集/线路/地址归属；`test/pages-boot-lines.mjs` 用桥状态段、首屏重试链、`restartCatalog()` 与 `fetchViaProxyRaw` 的真源码配合可控定时器，验证 verifying/failed/ready 下目录自动重拉到出现卡片、不复用旧请求、线路测试与验证期间给 90 秒、探活 8 秒，并核对脚本 3.35.51 的标签页保持常量；`test/bridge.mjs` 新增「多个线路请求连续发出时标签页不能先关」场景；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集、空解析结果不会被永久缓存。
 
-`test/pages-skip-download.mjs` 验证广告片段合并/快进/删除、面板互斥、状态条靠近顶部、缓存打包下载（含 fMP4 初始化片）；`test/pages-activity.mjs` 验证状态条各阶段（验证/测线路 n/N/抓目录/缓冲/播放/空闲）、空白页提示、测速按钮还原与「实测起播写回分辨率/耗时/带宽」；`test/pages-player-actions.mjs` 验证「整合线路/重新解析选集/诊断/删除」都搬进播放器换源面板、广告线路只软扣分仍可选、播放出错真的解析本集其它线路，以及播放器内诊断区显示线路评分与日志；`index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
+`test/pages-skip-download.mjs` 验证广告片段合并/快进/删除、面板互斥、状态条靠近顶部、缓存打包下载（含 fMP4 初始化片）；`test/pages-batch-cache-visibility.mjs` 用真源码 + vm 验证进场 1～10 页、滚过 5 页触发 11～20 页、`toast()` 短提示并入顶部状态条、画质说明与旧画质保留、换源 6 条线路（3 条已标广告）全列出且无 `ad-*` 类名、SW 未接管时直连缓存/代理回退/打包下载；`test/pages-activity.mjs` 验证状态条各阶段（验证/测线路 n/N/抓目录/缓冲/播放/空闲）、空白页提示、测速按钮还原与「实测起播写回分辨率/耗时/带宽」；`test/pages-player-actions.mjs` 验证「整合线路/重新解析选集/诊断/删除」都搬进播放器换源面板、广告线路只软扣分仍可选、播放出错真的解析本集其它线路，以及播放器内诊断区显示线路评分与日志；`index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 
 ## 播放地址探活与集数口径
 

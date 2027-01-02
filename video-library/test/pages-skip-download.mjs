@@ -98,6 +98,7 @@ const ctx = {
   openCache: async () => cache,
   segmentUrls: async () => ['u1', 'u2', 'u3'],
   assetUrl: (u) => `asset:${u}`,
+  mediaSource: async (s) => `asset:${s.url}`,
   fetch: async (u) => {
     fetchCalls.push(u);
     if (u.startsWith('asset:')) return res(new Uint8Array(), manifestText);

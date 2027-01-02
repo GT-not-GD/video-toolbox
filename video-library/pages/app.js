@@ -43,6 +43,7 @@ const state = {
   cards: [], pager: null, filters: null, busy: false, error: '',
   detail: null, detailIsLib: false, source: '', episode: null, limit: 120,
   catEnd: false, catSeen: new Set(), catMisses: 0, catFailAt: 0, catRetryTimer: null, blockPreview: false, moreTimer: null,
+  catBatch: null, catBatchBusy: false, uiNote: '', uiNoteAt: 0,
   nextPlan: null, prefetching: false, nextFailed: 0,
  lineBusy: false, lineMeasureAt: 0, lineTestAt: 0, lineTestTotal: 0, lineTestDone: 0,
  lineChosenFor: '', lineChosen: '', swWaiting: false, swAt: 0, busyAt: 0, cacheAt: 0,
@@ -72,7 +73,7 @@ window.addEventListener('message', (ev) => {
     bridgeVersion = Number(d.version) || 1;
     bridgeReadyResolve();
     // 桥比页面脚本晚挂载时，补一次目录加载，别让第一轮失败结果留在屏幕上。
-    if (wasOff && state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
+    if (wasOff && state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalogBatch(true);
     return;
   }
   if (d.kind === 'status') { onBridgeStatus(d); return; }
@@ -391,11 +392,16 @@ function activityStatus() {
     phase = 'catalog'; busy = true; at = state.busyAt || now;
     text = `正在抓取频道目录第 ${state.cat?.page || 1} 页…`;
     detail = catalogBootTries ? `已自动重试 ${catalogBootTries}/${CATALOG_RETRY_MAX} 次，不用点刷新` : '通过工具箱桥读取原站，验证期会自动重试';
+    if (state.catBatchBusy) detail = `本批 ${state.catBatch?.done || 0}/${CAT_BATCH_PAGES} 页 · ${detail}；滚过 ${CAT_BATCH_TRIGGER_PAGES} 页再拉下一批`;
   } else if (state.cache && Number(state.cache.total) > Number(state.cache.done || 0)) {
     phase = 'cache'; busy = true; at = state.cacheAt || now;
     done = Number(state.cache.done) || 0; total = Number(state.cache.total) || 0;
     text = `正在后台缓冲${state.cache.label || '本集'}分片`;
     detail = `${done}/${total} 片 · ${Math.round((Number(state.cache.bytes) || 0) / 1024 / 1024)} MB`;
+  } else if (state.uiNote && now - (state.uiNoteAt || 0) < 4000) {
+    phase = 'notice'; at = state.uiNoteAt || now;
+    text = state.uiNote;
+    detail = '短提示已并入本状态条，下方不再弹横条';
   } else if (playCtx) {
     phase = 'playing'; at = playCtx.startedAt || now;
     text = `正在播放 ${playCtx.item?.title || ''} · 第${playCtx.number}集 · ${playCtx.ep?.source || playCtx.ep?.sid || '默认'}线`;
@@ -484,11 +490,12 @@ async function copyLog() {
 
 function toast(msg) {
   logEvent('ui', msg);
-  const el = $('#toast');
-  el.textContent = msg;
-  el.classList.remove('hidden');
+  // 下方那条会闪一下就没的横条已删除：短提示统一并入顶部状态条，不再有第二个状态条。
+  state.uiNote = String(msg || '');
+  state.uiNoteAt = Date.now();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+  toastTimer = setTimeout(() => { state.uiNote = ''; renderActivity(); }, 4000);
+  renderActivity();
 }
 
 function esc(s) {
@@ -516,6 +523,15 @@ function mapLimit(items, limit, fn) {
 }
 
 // 主清单里的 BANDWIDTH / RESOLUTION 是现成的画质线索，用来给线路排优先级。
+// 媒体清单通常没有 BANDWIDTH/RESOLUTION：用 #EXTINF 时长与分片 Content-Length 估带宽，
+// 让「通过验证」的线路也有画质线索可显示，而不是一律写画质未验证。
+function segmentBitrateHint(text, length) {
+  const dur = Number(/#EXTINF:\s*([0-9.]+)/i.exec(String(text || ''))?.[1] || 0);
+  const bytes = Number(length) || 0;
+  if (!(dur > 0) || !(bytes > 0)) return 0;
+  const bw = Math.round(bytes * 8 / dur);
+  return bw >= 100000 && bw <= 50000000 ? bw : 0;
+}
 function playlistQuality(text) {
   const inf = /#EXT-X-STREAM-INF:[^\n]*/i.exec(String(text || ''));
   if (!inf) return { bandwidth: 0, height: 0 };
@@ -649,6 +665,28 @@ async function ensureSW() {
 }
 
 /* ── 分片预缓冲：按集顺序缓存 m3u8 分片，本集缓存完自动接下一集 ── */
+/* 播放、探活、预缓冲与下载必须用同一个地址口径：SW 接管时走 __vtb__/asset，
+   没接管（浏览器验证/首装）时用播放器真正在播的直连地址，否则会撞 Pages 404，
+   看起来就是「缓存没缓到东西、下载影片也没反应」。 */
+async function mediaSource(stream, href = '') {
+  if (!stream?.url) return '';
+  const viaSW = settings.playProxy && await ensureSW();
+  return viaSW ? assetUrl(stream.url, stream.referer || href) : stream.url;
+}
+/* 直连分片可能被页面 CORS 拦下：先直取，再走与播放代理同款的公共代理模板取二进制。 */
+async function segmentResponse(url, referer = '') {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    if (r.ok) return r;
+  } catch { /* 继续试代理通道 */ }
+  for (const tpl of (typeof templates === 'function' ? templates() : [])) {
+    try {
+      const r = await fetch(proxyHref(url, tpl, referer), { signal: AbortSignal.timeout(20000) });
+      if (r.ok) return r;
+    } catch { /* 下一个模板 */ }
+  }
+  throw new Error(`分片取不到：${url}`);
+}
 function cacheLabel(c) {
   if (!settings.cacheMB) return '分片预缓冲：关（在「代理设置」里开启）';
   if (!c) return `预缓冲 · 上限 ${settings.cacheMB} MB · 等待本集清单`;
@@ -746,7 +784,7 @@ function startSegmentCache(plan) {
   const gen = playCtx?.gen;
   state.cache = null; state.cacheAt = 0;
   renderCacheMeter();
-  if (!settings.cacheMB || !settings.playProxy || !plan?.best || plan.best.type !== 'm3u8'
+  if (!settings.cacheMB || !plan?.best || plan.best.type !== 'm3u8'
       || typeof caches === 'undefined') return;
   const token = ++cacheToken;
   runSegmentCache(plan, gen, token).catch((err) => console.warn('分片预缓冲失败：', err.message));
@@ -762,13 +800,9 @@ async function runSegmentCache(plan, gen, token) {
   const label = () => plan.ep.label || `第${plan.ep.ep}集`;
   const epKey = cacheEpisodeKey(plan.item, plan.ep);
   const withKey = (c) => ({ ...c, key: epKey, urls, src, complete: false });
-  const src = assetUrl(plan.best.url, plan.best.referer || plan.ep.href);
-  // SW 没接管时 __vtb__/asset 是 404；别把预缓冲的失败日志和 404 写进缓存判断。
-  if (!await ensureSW()) {
-    state.cache = { key: epKey, urls: [], complete: false, label: label(), done: 0, total: 0,
-      bytes: usage.bytes, budget, note: 'Service Worker 未接管，跳过预缓冲' };
-    renderCacheMeter(); return;
-  }
+  const src = await mediaSource(plan.best, plan.ep.href);
+  if (!alive()) return;
+  // SW 没接管时改用直连地址（播放器本来就在用），不再跳过预缓冲。
   let urls;
   try { urls = await segmentUrls(src); } catch (err) {
     state.cache = withKey({ label: label(), done: 0, total: 0, bytes: usage.bytes, budget, note: `清单读取失败：${err.message}` });
@@ -793,10 +827,11 @@ async function runSegmentCache(plan, gen, token) {
     renderCacheMeter(); renderActivity();
   };
   const out = await cacheSegments(urls, { cache, budget, startIndex: start, usedBytes: usage.bytes,
-    concurrency: 2, onProgress: progress, shouldStop: () => !alive() });
+    concurrency: 2, fetchImpl: (u) => segmentResponse(u, plan.best.referer || plan.ep.href),
+    onProgress: progress, shouldStop: () => !alive() });
   if (!alive()) return;
   const firstDone = !out.stopped && !out.failed && out.done >= out.total;
-  state.cache = { key: epKey, urls, complete: firstDone, label: label(), done: out.done, total: out.total,
+  state.cache = { key: epKey, urls, src, complete: firstDone, label: label(), done: out.done, total: out.total,
     bytes: out.bytes, budget,
     note: out.stopped ? '已达上限' : out.failed ? `本集完（${out.failed} 片失败）` : '本集已缓冲完' };
   logEvent('cache', `${label()} ${state.cache.note} · ${out.done}/${out.total} 片 · ${Math.round(out.bytes / 1024 / 1024)} MB`,
@@ -812,21 +847,23 @@ async function runSegmentCache(plan, gen, token) {
   if (!alive() || !nextPlan?.best) return;
   if (!state.nextPlan || state.nextPlan.ep.ep !== next.ep) {
     state.nextPlan = nextPlan;
-    warmNext(nextPlan); // 片头也有一小段即时缓冲，衔接时不黑屏
+    await warmNext(nextPlan); // 片头也有一小段即时缓冲，衔接时不黑屏
     $('#btn-next-ep').classList.add('ready');
   }
+  const nextSrc = await mediaSource(nextPlan.best, nextPlan.ep.href);
   let nextUrls;
-  try { nextUrls = await segmentUrls(assetUrl(nextPlan.best.url, nextPlan.best.referer || nextPlan.ep.href)); }
+  try { nextUrls = await segmentUrls(nextSrc); }
   catch { return; }
   if (!alive() || !nextUrls.length) return;
   const used = await cacheUsage(cache);
   if (!alive() || used.bytes >= budget) return;
   const nextLabel = nextPlan.ep.label || `第${nextPlan.ep.ep}集`;
   const nextKey = cacheEpisodeKey(plan.item, nextPlan.ep);
-  const withNext = (c) => ({ ...c, key: nextKey, urls: nextUrls, complete: false });
+  const withNext = (c) => ({ ...c, key: nextKey, urls: nextUrls, src: nextSrc, complete: false });
   state.cache = withNext({ label: nextLabel, done: 0, total: nextUrls.length, bytes: used.bytes, budget, note: '下一集' });
   renderCacheMeter();
   const nextOut = await cacheSegments(nextUrls, { cache, budget, usedBytes: used.bytes, concurrency: 2,
+    fetchImpl: (u) => segmentResponse(u, nextPlan.best.referer || nextPlan.ep.href),
     onProgress: (p) => {
       if (!alive()) return;
       state.cache = withNext({ ...state.cache, ...p, label: nextLabel, budget, note: '下一集' });
@@ -834,7 +871,7 @@ async function runSegmentCache(plan, gen, token) {
     }, shouldStop: () => !alive() });
   if (!alive()) return;
   const nextDone = !nextOut.stopped && !nextOut.failed && nextOut.done >= nextOut.total;
-  state.cache = { key: nextKey, urls: nextUrls, complete: nextDone,
+  state.cache = { key: nextKey, urls: nextUrls, src: nextSrc, complete: nextDone,
     label: nextLabel, done: nextOut.done, total: nextOut.total, bytes: nextOut.bytes,
     budget, note: nextOut.stopped ? '已达上限' : nextOut.failed ? `下一集完（${nextOut.failed} 片失败）` : '下一集已缓冲完' };
   logEvent('cache', `${nextLabel} ${state.cache.note} · ${nextOut.done}/${nextOut.total} 片 · ${Math.round(nextOut.bytes / 1024 / 1024)} MB`,
@@ -921,8 +958,61 @@ function restartCatalog() {
   if (state.view !== 'catalog' || state.cards.length || state.busy) return false;
   const url = buildListUrl({ ...state.cat, page: state.cat.page });
   htmlPending.delete(`${url}|${GQC_ORIGIN}/`);
-  loadCatalog();
+  loadCatalogBatch(true);
   return true;
+}
+
+/* ── 发现页批量翻页：进场一次加载 10 页；滚过本批 5 页后再加载下一批 10 页 ──
+   以前滚动哨兵每触发一次只追加 1 页；现在用本批新增内容的高度算「5 页」位置，
+   批次进度写进顶部状态条，桥抖动/空页也不会把无限翻页卡死。 */
+const CAT_BATCH_PAGES = 10;
+const CAT_BATCH_TRIGGER_PAGES = 5;
+function catalogBatchThreshold() {
+  const b = state.catBatch;
+  if (!b || !(b.span > 0)) return 0;
+  return b.base + b.span * (CAT_BATCH_TRIGGER_PAGES / Math.max(1, b.pages));
+}
+function maybeLoadNextBatch() {
+  if (state.view !== 'catalog' || state.catEnd || state.busy || state.catBatchBusy) return false;
+  const threshold = catalogBatchThreshold();
+  if (!threshold) return false;
+  const y = (Number(window.scrollY) || 0) + (Number(window.innerHeight) || 0);
+  if (y < threshold) return false;
+  loadCatalogBatch(false);
+  return true;
+}
+async function loadCatalogBatch(first = false) {
+  if (state.catBatchBusy || state.busy) return;
+  const base = Number(document.documentElement?.scrollHeight) || 0;
+  const startPage = first ? Number(state.cat.page || 1)
+    : Number(state.pager?.current || state.cat.page || 1) + 1;
+  const batch = { at: Date.now(), done: 0, added: 0, total: CAT_BATCH_PAGES, pages: 1,
+    base, span: 0, startPage, auto: Number(state.catBatch?.auto) || 0 };
+  state.catBatch = batch; state.catBatchBusy = true;
+  try {
+    const step = (fn) => { const before = state.cards.length; return fn().then(() => {
+      batch.done++;
+      if (state.cards.length > before) batch.added++;
+      renderActivity();
+    }); };
+    if (first) await step(() => loadCatalog());
+    while (batch.done < CAT_BATCH_PAGES && !state.catEnd) {
+      const page = catalogNextPage();
+      if (!page || (state.catFailAt && Date.now() - state.catFailAt < 3000)) break;
+      await step(() => loadCatalog(true, page));
+    }
+  } finally {
+    batch.pages = Math.max(1, batch.added || batch.done);
+    batch.span = Math.max(0, (Number(document.documentElement?.scrollHeight) || 0) - base);
+    state.catBatchBusy = false;
+    renderActivity();
+    if (batch.added) { batch.auto = 0; logEvent('catalog', `已一次加载 ${batch.done} 页（第 ${batch.startPage} 页起）· 滚过 ${CAT_BATCH_TRIGGER_PAGES} 页再拉下一批 ${CAT_BATCH_PAGES} 页`); }
+    // 一批全空/桥抖动时不让用户干等：短暂退避后自动再拉一批，最多 3 次。
+    if (!state.catEnd && !batch.added && batch.auto < 3) {
+      batch.auto++;
+      setTimeout(() => { if (!state.catEnd && state.view === 'catalog') loadCatalogBatch(false); }, 400);
+    }
+  }
 }
 
 async function loadCatalog(append = false, forcedPage = 0) {
@@ -992,7 +1082,8 @@ async function loadCatalog(append = false, forcedPage = 0) {
     state.busy = false;
     render();
     renderActivity();
-    if (state.view === 'catalog') setSentinelHint(state.catEnd ? '已经到底啦' : '继续向下滚动，自动加载更多…');
+    if (state.view === 'catalog') setSentinelHint(state.catEnd ? '已经到底啦'
+      : `继续向下滚动，自动加载更多（滚过 ${CAT_BATCH_TRIGGER_PAGES} 页再加载 ${CAT_BATCH_PAGES} 页）…`);
   }
 }
 
@@ -1000,7 +1091,7 @@ function changeFilter(key, value) {
   if (key === 'page') state.cat.page = Math.max(1, parseInt(value, 10) || 1);
   else { state.cat[key] = value; state.cat.page = 1; }
   saveFilter();
-  loadCatalog();
+  loadCatalogBatch(true);
 }
 
 function renderCatalog() {
@@ -1236,6 +1327,9 @@ function onSentinel(entries) {
   state.moreTimer = setTimeout(() => {
     state.moreTimer = null;
     if (state.view === 'catalog') {
+      if (state.catBatchBusy) return;
+      if (maybeLoadNextBatch()) return;
+      if (state.catBatch) { loadCatalogBatch(false); return; }
       const page = catalogNextPage();
       if (!state.busy && !state.catEnd && page && Date.now() - (state.catFailAt || 0) > 3000) loadCatalog(true, page);
     } else if (state.limit < filtered().length) {
@@ -1250,9 +1344,12 @@ function initInfiniteScroll() {
     new IntersectionObserver(onSentinel, { rootMargin: '800px 0px' }).observe(sentinel);
   }
   // 观察器只在「进入/离开」时触发；再加一个滚动兜底，卡片被屏蔽或高度不变时也能继续翻页。
-  window.addEventListener('scroll', () => onSentinel([{ isIntersecting:
-    window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 800 }]), { passive: true });
-  setSentinelHint('继续向下滚动，自动加载更多…');
+  window.addEventListener('scroll', () => {
+    if (state.view === 'catalog') maybeLoadNextBatch();
+    onSentinel([{ isIntersecting:
+      window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 800 }]);
+  }, { passive: true });
+  setSentinelHint(`继续向下滚动，自动加载更多（滚过 ${CAT_BATCH_TRIGGER_PAGES} 页再加载 ${CAT_BATCH_PAGES} 页）…`);
 }
 
 function switchView(view) {
@@ -1262,7 +1359,7 @@ function switchView(view) {
   $('#catalog-bar').classList.toggle('hidden', view !== 'catalog');
   $('#library-bar').classList.toggle('hidden', view !== 'library');
   render();
-  if (view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
+  if (view === 'catalog' && !state.cards.length && !state.busy) loadCatalogBatch(true);
 }
 
 // ── 详情 / 选集 / 播放 ──────────────────────────────────────────────────────
@@ -1514,7 +1611,9 @@ async function probeStream(stream, href) {
       try { seg = new URL(next, seg).href; } catch { return { cls: 'bad', label: '嵌套分片地址无效' }; }
       continue;
     }
-    return { cls: 'ok', label: '可用', detail: `${res.status} · ${Date.now() - started}ms`, ...playlistQuality(text) };
+    const q = playlistQuality(text);
+    return { cls: 'ok', label: '可用', detail: `${res.status} · ${Date.now() - started}ms`,
+      height: q.height, bandwidth: q.bandwidth || segmentBitrateHint(text, r2.headers?.get?.('content-length')) };
   }
   return { cls: 'bad', label: '分片探测未收敛' };
 }
@@ -1717,9 +1816,11 @@ function lineIntro(name, item, ep) {
   const played = p.played === true; // 这一条线路已经在真实 <video> 里起播过
   const height = Number(p.height) || 0, bw = Number(p.bandwidth) || 0;
   const ms = Number(p.ms) || 0, startMs = Number(p.startMs) || 0;
+  // 探活通过 / 真实起播过，却没从清单读到分辨率时，不要写「画质未验证」自相矛盾。
+  const tested = played || Number(p.ms) > 0 || p.probed === true;
   const quality = height ? `${height}p${bw ? `（${Math.round(bw / 100000) / 10} Mbps）` : ''}`
     : bw ? `${Math.round(bw / 100000) / 10} Mbps`
-      : played ? '画质未读到（已实测可播）' : '画质未验证';
+      : tested ? '画质未读到（清单没写分辨率）' : '画质未验证';
   const speed = ms ? `${ms} ms` : startMs ? `起播 ${startMs} ms（实测）`
     : played ? '已实测起播' : '未测速';
   const ads = p.ads === true ? '已标记画面广告（快进不了）' : '无广告标记';
@@ -1760,11 +1861,13 @@ function renderPlayerSources() {
   const cur = String(ep?.source || ep?.sid || state.source || '默认');
   const title = $('#plp-title');
   if (title) title.textContent = `换源 · ${names.length} 条线路`;
+  const count = $('#plp-count');
+  if (count) count.textContent = `已列出 ${names.length}/${names.length} 行`;
   box.replaceChildren();
   for (const name of names) {
     const info = lineIntro(name, item, ep);
     const row = document.createElement('div');
-    row.className = `plp-row${name === cur ? ' on' : ''}${info.ads ? ' ad-line' : ''}`;
+    row.className = `plp-row${name === cur ? ' on' : ''}${info.ads ? ' marked-line' : ''}`;
     const use = document.createElement('button');
     use.className = 'plp-use';
     use.title = `${info.full} · 点此播当前同一集（整条线路，不是单一一集）`;
@@ -1932,8 +2035,11 @@ async function measureLines(item, ep) {
     const okRate = Number.isFinite(Number(pref.okRate)) ? Number(pref.okRate) : 0.5;
     linePrefs[r.key] = {
       ...pref, name: r.name, ads: pref.ads === true,
-      ms: Number(r.ms) || 0, height: Number(r.height) || 0, bandwidth: Number(r.bandwidth) || 0,
-      okRate: Math.round((okRate * 0.7 + (r.cls === 'ok' ? 0.3 : 0)) * 1000) / 1000,
+      ms: Number(r.ms) || 0,
+      // 本轮探活没读到画质线索时保留上一轮的实测值，别把已有 608p 抹成「画质未验证」。
+      height: Number(r.height) || Number(pref.height) || 0,
+      bandwidth: Number(r.bandwidth) || Number(pref.bandwidth) || 0,
+      probed: true, okRate: Math.round((okRate * 0.7 + (r.cls === 'ok' ? 0.3 : 0)) * 1000) / 1000,
       at: Date.now(),
     };
   }
@@ -2258,7 +2364,7 @@ async function attachMedia(video, src, type, gen) {
   }
 }
 
-function play(item, ep, stream, plan = null, tried = new Set()) {
+async function play(item, ep, stream, plan = null, tried = new Set()) {
   if (!item || !ep || !stream) return;
   // 同一地址已被别的集播过就不能再用：换成本集尚未占用的一条，实在没有就停播并明说。
   const owner = streamOwners.get(streamOwnerKey(item, stream.url));
@@ -2293,7 +2399,9 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   video.addEventListener('timeupdate', onTimeUpdate);
   video.addEventListener('error', onVideoError);
   video.addEventListener('pause', saveProgress);
-  const src = settings.playProxy ? assetUrl(stream.url, stream.referer || ep.href) : stream.url;
+  const src = await mediaSource(stream, ep.href);
+  if (!playCtx || playCtx.gen !== playGen) return;
+  playCtx.src = src;
   state.nextFailed = 0;
   attachMedia(video, src, stream.type, playCtx.gen).catch((err) => playerHint(`起播失败：${err.message}`));
   clearInterval(progressTimer);
@@ -2421,7 +2529,7 @@ async function prefetchNext() {
   try {
     const plan = await resolveAndProbe(next, playCtx.item, { probe: false });
     if (!playCtx || playCtx.gen !== gen || !plan?.best) { state.nextFailed = Date.now(); return; }
-    warmNext(plan);
+    await warmNext(plan);
     state.nextPlan = plan;
     $('#btn-next-ep').classList.add('ready');
     playerHint(`下一集 ${plan.ep.label || `第${plan.ep.ep}集`} 已后台就绪`);
@@ -2431,9 +2539,9 @@ async function prefetchNext() {
   } finally { state.prefetching = false; }
 }
 
-function warmNext(plan) {
+async function warmNext(plan) {
   try {
-    const src = settings.playProxy ? assetUrl(plan.best.url, plan.best.referer || plan.ep.href) : plan.best.url;
+    const src = await mediaSource(plan.best, plan.ep.href);
     const hidden = document.createElement('video');
     hidden.preload = 'auto'; hidden.muted = true; hidden.playsInline = true;
     hidden.style.display = 'none';
@@ -2646,7 +2754,7 @@ $('#tab-library').addEventListener('click', () => switchView('library'));
 for (const key of ['channel', 'sort', 'type', 'region', 'year']) {
   $(`#cat-${key}`).addEventListener('change', (e) => changeFilter(key, e.target.value));
 }
-$('#cat-reload').addEventListener('click', () => loadCatalog());
+$('#cat-reload').addEventListener('click', () => loadCatalogBatch(true));
 $('#btn-block-preview').addEventListener('click', () => {
   state.blockPreview = !state.blockPreview;
   const btn = $('#btn-block-preview');
@@ -3115,14 +3223,15 @@ async function downloadCachedVideo() {
   const epKey = cacheEpisodeKey(ctx.item, ctx.ep);
   const track = state.cacheTracks?.get(epKey);
   const manifest = (state.cache?.key === epKey && state.cache.src)
-    || track?.src || state.cache?.src || assetUrl(ctx.stream.url, ctx.stream.referer || ctx.ep.href);
+    || track?.src || playCtx?.src || (state.cache?.key === epKey ? state.cache?.src : '')
+    || await mediaSource(ctx.stream, ctx.ep.href);
   let urls = Array.isArray(track?.urls) ? track.urls.slice()
     : (state.cache?.key === epKey && Array.isArray(state.cache.urls) ? state.cache.urls.slice() : []);
   if (!urls.length) {
     try { urls = await segmentUrls(manifest); }
     catch (err) { return toast(`读不到本集分片清单：${err.message}`); }
   }
-  if (!urls.length) return toast('本集还没有可下载的分片（预缓冲关闭或还没开始）');
+  if (!urls.length) return toast('本集还没有可下载的分片（清单没读到分片，或影片不是 m3u8）');
   // fMP4 的 #EXT-X-MAP 初始化分片不在普通分片行里，下载时要补上文件头，否则剪出来不能播。
   const initUrl = await playlistInitUrl(manifest);
   if (initUrl && !urls.includes(initUrl)) urls = [initUrl, ...urls];
@@ -3136,7 +3245,9 @@ async function downloadCachedVideo() {
       let res = cache ? await cache.match(urls[i]).catch(() => null) : null;
       if (res) cached++;
       if (!res?.ok) {
-        try { res = await fetch(urls[i], { signal: AbortSignal.timeout(20000) }); } catch { res = null; }
+        try { res = await (typeof segmentResponse === 'function'
+          ? segmentResponse(urls[i], ctx.stream.referer || ctx.ep.href)
+          : fetch(urls[i], { signal: AbortSignal.timeout(20000) })); } catch { res = null; }
       }
       const buf = res?.ok ? await res.arrayBuffer().catch(() => null) : null;
       if (buf?.byteLength) { parts.push(new Uint8Array(buf)); bytes += buf.byteLength; }
