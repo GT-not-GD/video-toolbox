@@ -133,11 +133,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 /* 换源独立面板：每条线路一行完整信息，可竖向滚动看全部，不再横排挤成省略号 */
 .player-lines-panel { position: absolute; top: 56px; right: 12px; bottom: 58px; z-index: 6; width: min(380px, 78%); display: flex; flex-direction: column; gap: 8px; padding: 10px; background: rgba(14,18,26,.96); border: 1px solid var(--line); border-radius: 9px; }
 #modal-player.cinema .player-lines-panel { top: 64px; }
-.plp-head { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; font-size: 13px; }
+.plp-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; font-size: 13px; }
+.plp-test { flex: 1 1 auto; min-width: 0; padding: 4px 9px; min-height: 26px; font-size: 11px; white-space: nowrap; }
+.plp-test:disabled { opacity: .6; cursor: wait; }
 .plp-close { padding: 2px 8px; font-size: 16px; line-height: 1.2; color: var(--dim); }
 #player-lines-panel .pe-line-info { flex: 0 0 auto; font-size: 11px; color: var(--dim); white-space: normal; line-height: 1.35; max-height: 2.8em; overflow: hidden; }
-#player-lines-panel .pe-ads { align-self: flex-start; flex: 0 0 auto; padding: 4px 9px; min-height: 26px; font-size: 11px; color: var(--dim); }
-#player-lines-panel .pe-ads.on { border-color: #e0a24a; color: #e0a24a; }
 .plp-list { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .plp-row { flex: 0 0 auto; display: flex; align-items: stretch; gap: 6px; }
 .plp-use { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 7px 9px; text-align: left; }
@@ -173,7 +173,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .player-controls #seek { flex: 1 1 auto; min-width: 60px; }
 .player-controls #volume { flex: 0 0 auto; width: 84px; }
 .player-controls .time { flex: 0 0 auto; font-size: 11px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.player-controls .line-label { flex: 0 0 auto; font-size: 11px; color: var(--accent2); white-space: nowrap; padding: 2px 7px; border: 1px solid #2c4f78; border-radius: 5px; }
 .player-tools #btn-line-ads.on { opacity: 1; color: var(--danger); border-color: #6b3030; background: rgba(40,16,16,.75); }
 .player-tools { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
 .player-tools button.tool { width: 24px; height: 24px; padding: 3px; display: flex; align-items: center; justify-content: center; line-height: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(8,10,14,.46); color: #e7ecf4; opacity: .62; }
@@ -239,5 +238,4 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
   .player-controls { gap: 5px; padding: 7px 8px; }
   .player-controls #volume { width: 56px; }
   .player-controls #seek { min-width: 40px; }
-  .player-controls .line-label { display: none; }
 }

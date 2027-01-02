@@ -159,7 +159,8 @@ assert.match(app, /播放地址属于别的影片/);
 assert.match(app, /episodes: detailEpisodes\(\{ siteId: parsed\.id/);
 assert.match(html, /id="player-lines-panel" class="player-lines-panel hidden">/);
 assert.match(app, /function togglePlayerLines\(force = null\)/);
-assert.match(app, /\$\('#player-line'\)\.addEventListener\('click', \(\) => togglePlayerLines\(\)\)/);
+assert.doesNotMatch(app, /\$\('#player-line'\)\.addEventListener/, '蓝色线路徽标不再绑定换源');
+assert.match(app, /\$\('#btn-player-line-test'\)\.addEventListener/, '换源面板内测试全部线路');
 assert.match(app, /\$\('#btn-player-lines'\)\.addEventListener\('click', \(\) => togglePlayerLines\(\)\)/);
 assert.match(css, /\.plp-list \{[^}]*overflow-y: auto/);
 

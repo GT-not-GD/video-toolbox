@@ -185,12 +185,12 @@ ctx.state.detail = item;
 ctx.playCtx = { ep: eps[0], item, number: 1 };
 // 前面第 3 步已把 GX 整条线路标记为有广告，徽标要同步反映。
 ctx.syncLineBadge();
-assert.equal($('#player-line').textContent, '线路 GX · 有广告');
+assert.equal($('#player-line').textContent, '', '蓝色线路徽标已删，不再写文案');
 assert.equal($('#btn-line-ads').classList.contains('on'), true);
 assert.match($('#btn-line-ads').title, /整条线路/);
 vm.runInContext("linePrefs['7:GX'].ads = false;", ctx);
 ctx.syncLineBadge();
-assert.equal($('#player-line').textContent, '线路 GX');
+assert.equal($('#player-line').textContent, '');
 assert.match($('#btn-line-ads').title, /整条线路/);
 
 // 5. 源测试要合理：10 条线路全测到，更好的第 7 条胜出；有广告的线路硬排除；

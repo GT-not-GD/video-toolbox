@@ -977,21 +977,46 @@ function renderLibrary() {
   }
 }
 
+// 卡片「继续观看」用的是 store.continueEntries()：把脚本/云端同步来的
+// overlays.progress 与 item.progress 按归一化片名合并，取时间戳较新的一条。
+// 详情棋盘以前只看 item.progress 和上次残留的 state.episode，于是「卡片第12集、进去高亮第5集」。
+// 这里用同样的键与较新规则取同一份进度，供详情高亮、续播位置、选路与自动重试用。
+function effectiveProgress(item) {
+  if (!item) return null;
+  const key = item.key || makeKey(item.title);
+  const local = item.progress || null;
+  const remote = (store.data.overlays.progress || []).find((x) => x && x.key === key) || null;
+  const x = remote && (!local || (remote.updatedAt || 0) > (local.updatedAt || 0)) ? remote : local;
+  if (!x) return null;
+  return {
+    ep: Math.max(1, parseInt(x.ep, 10) || 1),
+    pos: Math.max(0, Number(x.pos) || 0),
+    dur: Math.max(0, Number(x.dur) || 0),
+    updatedAt: x.updatedAt || 0,
+  };
+}
+// 详情/播放器要选中的那一集：优先当前线路上的这一集，其次同集号的其它线路，最后第 1 集。
+function progressEpisode(item, progress = effectiveProgress(item)) {
+  const eps = detailEpisodes(item);
+  if (!progress) return eps[0] || null;
+  return eps.find((e) => e.ep === progress.ep && (e.source || '默认') === (state.source || '默认'))
+    || eps.find((e) => e.ep === progress.ep) || eps[0] || null;
+}
+
 // 继续观看只落在卡片上：片库条目走站内选集，纯观看记录按站点编号在站内起播。
 function resumeEntry(x, item) {
   const it = item || x.item;
   if (it) {
-    // 卡片用的是同步过来的观看记录，详情棋盘用的是 item.progress：两份不一致就会
-    // 「卡片写第12集、进去高亮第5集」。续播前按记录对齐，再选中那一集。
-    const epNo = Number(x?.ep) || 0;
-    if (epNo > 0 && it.progress) {
-      it.progress = { ...it.progress, ep: epNo, pos: Number(x.pos) || 0,
-        dur: Number(x.dur) || 0, updatedAt: x.updatedAt || Date.now() };
-    }
-    const ep = (it.episodes || []).find((e) => e.ep === epNo) || it.episodes?.[0];
-    if (ep) state.episode = ep;
+    // 以卡片「继续观看」用的那条记录为准（ep/pos/dur），详情与播放器都对齐到同一集。
+    const p = { ep: Math.max(1, Number(x.ep) || 1), pos: Number(x.pos) || 0,
+      dur: Number(x.dur) || 0, updatedAt: x.updatedAt || 0 };
     openDetail(it.id);
-    if (ep) setTimeout(() => loadEpisode(ep), 60);
+    const ep = progressEpisode(it, p);
+    if (ep) {
+      state.episode = ep;
+      renderEpisodes(); renderPlayerEpisodes();
+      setTimeout(() => loadEpisode(ep), 60);
+    }
   } else if (/^\d{1,32}$/.test(String(x.siteId || ''))) {
     openContinue(x);
   } else toast('这条观看记录没有站点编号，无法续播');
@@ -1136,7 +1161,6 @@ function openDetailItem(item, isLib) {
   const sameItem = state.detail?.id === item.id;
   state.detail = item;
   state.detailIsLib = isLib;
-  state.episode = sameItem ? state.episode : null;
   document.querySelectorAll('.lib-only').forEach((n) => { n.hidden = !isLib; });
   $('#btn-add-library').classList.toggle('hidden', isLib);
   $('#detail-title').textContent = item.title;
@@ -1154,6 +1178,9 @@ function openDetailItem(item, isLib) {
   logEvent('parse', `详情 ${item.title} · ${episodeStats(item).episodes} 集 / ${episodeStats(item).links} 个链接 · ${episodeStats(item).sources} 条线路`);
   syncDiagnostics(); epStatus('');
   if (!sameItem) state.source = '';
+  // 卡片与详情必须落在同一集：以卡片「继续观看」的同一份进度重新选集，
+  // 不沿用上次打开别集时残留的 state.episode。
+  state.episode = progressEpisode(item);
   renderEpisodes();
   renderPlayerEpisodes();
   modal('#modal-detail', true);
@@ -1171,6 +1198,8 @@ function renderEpisodes() {
     state.source = b.dataset.source; renderEpisodes();
   }));
   const eps = epsAll.filter((e) => (e.source || '默认') === state.source);
+  const prog = effectiveProgress(item);
+  const curEp = state.episode?.ep || prog?.ep || 1;
   const st = episodeStats(item);
   $('#ep-count').textContent = `${eps.length} 集`;
   $('#ep-count').title = `本线路 ${eps.length} 集 · 全片 ${st.episodes} 集 / ${st.links} 个链接`;
@@ -1180,8 +1209,8 @@ function renderEpisodes() {
     const btn = document.createElement('button');
     btn.textContent = ep.label || `第${ep.ep}集`;
     btn.title = ep.href;
-    if (ep.ep < (item.progress?.ep || 1)) btn.classList.add('watched');
-    if (ep.href === state.episode?.href || (!state.episode && ep.ep === (item.progress?.ep || 1))) btn.classList.add('current');
+    if (ep.ep < (prog?.ep || 1)) btn.classList.add('watched');
+    if (ep.ep === curEp) btn.classList.add('current');
     btn.addEventListener('click', () => loadEpisode(ep));
     box.appendChild(btn);
   }
@@ -1238,7 +1267,6 @@ function renderPlayerEpisodes() {
   const fixed = [...(box.querySelectorAll?.('.pe-fixed') || [])];
   box.replaceChildren(head, ...fixed);
   renderPlayerSources();
-  syncPlayerAdsButton();
   for (const e of seq) {
     const b = document.createElement('button');
     b.textContent = e.label || `第${e.ep}集`;
@@ -1484,23 +1512,19 @@ async function resolveEpisode(item, href) {
 // 量测耗时与画质，再自动选一条当后续播放/下一集/预取的统一线路。
 // 控制条自动隐藏：进场/鼠标移动时由这里唤醒（vm 里是空实现）。
 let wakeControls = () => {};
-// 播放器里随时能看到自动选的是哪条线路，以及它有没有被标记为「整条线路有广告」。
+// 控制条上的广告按钮要跟着当前线路与「整条线路有广告」标记走；换源在独立面板里。
 function syncLineBadge() {
   const ep = playCtx?.ep || state.episode;
   const item = playCtx?.item || state.detail;
   const name = String(ep?.source || ep?.sid || '默认');
   const key = lineKey(item, ep);
   const ads = !!linePrefs[key]?.ads;
-  const label = $('#player-line'), btn = $('#btn-line-ads');
-  label.textContent = `线路 ${name}${ads ? ' · 有广告' : ''}`;
-  label.title = `当前播放线路 ${name}${ads ? '（已标记有广告，整条线路低优先度）' : ''} · 点此换源`;
-  label.setAttribute('aria-label', `换源：当前 ${name} 线`);
+  const btn = $('#btn-line-ads');
   btn.classList.toggle('on', ads);
   btn.title = ads
     ? `取消 ${name} 线的广告标记（标记针对整条线路，不是单一一集）`
     : `把 ${name} 线标记为有广告（整条线路降为低优先度，不是单一一集）`;
   btn.setAttribute('aria-label', btn.title);
-  syncPlayerAdsButton();
 }
 // 换源与标记广告都在播放器内的独立面板：不用退出影片、不用回详情页，也不挤选集抽屉。
 // 每条线路给一行简短介绍：有没有被标记广告、验证到的分辨率/带宽、测速与成功率。
@@ -1619,21 +1643,6 @@ async function switchPlayerSource(name) {
   await loadEpisode(target);
   toast(`已换到 ${name} 线 · 同一集 ${ep.label || `第${ep.ep}集`}`);
 }
-function syncPlayerAdsButton() {
-  const ep = playCtx?.ep || state.episode;
-  const item = playCtx?.item || state.detail;
-  const btn = $('#btn-player-ads');
-  if (!btn) return;
-  const name = String(ep?.source || ep?.sid || '默认');
-  const ads = !!linePrefs[lineKey(item, ep)]?.ads;
-  btn.classList.toggle('on', ads);
-  btn.textContent = ads ? `取消 ${name} 线的广告标记` : `标记 ${name} 线有广告（整条线路）`;
-  btn.title = ads
-    ? `取消 ${name} 线的广告标记（针对整条线路，不是单一一集）`
-    : `把 ${name} 线标记为有广告（整条线路低优先度，不是单一一集）`;
-  btn.setAttribute('aria-label', btn.title);
-}
-
 const LINE_PREFS_KEY = 'vtb_line_prefs_v1';
 const LINE_LIMIT = 16; // 站方常见 6–12 条线路：全部要测，别再只测前 4 条就下结论
 const LINE_RETEST_MS = 30000; // 有线路「本次没测到」时，验证完成后允许重测的冷却
@@ -2043,7 +2052,8 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   stopPlayback();
   const number = Math.max(1, parseInt(ep.ep, 10) || 1);
   tried = new Set(tried); tried.add(stream.url);
-  const saved = item.progress?.ep === number && item.progress?.dur > 0 ? item.progress.pos : 0;
+  const prog = effectiveProgress(item);
+  const saved = prog?.ep === number && prog?.dur > 0 ? prog.pos : 0;
   playCtx = { item, ep, number, href: ep.href, stream, plan, tried, saved, gen: ++playGen };
   state.episode = ep;
   state.source = ep.source || state.source;
@@ -2273,7 +2283,6 @@ async function toggleLineAds() {
   await setLineAds(name, ads);
 }
 $('#btn-line-ads').addEventListener('click', () => toggleLineAds());
-$('#btn-player-ads').addEventListener('click', () => toggleLineAds());
 $('#btn-log-export').addEventListener('click', () => downloadLog());
 $('#btn-log-copy').addEventListener('click', () => copyLog());
 $('#btn-log-clear').addEventListener('click', () => {
@@ -2293,10 +2302,36 @@ $('#btn-line-auto').addEventListener('click', () => {
 $('#btn-line-test').addEventListener('click', async () => {
   const item = state.detail;
   if (!item || state.lineBusy) return;
-  const ep = state.episode || findEpisode(item, { ep: item.progress?.ep || 1, source: state.source }) || item.episodes?.[0];
+  const ep = state.episode || progressEpisode(item);
   const btn = $('#btn-line-test');
   btn.disabled = true;
   try { await pickBestLine(item, ep); } finally { btn.disabled = false; }
+});
+
+// 换源面板里直接测全部线路：画质/速度/成功率/广告标记写回每行简介，不用退回详情页。
+$('#btn-player-line-test').addEventListener('click', async () => {
+  const item = playCtx?.item || state.detail;
+  const ep = playCtx?.ep || state.episode;
+  if (!item || !ep) return toast('先播放一集，再测试线路');
+  const btn = $('#btn-player-line-test');
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '测试中…';
+  try {
+    const names = playerLineNames();
+    logEvent('line', `换源面板测试全部 ${names.length} 条线路 · ${ep.label || `第${ep.ep}集`}`);
+    let winner = '';
+    if (state.lineBusy) {
+      // 后台正好在测就等它收尾再刷新面板，别同时打两轮桥请求。
+      for (let i = 0; i < 60 && state.lineBusy; i++) await new Promise((r) => setTimeout(r, 500));
+    } else {
+      winner = (await pickBestLine(item, ep))?.name || '';
+    }
+    renderPlayerSources(); syncLineBadge();
+    playerHint(winner
+      ? `已测完 ${names.length} 条线路，最佳 ${winner}（下一集起沿用）`
+      : `已测完 ${names.length} 条线路，本轮没有可自动选用的无广告线路`, 4200);
+    toast(winner ? `全部 ${names.length} 条线路已测，最佳 ${winner}` : `全部 ${names.length} 条线路已测，暂无更好的线路`);
+  } finally { btn.disabled = false; btn.textContent = label; }
 });
 
 $('#tab-catalog').addEventListener('click', () => switchView('catalog'));
@@ -2601,7 +2636,6 @@ bindScrollbarHints();
 $('#btn-fullscreen').addEventListener('click', toggleCinema);
 $('#btn-next-ep').addEventListener('click', () => playNext());
 $('#btn-player-episodes').addEventListener('click', () => togglePlayerEpisodes());
-$('#player-line').addEventListener('click', () => togglePlayerLines());
 $('#btn-player-lines').addEventListener('click', () => togglePlayerLines());
 $('#plp-close').addEventListener('click', () => togglePlayerLines(false));
 

@@ -238,7 +238,9 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /playlistQuality\(text\)/);
   // 播放器内广告标记、线路显示、控制条自动隐藏、滚动条美化与标签删除。
   assert.match(html, /id="btn-line-ads"/);
-  assert.match(html, /id="player-line"/);
+  assert.doesNotMatch(html, /id="player-line"/, '控制条蓝色线路徽标已删除');
+  assert.doesNotMatch(html, /id="btn-player-ads"/, '换源面板顶部重复的广告按钮已删除');
+  assert.match(html, /id="btn-player-line-test"/, '换源面板内可直接测试所有源信息');
   assert.match(app, /function syncLineBadge/);
   assert.match(app, /整条线路降为低优先度，不是单一一集/);
   assert.match(app, /controls-hidden/);
