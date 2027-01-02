@@ -25,6 +25,7 @@ class HiddenBrowserBridge {
     this._queue = Promise.resolve();
     this._inFlightByUrl = new Map();
     this._cooldowns = new Map(); // origin -> { fails, until }
+    this._browserOrigins = new Set(); // 已确认需要隐藏浏览器环境(带 cookie/TLS 指纹)的 origin
     this._disposed = false;
     this._manualPending = false;
     this._currentOrigin = '';
@@ -154,10 +155,37 @@ class HiddenBrowserBridge {
     }
   }
 
+  async _inPageFetch(win, url) {
+    if (!win || win.isDestroyed()) return null;
+    try {
+      const cur = typeof win.webContents.getURL === 'function' ? win.webContents.getURL() : '';
+      if (!cur || new URL(cur).origin !== url.origin) return null;
+      const script = `(async () => {
+        try {
+          const r = await fetch(${JSON.stringify(url.href)}, { credentials: 'include' });
+          if (!r.ok) return '';
+          return await r.text();
+        } catch { return ''; }
+      })()`;
+      const html = await win.webContents.executeJavaScript(script, true);
+      const clipped = clipHtml(html);
+      return isReadyHtml(clipped) ? clipped : null;
+    } catch {
+      return null;
+    }
+  }
+
   async _loadInHiddenWindow(url, referer) {
     const win = this._ensureWorkerWindow();
     this._currentOrigin = url.origin;
-    this._emitStatus({ phase: 'verifying', origin: url.origin });
+
+    // 优先在已停留在同域名的隐藏窗口内用页面上下文 fetch，避免重载页面和反复弹「正在验证」
+    const fastHtml = await this._inPageFetch(win, url);
+    if (fastHtml) {
+      this._recordSuccess(url.origin);
+      this._browserOrigins.add(url.origin);
+      return { status: 200, text: fastHtml, via: 'hidden-fetch' };
+    }
 
     const loadOpts = {};
     if (referer) loadOpts.httpReferrer = String(referer).slice(0, config.MAX_URL_LENGTH);
@@ -187,12 +215,24 @@ class HiddenBrowserBridge {
       if (loadTimer) clearTimeout(loadTimer);
     }
 
+    // 先读一次 DOM：如果直接就绪就不发 verifying/ready 刷屏提示
+    const firstHtml = await this._readDom(win);
+    if (isReadyHtml(firstHtml)) {
+      this._recordSuccess(url.origin);
+      this._browserOrigins.add(url.origin);
+      return { status: 200, text: firstHtml, via: 'hidden-dom' };
+    }
+
+    // 确实命中安全验证页时，才通知前端进入 verifying 状态
+    this._emitStatus({ phase: 'verifying', origin: url.origin });
+
     // 第一阶段：静默等待页面自动通过安全检查（用户完全不可见）
     const silentDeadline = Date.now() + config.SILENT_VERIFY_WAIT_MS;
     while (Date.now() < silentDeadline && !this._disposed) {
       const html = await this._readDom(win);
       if (isReadyHtml(html)) {
         this._recordSuccess(url.origin);
+        this._browserOrigins.add(url.origin);
         this._emitStatus({ phase: 'ready', origin: url.origin });
         return { status: 200, text: html, via: 'hidden-dom' };
       }
@@ -229,6 +269,9 @@ class HiddenBrowserBridge {
     }
 
     this._manualPending = false;
+    if (this._disposed) {
+      throw new Error('后台抓取器已关闭');
+    }
     if (!win.isDestroyed()) win.hide();
     this._recordFailure(url.origin);
     this._emitStatus({ phase: 'failed', origin: url.origin, error: '等待验证超时或已取消' });
@@ -260,15 +303,18 @@ class HiddenBrowserBridge {
     }
 
     const task = (async () => {
-      const direct = await this._directFetch(url, referer);
-      if (direct.ok) {
-        this.cache.set(url.href, direct.text, kind);
-        this._recordSuccess(url.origin);
-        return { status: direct.status, text: direct.text, via: direct.via };
-      }
-
-      if (!direct.needsBrowser) {
-        throw new Error(direct.reason || '抓取失败');
+      // 若已知该 origin 需要浏览器环境，直接跳过注定 403 的直连，避免每页多等一次超时
+      if (!this._browserOrigins.has(url.origin)) {
+        const direct = await this._directFetch(url, referer);
+        if (direct.ok) {
+          this.cache.set(url.href, direct.text, kind);
+          this._recordSuccess(url.origin);
+          return { status: direct.status, text: direct.text, via: direct.via };
+        }
+        if (!direct.needsBrowser) {
+          throw new Error(direct.reason || '抓取失败');
+        }
+        this._browserOrigins.add(url.origin);
       }
 
       const waitMs = this._cooldownRemaining(url.origin);
@@ -282,9 +328,21 @@ class HiddenBrowserBridge {
         this._queue = this._queue.then(async () => {
           try {
             // 排队期间可能已经有前一个请求过完了验证，再试一次轻量的直连
-            const retryDirect = await this._directFetch(url, referer);
-            if (retryDirect.ok) {
-              resolve({ status: retryDirect.status, text: retryDirect.text, via: retryDirect.via });
+            if (this._disposed) {
+              reject(new Error('后台抓取器已关闭'));
+              return;
+            }
+            if (!this._browserOrigins.has(url.origin)) {
+              const retryDirect = await this._directFetch(url, referer);
+              if (retryDirect.ok) {
+                resolve({ status: retryDirect.status, text: retryDirect.text, via: retryDirect.via });
+                return;
+              }
+            }
+            // 排队期间若同域名刚失败进入冷却，直接放弃，避免并发请求逐个重开验证
+            const queueWaitMs = this._cooldownRemaining(url.origin);
+            if (queueWaitMs > 0) {
+              reject(new Error(`站点验证冷却中，请 ${Math.ceil(queueWaitMs / 1000)} 秒后再试`));
               return;
             }
             const loaded = await this._loadInHiddenWindow(url, referer);

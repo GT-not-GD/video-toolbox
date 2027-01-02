@@ -5,22 +5,28 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const config = require('./config');
 
+const FLUSH_DEBOUNCE_MS = 5000;
+
 /**
- * 轻量磁盘缓存（索引 + 单条 JSON 文件），重启后保留并按 TTL/容量自动淘汰。
+ * 轻量磁盘缓存（索引 + 单条 HTML 文件），重启后保留并按 TTL/容量自动淘汰。
+ * get() 命中只更新内存时间戳并节流落盘，避免每次读缓存同步 rewrite/rename 阻塞主进程。
  */
 class HtmlCache {
   /**
    * @param {string} cacheDir
-   * @param {{ maxEntries?: number, maxBytes?: number }} [opts]
+   * @param {{ maxEntries?: number, maxBytes?: number, flushDelayMs?: number }} [opts]
    */
   constructor(cacheDir, opts = {}) {
     this.cacheDir = cacheDir;
     this.indexPath = path.join(cacheDir, 'index.json');
     this.maxEntries = opts.maxEntries || config.CACHE_MAX_ENTRIES;
     this.maxBytes = opts.maxBytes || config.CACHE_MAX_BYTES;
+    this.flushDelayMs = typeof opts.flushDelayMs === 'number' ? opts.flushDelayMs : FLUSH_DEBOUNCE_MS;
     this.entries = {};
     this._totalBytes = 0;
     this._loaded = false;
+    this._dirty = false;
+    this._flushTimer = null;
   }
 
   _ensureDir() {
@@ -60,8 +66,6 @@ class HtmlCache {
     this._totalBytes = total;
   }
 
-  /* 索引是 tmp+rename 原子写，但条目文件先于索引落盘：断电会留下没有索引记录的
-     .html 孤儿。启动时按索清理，避免缓存目录无声膨胀。 */
   _cleanOrphans() {
     try {
       for (const name of fs.readdirSync(this.cacheDir)) {
@@ -73,11 +77,36 @@ class HtmlCache {
     } catch { /* 目录不可读就跳过，不影响启动 */ }
   }
 
+  _scheduleFlush() {
+    this._dirty = true;
+    if (this._flushTimer) return;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      this.flush();
+    }, this.flushDelayMs);
+    if (typeof this._flushTimer.unref === 'function') this._flushTimer.unref();
+  }
+
+  flush() {
+    if (this._flushTimer) {
+      clearTimeout(this._flushTimer);
+      this._flushTimer = null;
+    }
+    if (!this._dirty) return;
+    this._dirty = false;
+    this._saveIndex();
+  }
+
   _saveIndex() {
     this._ensureDir();
     const tmp = `${this.indexPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.entries), 'utf8');
-    fs.renameSync(tmp, this.indexPath);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(this.entries), 'utf8');
+      fs.renameSync(tmp, this.indexPath);
+    } catch {
+      // 磁盘临时锁（如杀软扫描）不打断主流程，下次写入重试
+      this._dirty = true;
+    }
   }
 
   _deleteKey(key) {
@@ -110,7 +139,7 @@ class HtmlCache {
     try {
       const html = fs.readFileSync(this._entryPath(key), 'utf8');
       meta.lastAccessAt = Date.now();
-      this._saveIndex(); // LRU 顺序要跨重启保留，否则淘汰的总是最新缓存
+      this._scheduleFlush();
       return html;
     } catch {
       this._deleteKey(key);
@@ -142,7 +171,7 @@ class HtmlCache {
     try {
       fs.writeFileSync(this._entryPath(key), text, 'utf8');
     } catch {
-      return; // 磁盘满/权限问题不该把已经抓到的页面变成抓取失败
+      return;
     }
     this.entries[key] = {
       url,
@@ -154,6 +183,7 @@ class HtmlCache {
     };
     this._totalBytes += bytes;
     this.prune();
+    this._dirty = false;
     this._saveIndex();
   }
 
@@ -178,6 +208,11 @@ class HtmlCache {
 
   clear() {
     this.load();
+    if (this._flushTimer) {
+      clearTimeout(this._flushTimer);
+      this._flushTimer = null;
+    }
+    this._dirty = false;
     for (const key of Object.keys(this.entries)) {
       this._deleteKey(key);
     }

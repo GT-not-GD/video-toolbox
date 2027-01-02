@@ -73,8 +73,17 @@ function ensureBanner() {
     'color:#fff',
     'font-size:12px',
   ].join(';');
-  btn.addEventListener('click', () => {
-    ipcRenderer.invoke('vtb:show-verify');
+  btn.addEventListener('click', async () => {
+    try {
+      const res = await ipcRenderer.invoke('vtb:show-verify');
+      if (!res || !res.shown) {
+        const txt = el.querySelector('#vtb-desktop-banner-text');
+        if (txt) txt.textContent = (res && res.reason) || '当前没有等待验证的窗口';
+        setTimeout(() => { el.style.display = 'none'; }, 1800);
+      }
+    } catch {
+      el.style.display = 'none';
+    }
   });
 
   const closeBtn = document.createElement('button');

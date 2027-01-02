@@ -1,6 +1,6 @@
 {
   "name": "video-library-desktop",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "private": true,
   "description": "我的影片整理库桌面端（Electron 隐藏单窗口抓取桥 + 复用 video-library/pages）",
   "main": "src/main.js",
