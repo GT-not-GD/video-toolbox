@@ -56,7 +56,7 @@
 
 1. **打包路径已兼容**：`src/main.js` 已处理 `app.isPackaged ? path.join(process.resourcesPath, 'pages') : config.PAGES_DIR`，开发模式直接托管 `../pages`，打包后读 `extraResources` 中的 `pages/`。
 2. **Google Drive OAuth 同步**：本包对 `kind: 'sync'` 返回明确的 `unsupported` 提示，本地功能不受影响；后续可在主进程接入 loopback OAuth 回调。
-3. **HLS 分片代理**：当前仍复用 `video-library/pages/sw.js` 的代理模板；后续 v2 可在主进程注册自定义协议或本地 `/__vtb__/asset` 路由，直接用 Electron Session 转发 m3u8/ts，彻底去掉第三方 CORS 代理。
+3. **HLS 分片代理（v1.3 已落地）**：`src/server.js` 直接接管 `/__vtb__/asset`，在本机完成 m3u8 改写（含 `#EXT-X-KEY`）、`Range`/`206` 流式转发、Referer 透传与逐跳 SSRF 防护；`/sw.js` 被替换成不注册 `fetch` 监听的空直通 Service Worker。所以桌面端**既不用第三方公共 CORS 代理，也不依赖用户的 Workers 代理**——桌面版没有 GitHub Pages 的跨域限制，本机直连更快也不吃 Worker 配额。用户的 `https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}` 仍是 Pages 网页版默认模板，并作为「SW 未接管且直连分片被 CORS 拦下」时的唯一兜底；已确认全 403/404 的公共代理（allorigins / corsproxy.io / codetabs）不再列入任何默认模板。
 4. **验证检测启发式**：`src/security.js` 的 `CHALLENGE_RE` 仅做基础关键词匹配，若目标站更换挑战页文案，需补充匹配规则。
 5. **Android 端扩展**：未来 Android 端只需用 Capacitor 打包同一份 `pages/`，在原生 Kotlin 插件里实现 `window.VTB_HOST` 同名接口（持有一个离屏 `WebView`），前端代码无需重写。
 

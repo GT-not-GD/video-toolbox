@@ -58,17 +58,17 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 **验证标签页为什么曾经「太快关掉」（v3.35.48 修复）**：Cloudflare 验证页和站点同一个域名，模块 Q 在 `@run-at document-start` 就会执行，旧版立刻写心跳，Pages 以为标签页已就绪 → 接力拿到验证页 HTML 判失败 → 马上 `close()`，此时验证还没做完；同域名 20 秒防重开又挡住下一次尝试，于是桥一直不通、回落公共代理全 403/404，看起来就是「全部又 404 了」。背景标签页还会被浏览器限速，旧的 15 秒等待也太短。现在站点标签页用 `pageReady()`（`htmlLike(document.documentElement.outerHTML)`）判定：**只有站点 DOM 真出现**才写心跳、才接队列任务；验证页既不写心跳也不写「失败」结果。`waitForPeer()` / `autoTab()` 有 45 秒验证预算并不断重试接力，只有拿到内容或预算耗尽才关标签页；页面重新加载后 `drainJobs()` 会主动清挂起任务，不必等下一次队列变更。防重开窗口内到达的其它请求不会炸开第二个标签页，而是等就绪后**用自己的 URL** 再接力一次（不复用别的请求 HTML，避免串页/串集）。桥超时从 30 秒放宽到 75 秒（v3.35.48），v3.35.50 收敛为首个请求 45 秒、之后 12 秒。GM 返回的 Cloudflare 验证页会被 `htmlLike()` 判为无效并转入接力。所以桥不通时先确认：工具箱已更新到 v3.35.51+、本页刷新过、并开着该站标签页。
 
-模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。默认 `https://api.allorigins.win/raw?url={url}`，备用 `https://corsproxy.io/?url={url}` 与 `https://api.codetabs.com/v1/proxy?quest={url}`。公共代理不转发 Referer、会限流、常被目标站或代理自身拦截；2026-12-31 实测三个公共代理对共青春影院的 HTML 全不通，所以别指望它们做主通道。
+模板是含 `{url}` 的 https 地址，可选 `{referer}`；`{url}` 会被替换成经 `encodeURIComponent` 编码的目标地址。**默认就是已部署的自建 Worker `https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}`**（`app.js` 的 `DEFAULT_TPL` 与 `sw.js` 的 `DEFAULT_TPL` 一致），备用模板默认留空。旧的公共代理 `https://api.allorigins.win/raw?url={url}` / `https://corsproxy.io/?url={url}` / `https://api.codetabs.com/v1/proxy?quest={url}` 不转发 Referer、会限流，2026-12-31 实测对共青春影院的 HTML 全 403/404，**已从默认配置与文档默认值中移除**；旧版本写进 localStorage 的这几个模板会在 `loadSettings()` 时自动剔除，主模板回落到自建 Worker，用户手填的其它 Worker 不受影响。桌面版 exe 则完全不用外部代理：`desktop/src/server.js` 在本机接管 `/__vtb__/asset` 直连转发，并把 `/sw.js` 换成空直通版本（见 [desktop/ARCHITECTURE.md](../desktop/ARCHITECTURE.md)）。
 
 播放地址、m3u8、图片这些不在两站白名单内的 CDN 域名仍走代理模板，`sw.js` 会把 m3u8 改写成本域地址、hls.js 只与本站通信。要让这些稳定，部署 `worker.js`：
 
 1. 在 Cloudflare Workers 新建 Worker，把 `worker.js` 全文粘进去，部署，记下 `https://xxx.yyy.workers.dev`。
-2. 在「代理设置」把第一个模板填成 `https://xxx.yyy.workers.dev/proxy?url={url}&referer={referer}`，备用模板清空。
+2. 在「代理设置」把第一个模板填成 `https://xxx.yyy.workers.dev/proxy?url={url}&referer={referer}`（当前默认已填好 `https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}`），备用模板默认留空、不要再填公共代理。
 3. 点「测试代理」，确认 `✓`，保存。
 
 `worker.js` 做的事：`/proxy?url=…&referer=…` 按目标站补 `Referer`、透传 `Range`、返回 `Access-Control-Allow-Origin: *`，拒绝内网主机名，25 秒超时。它不记日志、不存数据。
 
-**两条实情**：公共代理能否取到站页面取决于当天代理和目标站的状态；Service Worker 目前把上游响应当整块 `ArrayBuffer` 缓冲再返回（分片通常几 MB），超大分片会占内存，且不做 `Range`/`206` 透传。要完整的流式转发与 Referer 控制，用本地 `npm start` 版或自建 Worker。
+**两条实情**：公共代理已确认不可用、不再作为回退，站页面只能靠用户脚本桥或自建 Worker；Pages 版 Service Worker 会把上游响应当整块 `ArrayBuffer` 缓冲再返回（分片通常几 MB），超大分片占内存且不做 `Range`/`206` 透传。要完整的流式转发与 Referer 控制，用桌面版 exe（本机 `/__vtb__/asset` 已实现 m3u8 改写、逐跳 SSRF 防护与 `Range`/`206` 流式转发）、本地 `npm start` 版或自建 Worker。
 
 ## 一条线路的一集只有一个地址
 
