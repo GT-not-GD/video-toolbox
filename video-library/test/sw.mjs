@@ -49,7 +49,10 @@ const segLine = text.split('\n').filter((l) => l.startsWith(ASSET));
 assert.equal(segLine.length, 2);
 assert.match(segLine[0], /cdn\.example\.com%2Fhls%2Fseg1\.ts/);
 assert.match(segLine[1], /cdn\.example\.com%2Fhls%2Fsub%2Findex\.m3u8/);
-assert.equal(calls[0], 'https://api.allorigins.win/raw?url=' + encodeURIComponent(target));
+// v1.3 默认代理改为带 referer 的 Workers 模板（桌面端还会由本机 /__vtb__/asset 接管）
+assert.match(calls[0], /^https:\/\/vtb-proxy\.mairiji\.workers\.dev\/proxy\?url=/);
+assert.match(calls[0], /url=https%3A%2F%2Fcdn\.example\.com%2Fhls%2Findex\.m3u8/);
+assert.match(calls[0], /&referer=https%3A%2F%2Fcdn\.example\.com%2F$/);
 
 const custom = 'https://me.workers.dev/proxy?url={url}&referer={referer}';
 const seg = await dispatch(`${ASSET}?url=${encodeURIComponent('https://cdn.example.com/hls/seg1.ts')}&tpl=${encodeURIComponent(custom)}&referer=${encodeURIComponent('https://ncat.com/')}`);
