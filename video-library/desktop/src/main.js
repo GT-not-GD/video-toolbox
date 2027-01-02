@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, Menu, shell, dialog } = require('electron');
 const config = require('./config');
@@ -11,6 +12,34 @@ let mainWin = null;
 let staticServer = null;
 let bridge = null;
 let cache = null;
+
+function renderPrefsPath() {
+  return path.join(app.getPath('userData'), 'render-prefs.json');
+}
+
+function loadDisableGpu() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(renderPrefsPath(), 'utf8'));
+    return Boolean(raw && raw.disableGpu);
+  } catch {
+    return false;
+  }
+}
+
+function saveDisableGpu(val) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(renderPrefsPath(), JSON.stringify({ disableGpu: Boolean(val) }), 'utf8');
+  } catch {
+    // 忽略写入失败
+  }
+}
+
+// 若用户开启了兼容渲染（修复部分显卡驱动下「有声音黑屏」），必须在 ready 前禁用 GPU 加速
+const gpuDisabled = loadDisableGpu() || process.argv.includes('--disable-gpu');
+if (gpuDisabled) {
+  app.disableHardwareAcceleration();
+}
 
 // 保证只运行一个桌面端实例，避免重复打开隐藏窗口或争抢缓存索引
 const gotLock = app.requestSingleInstanceLock();
@@ -57,6 +86,14 @@ function buildMenu() {
         { role: 'toggleDevTools', label: '开发者工具' },
         { type: 'separator' },
         {
+          label: gpuDisabled ? '关闭兼容渲染（恢复 GPU 加速并重启）' : '兼容渲染（修复黑屏并重启）',
+          click: () => {
+            saveDisableGpu(!gpuDisabled);
+            app.relaunch();
+            app.quit();
+          },
+        },
+        {
           label: '显示验证窗口',
           click: () => bridge && bridge.showVerifyWindow(),
         },
@@ -98,8 +135,6 @@ async function createMainWindow(startUrl) {
 
   mainWin.on('closed', () => {
     mainWin = null;
-    // 隐藏工作窗口的 close 事件永远 preventDefault + hide，window-all-closed 不会触发；
-    // 关主窗口时必须主动销毁工作窗口并退出，否则进程带着隐藏窗口常驻后台。
     shutdown().catch(() => {}).finally(() => app.quit());
   });
 
@@ -139,6 +174,9 @@ async function shutdown() {
     bridge.dispose();
     bridge = null;
   }
+  if (cache) {
+    cache.flush();
+  }
   if (staticServer) {
     await staticServer.close();
     staticServer = null;
@@ -149,7 +187,6 @@ app.on('before-quit', () => {
   shutdown().catch(() => {});
 });
 
-// 随开随关：所有主窗口关闭即退出进程，不在后台常驻占资源
 app.on('window-all-closed', () => {
   app.quit();
 });

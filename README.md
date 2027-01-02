@@ -8,9 +8,11 @@
 2. 点击 **[安装视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js)**（也可先[查看源码](./video-toolbox.user.js)）。
 3. 已安装过请覆盖更新，不要同时启用两个版本。脚本会按 `@version` 自动检查更新；是否生效看设置抽屉「诊断」里的脚本版本。
 
-## 桌面版影片整理库（当前主入口）
+## 桌面版影片整理库（当前主入口：免安装 EXE）
 
-不再需要开浏览器网页版：下载仓库根目录的 **`video-library-desktop-v1.1.zip`**，解压后 Windows 双击 `启动桌面版.bat`、macOS/Linux 运行 `启动桌面版.command`（需 Node.js ≥ 20，首次运行自动装 Electron 依赖）。桌面端把 `video-library/pages/` 前端装进 Electron 壳，用单一隐藏窗口完成站点验证与抓取，片库/进度/设置/分片缓存都保存在本机固定 origin（`127.0.0.1:8791`），关窗即退出、不留后台进程；详细修复与运行说明见 [video-library/desktop/README.md](./video-library/desktop/README.md)。
+**直接下载 [VideoLibrary-1.3.0-portable.exe](https://github.com/GT-not-GD/video-toolbox/releases/download/desktop-v1.3-exe/VideoLibrary-1.3.0-portable.exe) 双击运行即可**（约 106 MB，来自 [Release desktop-v1.3-exe](https://github.com/GT-not-GD/video-toolbox/releases/tag/desktop-v1.3-exe)）。**不需要安装 Node.js、npm、Electron，也不需要配置环境变量或端口**：Electron 运行时与前端界面都已打进这个单文件便携版，由 [Windows 打包工作流](./.github/workflows/build-windows-exe.yml) 在 GitHub Actions 的 Windows 构建机上自动产出。Windows 首次运行若出现 SmartScreen「未知发布者」，点「更多信息 → 仍要运行」（未做代码签名，属正常）。
+
+桌面端把 `video-library/pages/` 前端装进 Electron 壳，用单一隐藏窗口完成站点验证与抓取，片库/进度/设置/分片缓存都保存在本机固定 origin（`127.0.0.1:8791`），关窗即退出、不留后台进程；v1.3 还带本机直连媒体代理（不依赖第三方 CORS 代理）与「视图 → 兼容渲染」黑屏修复开关。源码与开发说明见 [video-library/desktop/README.md](./video-library/desktop/README.md)，"源码 + 启动脚本" 形态的旧包 `video-library-desktop-v1.1.zip` 需要 Node.js ≥ 20，仅保留作开发/备用入口。
 
 `video-library/pages/` 与 GitHub Pages 网页版**保留为桌面版的界面资源与备用入口**（桌面版本质就是它的本地壳，删掉就跑不起来），`video-toolbox.user.js` 的抓取桥只在继续用网页版时才需要。桌面端 v1.1 未接入 Google Drive OAuth，数据存本地。
 

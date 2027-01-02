@@ -79,7 +79,7 @@ async function run() {
 
     // 2. 加载失败也要进冷却、发 failed 状态，且不能留下 unhandledRejection / 在途 Map 残留
     assert.ok(bridge._cooldownRemaining('https://gqc2.top') > 0, '异常路径也要记录失败冷却');
-    assert.ok(statuses.some((s) => s.phase === 'verifying'));
+    assert.equal(statuses.some((s) => s.phase === 'verifying'), false, '普通加载失败不应误报 verifying 刷屏');
     assert.ok(statuses.some((s) => s.phase === 'failed'));
     assert.equal(bridge.getState().inFlight, 0);
     await assert.rejects(() => bridge.fetchHtml('https://gqc2.top/neirong/2.html'), /冷却中/);
@@ -105,6 +105,30 @@ async function run() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+  // 6. v1.2: 并发 403 队列内二次检查冷却，第二个请求不会再触发隐藏窗口加载
+  let loadCalls = 0;
+  const origLoad = FakeBrowserWindow.prototype.loadURL;
+  FakeBrowserWindow.prototype.loadURL = function () {
+    loadCalls++;
+    return Promise.reject(new Error('模拟并发加载失败'));
+  };
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'vtb-desktop-bridge2-'));
+  const b2 = new HiddenBrowserBridge({ cache: new HtmlCache(dir2), onStatus: () => {} });
+  try {
+    const results = await Promise.allSettled([
+      b2.fetchHtml('https://gqc2.top/neirong/101.html'),
+      b2.fetchHtml('https://gqc2.top/neirong/102.html'),
+    ]);
+    assert.equal(results[0].status, 'rejected');
+    assert.equal(results[1].status, 'rejected');
+    assert.match(String(results[1].reason?.message || ''), /冷却中/);
+    assert.equal(loadCalls, 1, '队列内二次冷却检查必须阻止第二个请求重开验证');
+  } finally {
+    b2.dispose();
+    FakeBrowserWindow.prototype.loadURL = origLoad;
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+
   console.log('DESKTOP BRIDGE TESTS PASSED');
 }
 

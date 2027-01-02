@@ -119,6 +119,84 @@ async function run() {
   assert.ok(Buffer.byteLength(clipHtml(huge), 'utf8') <= config.MAX_HTML_BYTES, '按字节截断，中文不能撑爆 3MB 上限');
   assert.equal(parseAllowedUrl('ftp://gqc2.top/x'), null);
 
+  // 4. v1.2: server.js 本机 /__vtb__/asset 代理 + m3u8 改写 + Range 透传 + SSRF 拦截 + 自注销 sw.js
+  const mediaWebDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vtb-media-web-'));
+  let mockUpstream;
+  let proxySrv;
+  try {
+    fs.writeFileSync(path.join(mediaWebDir, 'index.html'), '<h1>ok</h1>', 'utf8');
+    mockUpstream = http.createServer((req, res) => {
+      if (req.url === '/list.m3u8') {
+        const body = '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n#EXTINF:5,\nseg1.ts\n';
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+        res.end(body);
+        return;
+      }
+      if (req.url === '/seg1.ts') {
+        if (req.headers.range === 'bytes=0-3') {
+          res.writeHead(206, {
+            'Content-Type': 'video/mp2t',
+            'Content-Range': 'bytes 0-3/8',
+            'Content-Length': 4,
+          });
+          res.end(Buffer.from('ABCD'));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': 8 });
+        res.end(Buffer.from('ABCDEFGH'));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => mockUpstream.listen(0, '127.0.0.1', r));
+    const upPort = mockUpstream.address().port;
+
+    const getRaw = (url, headers = {}) =>
+      new Promise((resolve, reject) => {
+        http.get(url, { headers }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          }));
+        }).on('error', reject);
+      });
+
+    // 默认 allowPrivate=false 必须拦截回环地址
+    const strictSrv = await startStaticServer({ pagesDir: mediaWebDir, host: '127.0.0.1', port: 0 });
+    try {
+      const swRes = await getRaw(`${strictSrv.url}sw.js`);
+      assert.equal(swRes.status, 200);
+      assert.match(swRes.body, /clients\.claim/);
+      assert.doesNotMatch(swRes.body, /unregister|addEventListener\(['"]fetch['"]/);
+      const blocked = await getRaw(`${strictSrv.url}__vtb__/asset?url=${encodeURIComponent(`http://127.0.0.1:${upPort}/list.m3u8`)}`);
+      assert.equal(blocked.status, 502);
+    } finally {
+      await strictSrv.close();
+    }
+
+    // 测试环境 allowPrivate=true 验证 m3u8 改写与 Range/206 转发
+    proxySrv = await startStaticServer({ pagesDir: mediaWebDir, host: '127.0.0.1', port: 0, allowPrivate: true });
+    const m3u8Res = await getRaw(`${proxySrv.url}__vtb__/asset?url=${encodeURIComponent(`http://127.0.0.1:${upPort}/list.m3u8`)}&referer=${encodeURIComponent('https://gqc2.top/')}`);
+    assert.equal(m3u8Res.status, 200);
+    assert.match(m3u8Res.body, /URI="http:\/\/127\.0\.0\.1:\d+\/__vtb__\/asset\?url=.*key\.bin/);
+    assert.match(m3u8Res.body, /http:\/\/127\.0\.0\.1:\d+\/__vtb__\/asset\?url=.*seg1\.ts/);
+
+    const segRes = await getRaw(
+      `${proxySrv.url}__vtb__/asset?url=${encodeURIComponent(`http://127.0.0.1:${upPort}/seg1.ts`)}`,
+      { Range: 'bytes=0-3' },
+    );
+    assert.equal(segRes.status, 206);
+    assert.equal(segRes.body, 'ABCD');
+  } finally {
+    if (proxySrv) await proxySrv.close();
+    if (mockUpstream) await new Promise((r) => mockUpstream.close(r));
+    fs.rmSync(mediaWebDir, { recursive: true, force: true });
+  }
+
   console.log('ALL CORE TESTS PASSED');
 }
 

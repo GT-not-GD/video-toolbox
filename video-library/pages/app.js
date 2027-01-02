@@ -9,7 +9,7 @@ const $ = (s) => document.querySelector(s);
 const SCOPE = new URL('./', import.meta.url).href;
 const SETTINGS_KEY = 'vtb_settings_v1';
 const FILTER_KEY = 'vtb_catalog_v1';
-const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
+const DEFAULT_TPL = 'https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}';
 const DEFAULT_FALLBACKS = ['https://corsproxy.io/?url={url}', 'https://api.codetabs.com/v1/proxy?quest={url}'];
 const BRIDGE_TAG = '__vtbBridge';
 const BRIDGE_TIMEOUT = 45000; // 首个请求容纳一次浏览器验证（脚本侧同域名单飞）

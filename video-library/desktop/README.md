@@ -1,68 +1,57 @@
-# video-library-desktop（桌面版）
+# video-library-desktop v1.2
 
-「我的影片整理库」的 Electron 桌面端：把 `../pages/` 的前端界面装进本地壳里，用**固定 origin + 单实例隐藏窗口 + 统一 Session + 分层磁盘缓存**替代浏览器里频繁弹标签页的用户脚本桥。这份代码是本仓库现在的**主入口**，网页版（GitHub Pages）只作为界面资源与备用入口保留。
+「我的影片整理库」Electron 桌面端壳，复用现有的 `video-library/pages/` 前端界面。
 
-## 直接运行（下载 zip 的用户看这里）
+## v1.2 主要更新
 
-1. 安装 **Node.js ≥ 20**（<https://nodejs.org/>），安装时勾上 npm。
-2. 解压 `video-library-desktop-v1.1.zip`，保持目录结构不变（`video-library/desktop` 与 `video-library/pages` 必须同级）。
-3. Windows 双击 **`启动桌面版.bat`**；macOS / Linux 双击或运行 **`启动桌面版.command`**（Linux 也可 `sh 启动桌面版.command`）。
-   - 首次运行会自动 `npm install`（需联网下载 Electron，约 1–3 分钟），之后直接启动。
-   - 端口固定为 `127.0.0.1:8791`。被占用时会明确报错并退出，不会偷偷换端口 —— 因为端口属于 origin，换端口等于换一套片库数据。确需改端口用环境变量 `VTB_DESKTOP_PORT`（旧数据不会自动迁移）。
+- **本机直连媒体代理（解决 `502` 无法播放）**：`src/server.js` 直接接管 `/__vtb__/asset`，在本机完成 `m3u8` 改写（含 `#EXT-X-KEY`）、`Range / 206` 分片流式转发与 SSRF 防护，并自动替换注销旧的第三方代理 `sw.js`。
+- **兼容渲染切换（防显卡驱动黑屏）**：顶部「视图 → 兼容渲染（修复黑屏并重启）」可一键切换 GPU 硬件加速（状态保存在用户目录 `render-prefs.json`），也支持 `--disable-gpu` 参数启动。
+- **无黑框启动**：新增 `启动桌面版.vbs`（Windows 双击零 CMD 黑框）；`启动桌面版.bat` 已改为纯 ASCII + Windows `CRLF` 换行符，用于首次装依赖或排查报错。
+- **修复 4 个 v1.1 稳定性问题**：
+  1. `src/hidden-browser.js`：队列内 `retryDirect` 失败后二次检查冷却时间，防止并发 403 绕过冷却连续打开验证。
+  2. `src/hidden-browser.js`：`dispose()` 退出人工验证等待循环时直接早退，不再写冷却或发送 `failed`。
+  3. `src/cache.js`：`get()` 改为 5 秒节流写盘 + 退出时 `flush()`，避免每次命中同步重写/重命名 `index.json`。
+  4. `src/preload.js`：「显示验证窗口」按钮处理返回值，无等待窗口时不再静默无响应。
 
-等价的手动方式：
+## 使用方法
+
+1. **先关闭旧的桌面版窗口**，用本压缩包里的 `desktop/` 覆盖原来的 `video-library/desktop/`。
+2. 如果之前已经跑过 `npm install`（`node_modules\electron\dist\electron.exe` 已存在），无需重装依赖：
+   - **Windows（无黑框）**：直接双击 **`启动桌面版.vbs`**。
+   - **Windows（首次安装依赖或查看报错）**：双击 **`启动桌面版.bat`**。
+   - **macOS**：首次运行前执行 `chmod +x 启动桌面版.command`，然后双击启动。
+3. 如果某台电脑播放时依然出现「有声音、纯黑画面」，打开窗口顶部菜单 **「视图 → 兼容渲染（修复黑屏并重启）」**。
+
+## 开发与测试命令
 
 ```bash
-cd video-library/desktop
-npm install
-npm start          # 开发运行
-npm test           # 不依赖 Electron 的两组核心单测
-npm run dist:win   # Windows NSIS + Portable
-npm run dist:mac   # macOS DMG + ZIP
-npm run dist:linux # Linux AppImage
+npm install   # 首次安装依赖（Node.js >= 20）
+npm test      # 运行全部核心与桥接回归测试
+npm start     # 开发模式启动
+npm run dist:win    # 打包 Windows 安装包与便携版（彻底无黑框）
+npm run dist:mac    # 打包 macOS
+npm run dist:linux  # 打包 Linux
 ```
-
-> 本仓库的 CI/沙箱里下载不到 Electron 二进制，无法替你生成 `.exe/.dmg/.AppImage`；上面 `npm run dist:*` 在你自己的电脑上执行即可产出安装包。zip 里是修好 BUG、可直接运行的源码 + 一键启动脚本。
 
 ## 目录结构
 
 ```text
-video-library/
-├─ pages/                    # 桌面版实际加载的前端界面（必须保留）
-└─ desktop/
-   ├─ ARCHITECTURE.md        # 方案、状态机、已知限制与复查清单
-   ├─ 启动桌面版.bat / .command # 一键启动（自动装依赖）
-   ├─ package.json           # Electron 45 / electron-builder 26 配置
-   ├─ src/
-   │  ├─ config.js           # 白名单、固定端口、超时、冷却、缓存 TTL
-   │  ├─ security.js         # URL 白名单、挑战页识别、按字节截断
-   │  ├─ cache.js            # 分层磁盘 LRU（索引原子写 + 孤儿清理）
-   │  ├─ server.js           # 仅 127.0.0.1 的静态服务
-   │  ├─ hidden-browser.js   # 直连优先 + 唯一隐藏窗口串行加载 + 按需显示兜底
-   │  ├─ preload.js          # 安全桥：VTB_HOST 与 __vtbBridge 兼容层
-   │  └─ main.js             # 主进程入口、单实例锁、IPC 路由与优雅退出
-   └─ test/
-      ├─ core.test.js        # security / cache / server
-      └─ bridge.test.js      # 用假 electron 模块跑 hidden-browser 真源码
+desktop/
+├─ ARCHITECTURE.md        # 架构与复查说明
+├─ README.md              # v1.2 使用与更新说明
+├─ package.json           # Electron 与 electron-builder 配置
+├─ 启动桌面版.vbs          # Windows 无黑框启动器（UTF-16LE BOM）
+├─ 启动桌面版.bat          # Windows 首次安装/排查启动器（CRLF）
+├─ 启动桌面版.command      # macOS 启动器
+├─ src/
+│  ├─ config.js           # 白名单、固定端口 8791、超时、冷却与缓存 TTL
+│  ├─ security.js         # URL 白名单校验、挑战页识别、HTML 校验
+│  ├─ cache.js            # 分层磁盘 LRU 缓存（节流落盘 + flush）
+│  ├─ server.js           # 127.0.0.1 静态服务 + /__vtb__/asset 本机代理 + 自注销 sw.js
+│  ├─ hidden-browser.js   # 单隐藏窗口串行抓取桥 + 队列二次冷却检查
+│  ├─ preload.js          # VTB_HOST 与 __vtbBridge 兼容桥
+│  └─ main.js             # 主进程、兼容渲染切换、单实例锁与优雅退出
+└─ test/
+   ├─ core.test.js        # security / cache / server / proxy / SSRF 测试
+   └─ bridge.test.js      # hidden-browser 桥接与并发冷却回归测试
 ```
-
-## 与网页版的关系（重要）
-
-桌面版**不是**另写一套界面：`src/server.js` 把 `../pages/` 托管在 `http://127.0.0.1:8791/`，主窗口用 `preload.js` 伪装成原来的 `__vtbBridge`（`pong / req / res / status / sync`），因此 `pages/app.js` 一行都不用改，Service Worker、Cache API、localStorage、HLS 播放照常工作。所以 `pages/` 不能删；"移除网页版"指的是不再把 GitHub Pages 当主入口，桌面版也不需要 `video-toolbox.user.js` 的抓取桥。
-
-桌面版 v1.1 的抓取由主进程完成（同分区 `session.fetch` 直连 → 唯一隐藏窗口 → 用户点「显示验证窗口」兜底），Google Drive OAuth 同步暂未接入（`kind:'sync'` 返回 `unsupported`），数据存本地；HLS 分片仍走 `pages/sw.js` 的代理模板，后续可在主进程加本地 `__vtb__/asset` 路由彻底去掉第三方代理。
-
-## v1.1 修复清单（对照试做版核真后）
-
-| 级别 | 修了什么 |
-|---|---|
-| P0 | 固定端口 8791（原来端口 0 → 每次启动 origin 变化，片库/进度/设置/分片缓存全丢）；被占用明确报错而非偷换端口 |
-| P0 | 关主窗口主动 `shutdown()` + `app.quit()`（原来隐藏窗口 `close` 永远 `preventDefault`，`window-all-closed` 不触发，进程常驻） |
-| P0 | 统一默认 Session（原 `persist:vtb` 分区下 `ses.fetch` 读不到隐藏窗口的 clearance Cookie，electron/electron#44456）；Electron 升到 45.8.3 / builder 26.18.0 |
-| P1 | `decodeURIComponent` 加 try/catch（畸形路径曾直接抛 `URIError` 崩掉主进程）；EADDRINUSE 可读报错 + 弹错误框 |
-| P1 | `task.finally` 改成 `then(cleanup, cleanup)`（每次抓取失败都留一条 unhandledRejection）；移除死代码 `_verifyResolvers` |
-| P1 | 加载竞态定时器的清理 + `webContents.stop()`；加载异常也进冷却并发 `failed`；人工验证每 20 秒发 `verifying` 续期，`MANUAL_VERIFY_WAIT_MS` 与 app.js 的 90 秒桥超时对齐 |
-| P1 | 缓存 `lastAccessAt` 落盘、断电孤儿文件清理、写缓存失败不再把已抓到的页面变成失败；目录/详情/播放 TTL 收紧到 5/30/5 分钟 |
-| P2 | `clipHtml` 按字节截断；静态资源 `no-cache`；`showVerifyWindow` 只在真的等待验证时可显示；`sync` 返回 `unsupported`；新增 `bridge.test.js` 与 `.gitignore` |
-
-详见 `ARCHITECTURE.md` 的复查清单。

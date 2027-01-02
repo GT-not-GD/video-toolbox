@@ -3,7 +3,7 @@
    这样 hls.js 只与本站通信，Referer 由代理侧补。 */
 'use strict';
 
-const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
+const DEFAULT_TPL = 'https://vtb-proxy.mairiji.workers.dev/proxy?url={url}&referer={referer}';
 const ASSET = '__vtb__/asset';
 const SEG_CACHE = 'vtb-segments-v1';
 const SEG_LIMIT = 1600;
