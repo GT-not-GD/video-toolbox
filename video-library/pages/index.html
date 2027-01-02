@@ -121,7 +121,7 @@
       </div>
       <!-- 换源独立面板：每条线路一行完整信息，不和 173 集棋盘挤在同一个抽屉里 -->
       <div id="player-lines-panel" class="player-lines-panel hidden">
-        <div class="plp-head"><b id="plp-title">换源</b><button id="btn-player-line-test" class="plp-test" type="button" title="重新验证全部线路能否播放，并刷新画质、速度、成功率与广告标记">测试所有源信息</button><button id="plp-close" class="plp-close" type="button" title="关闭换源" aria-label="关闭换源">×</button></div>
+        <div class="plp-head"><b id="plp-title">换源</b><span id="plp-count" class="plp-count"></span><button id="btn-player-line-test" class="plp-test" type="button" title="重新验证全部线路能否播放，并刷新画质、速度、成功率与广告标记">测试所有源信息</button><button id="plp-close" class="plp-close" type="button" title="关闭换源" aria-label="关闭换源">×</button></div>
         <div id="player-lines-info" class="pe-line-info">当前线路：等待线路信息</div>
         <div id="player-lines" class="plp-list"></div>
         <pre id="player-diag-view" class="plp-diag hidden"></pre>
@@ -169,7 +169,7 @@
           <button id="btn-next-ep" class="tool" type="button" title="下一集：自动解析并播放" aria-label="下一集">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l10 7-10 7zM18 5v14"/></svg>
           </button>
-          <button id="btn-line-ads" class="tool ad-flag" type="button" title="把当前线路标记为有广告（整条线路，不是单集）" aria-label="标记当前线路有广告">
+          <button id="btn-line-ads" class="tool line-flag" type="button title="把当前线路标记为有广告（整条线路，不是单集）" aria-label="标记当前线路有广告">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3zM12 9v5M12 17h.01"/></svg>
           </button>
           <button id="btn-fullscreen" class="tool" type="button" title="网页全屏" aria-label="网页全屏">
@@ -185,7 +185,6 @@
   </div>
 </div>
 
-<div id="toast" class="toast hidden"></div>
 <script src="vendor/hls.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>

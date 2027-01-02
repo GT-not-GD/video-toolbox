@@ -63,6 +63,7 @@ const bootCode = [
       if (catalogCalls >= succeedOn) state.cards = [{ siteId: '7' }];
     },
     loadEpisode: () => {},
+    loadCatalogBatch: () => ctx.loadCatalog(),
   };
   vm.createContext(ctx);
   vm.runInContext(bootCode, ctx, { filename: 'pages-boot.js' });
