@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - 'main'
       - 'arena/a5e1f775-video-toolbox'
     paths:
       - '.github/workflows/build-windows-exe.yml'
