@@ -199,7 +199,7 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 25 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证 + 广告片段快进/下载影片 + 批量翻页/单状态条/画质说明/直连缓存下载/换源 6 行
+npm test                      # 26 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证 + 广告片段快进/下载影片 + 批量翻页/单状态条/画质说明/直连缓存下载/换源 6 行 + 第二十五轮 BUG 修复契约/双端镜像/Worker SSRF
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
@@ -216,3 +216,9 @@ python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox
 `play()` 一打开播放器就调 `enterCinema()`：加 `.cinema` 铺满视口（控制条在底部占真实高度、video 用 `object-fit: contain` 填满剩余空间），`enterCinema()`/`toggleCinema()` 都**不申请 `requestFullscreen()`**，所以网页全屏不会自己变成浏览器真全屏；影院态下标题栏与自绘控制条在停止操作约 2.6 秒后淡出，鼠标移动、暂停或悬停控制条立即回来；控制条上的「网页全屏」小 icon 管进入和退出铺满态，「浏览器全屏」按钮才申请真全屏，`fullscreenchange` 把两者绑在一起（进入保持铺满、Esc 退出一起收掉），图标与提示文字随之切换；关播放器时先退出全屏，影院态 Esc 第一次退回普通面板、第二次才关播放器。播放器下方不再有常驻的「线路：1…」详情行，短提示浮在画面上方且 `pointer-events:none`，不遮挡控制条。
 
 详情抽屉的布局是稳定的：`.detail-body` 与 `.ep-list`/`.stream-list` 都用 `scrollbar-gutter: stable` 预留滚动条槽位，`.detail-body > *` 设 `flex: 0 0 auto` 不让选集棋盘被压缩，`.stream-list` 自己 `max-height: 116px; overflow-y: auto`。所以选完集后出现地址诊断区时，上方格子不会被挤压、列数也不会因为滚动条出现而重排变形。
+
+## 第二十五轮 BUG 修复（逐条核真后落地）
+
+对照 `video_toolbox_bug_fix_plan.md` 核对 `a8b0c90` 基线：18 条里 **17 条属实**，只有 **BUG-04 已不成立**——当前 `downloadCachedVideo()` 用 `state.cache?.key === epKey` 取本集清单，缺记录时 `await mediaSource(ctx.stream, ctx.ep.href)`，没有计划里说的「无 key 校验 `state.cache?.src`」兜底，因此没有照抄会回退直连缓存/下载的 `assetUrl()` 方案。计划的「`lib/*` 与 `pages/lib/*` 全为镜像」也不准确：服务端 `lib` 有 6 个模块、静态版只镜像其中 3 个；`test/bugfix-25.mjs` 会对 `pages/lib` 里实际存在的每一份做逐字比对。
+
+已修的行为：桥的 `syncPull()` 解析本机 JSON 进度、`drainJobs()` 在途去重、接力队列先清完成项再按 50 条限长、同步快照 `files` 形状校验、`postMessage` 限定同源、200 验证页明确报错与冷却时间戳只在开标签页成功后写；`buildDetailUrl('gqc')` 改回 `/neirong/`（双端镜像）；目录解析的筛选标签只登记真正变化的字段、页码优先读分页容器、片名放宽到精确角标匹配；`worker.js` 拦私网/十进制/十六进制/IPv4 映射地址并逐跳校验 302；预缓冲中途续播不再谎报「已缓冲完」、缓存字节与失败数分开、SW 不缓存 HTML 错误页且尊重预算开关/Range、关播放器收起广告片段面板；服务端畸形路径与非法 URL 返回 400、已发头异常直接断连；`pulled.progress.entries` 复用 `normalizeOverlays()` 校验；DNS rebinding 时间差只在 `lib/fetch.mjs` 注释里说明（纯本地工具，暂不改连接层）。`test/bugfix-25.mjs` 是这些契约的第 26 组单测。

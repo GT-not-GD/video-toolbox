@@ -25,6 +25,9 @@ export async function assertPublicUrl(input) {
   if (!/^https?:$/.test(u.protocol)) throw new Error('仅支持 http/https');
   // 本地 mock 上游做端到端测试时需要放行；默认拒绝内网目标，避免代理被当成 SSRF 跳板。
   if (process.env.VTB_ALLOW_PRIVATE === '1') return u;
+  // 说明（DNS rebinding / TOCTOU）：这里先解析并校验 IP，之后 Node 内置 fetch 会再次
+  // 独立解析 DNS，理论上存在时间差。纯本地个人工具风险可接受；若将来把服务对外开放，
+  // 应改用固定已校验 IP 的 undici.Agent / http.Agent 连接，而不是二次解析域名。
   const addresses = await dns.lookup(u.hostname, { all: true });
   if (!addresses.length || addresses.some((a) => isPrivateIp(a.address))) {
     throw new Error('目标地址不可访问');

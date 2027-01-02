@@ -11356,6 +11356,7 @@ return IndexedLedger;
     var OP_SCHEMA = 'vtb-sync-snapshot-v1';
     var PROG_SCHEMA = 'vtb-progress-snapshot-v1';
     var MAX_SNAPSHOTS = 20;
+    var QUEUE_LIMIT = 50; // 25 路线路测试并发也不能把还没接走的任务挤出队列
 
     var isTop = false;
     try { isTop = win.top === win; } catch (_) {}
@@ -11372,7 +11373,7 @@ return IndexedLedger;
       var out = {};
       for (var k in msg) if (Object.prototype.hasOwnProperty.call(msg, k)) out[k] = msg[k];
       out[TAG] = 1;
-      try { win.postMessage(out, '*'); } catch (_) {}
+      try { win.postMessage(out, origin || '*'); } catch (_) {}
     }
     function allowed(raw) {
       try {
@@ -11404,6 +11405,7 @@ return IndexedLedger;
             onload: function (r) {
               var out = r.status >= 200 && r.status < 300 ? short(r.responseText, r.status) : null;
               if (out) resolve(out);
+              else if (r.status === 200) reject(Error('HTTP 200：返回了验证页或非 HTML 内容'));
               else reject(Error('HTTP ' + r.status + (r.responseText && r.responseText.length < 100 ? '：响应过短' : '')));
             },
             onerror: function () { reject(Error('GM 请求失败')); },
@@ -11434,7 +11436,7 @@ return IndexedLedger;
       return new Promise(function (resolve, reject) {
         var peer = Number(gmGet('vtb_bridge_peer_' + u.origin, 0)) || 0;
         if (!peer || Date.now() - peer > PEER_TTL) {
-          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v3.35.50'));
+          return reject(Error('没有同站标签页接力：打开一个该站页面，并确认工具箱已更新到 v' + VTB_VERSION));
         }
         var id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         var jobKey = 'vtb_bridge_job_' + id, resKey = 'vtb_bridge_res_' + id;
@@ -11465,7 +11467,11 @@ return IndexedLedger;
         if (settled) return;
         var ids = gmGet(QUEUE, []);
         if (!Array.isArray(ids)) ids = [];
-        ids = ids.filter(function (x) { return typeof x === 'string'; }).slice(-19);
+        // 先清掉已经回包或 job 键已删的完成项，再限长；不要把仍在等接力的任务挤掉。
+        ids = ids.filter(function (x) {
+          return typeof x === 'string' && gmGet('vtb_bridge_job_' + x, null)
+            && !gmGet('vtb_bridge_res_' + x, null);
+        }).slice(1 - QUEUE_LIMIT);
         ids.push(id);
         gmSet(QUEUE, ids);
       });
@@ -11511,10 +11517,15 @@ return IndexedLedger;
       if (typeof GM_openInTab !== 'function') return Promise.reject(Error('脚本不支持后台标签页'));
       var key = 'vtb_bridge_autotab_' + u.origin, last = Number(gmGet(key, 0)) || 0;
       if (Date.now() - last < AUTOTAB_GAP) return Promise.reject(Error('后台标签页刚开过，稍后再试'));
-      gmSet(key, Date.now());
       var tab = null;
       try { tab = GM_openInTab(u.href, { active: false, insert: true, setParent: true }); }
-      catch (e) { return Promise.reject(Error('打开后台标签页失败：' + (e && e.message || e))); }
+      catch (e) {
+        // 开标签页失败不写冷却时间戳，否则接下来 5 秒所有重试都被「刚开过」锁死。
+        return Promise.reject(Error('打开后台标签页失败：' + (e && e.message || e)));
+      }
+      // 只在真的开成功后才进入防重开窗口；开失败立刻允许重试。
+      gmSet(key, Date.now());
+      if (!tab) { try { gmSet(key, 0); } catch (_) {} }
       // 只关自己开的这个验证标签页，不动用户已开的站点标签页；且要等验证真正结束。
       function closeTab() {
         try { if (tab && typeof tab.close === 'function') tab.close(); } catch (_) {}
@@ -11609,6 +11620,9 @@ return IndexedLedger;
         }
       }
       var local = gmGet('vtb_progress_v1', null);
+      // syncProgress() 写入的是 JSON.stringify(merged)；不解析就 push 会触发格式校验异常，
+      // catch 里把 local 整条过滤掉，等于每次静默丢弃本机观看进度。
+      if (typeof local === 'string') { try { local = JSON.parse(local); } catch (_) { local = null; } }
       if (local) pdocs.push(local);
       try { out.progress = PROG.mergeSnapshot.apply(null, pdocs); }
       catch (e) {
@@ -11626,6 +11640,7 @@ return IndexedLedger;
       var files = await send({ action: 'libList' });
       var created = await send({ action: 'libCreate', snapshot: text, digest: digest });
       if (!created || !created.id) throw Error('云端写入结果不明确');
+      if (!Array.isArray(files)) return { id: created.id, digest: digest };
       for (var i = 0; i < Math.min(files.length, MAX_SNAPSHOTS); i++) {
         if (files[i].id === created.id) continue;
         try { await send({ action: 'libDelete', id: files[i].id }); } catch (_) {}
@@ -11727,6 +11742,9 @@ return IndexedLedger;
     }
 
     if (isSiteTab) {
+      // 每轮 drainJobs 都可能在上一次请求还没回包时再跑一遍；记下在途任务 ID，
+      // 防止 1 秒定时器 + 队列变更监听把同一个接力请求重复发给 WAF。
+      var runningJobs = Object.create(null);
       /* Cloudflare 验证页也跑模块 Q（同域名）。只有真正过了验证、能读到站点 DOM 时才写心跳、
          才接抓取任务；否则 Pages 会把刚打开、还在验证的标签页当成已就绪并提前关掉。 */
       function pageReady() {
@@ -11742,7 +11760,7 @@ return IndexedLedger;
           if (!pageReady()) return; // 验证页不接任务，也不写「失败」结果把链路提前判死。
           var ids = gmGet(QUEUE, []);
           if (!Array.isArray(ids)) return;
-          for (var i = 0; i < Math.min(ids.length, 20); i++) {
+          for (var i = 0; i < Math.min(ids.length, QUEUE_LIMIT); i++) {
             var id = ids[i];
             if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) continue;
             var job = gmGet('vtb_bridge_job_' + id, null), resKey = 'vtb_bridge_res_' + id;
@@ -11750,11 +11768,17 @@ return IndexedLedger;
             var u;
             try { u = new URL(job.url); } catch (_) { continue; }
             if (u.origin !== origin || !allowed(job.url)) continue;
-            (function (resKey, u) {
+            if (runningJobs[id]) continue;
+            runningJobs[id] = true;
+            (function (resKey, u, id) {
               function respond(text, status, via) {
+                delete runningJobs[id];
                 gmSet(resKey, { ok: true, status: status, text: String(text).slice(0, MAX_TEXT), at: Date.now(), via: via });
               }
-              function fail(e) { gmSet(resKey, { ok: false, error: String(e && e.message || e), at: Date.now() }); }
+              function fail(e) {
+                delete runningJobs[id];
+                gmSet(resKey, { ok: false, error: String(e && e.message || e), at: Date.now() });
+              }
               function gmRetry(prev) {
                 if (typeof GM_xmlhttpRequest !== 'function') return fail(prev);
                 try {
@@ -11779,14 +11803,16 @@ return IndexedLedger;
                 }
               } catch (_) {}
               // 页面上下文的 fetch 带本站 cookie 与 clearance；再不行换 GM 出口试一次。
-              win.fetch(u.href, { credentials: 'include' }).then(function (r) {
-                if (!r.ok) throw Error('HTTP ' + r.status);
-                return r.text();
-              }).then(function (t) {
-                if (!htmlLike(t)) fail(Error('接力返回内容不是页面'));
-                else respond(t, 200, 'fetch');
-              }).catch(function (e) { gmRetry(e); });
-            })(resKey, u);
+              try {
+                win.fetch(u.href, { credentials: 'include' }).then(function (r) {
+                  if (!r.ok) throw Error('HTTP ' + r.status);
+                  return r.text();
+                }).then(function (t) {
+                  if (!htmlLike(t)) fail(Error('接力返回内容不是页面'));
+                  else respond(t, 200, 'fetch');
+                }).catch(function (e) { gmRetry(e); });
+              } catch (e) { fail(e); }
+            })(resKey, u, id);
           }
         }
         GM_addValueChangeListener(QUEUE, function (_k, _old, ids, remote) {

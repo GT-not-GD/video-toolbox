@@ -7,12 +7,20 @@ const DEFAULT_TPL = 'https://api.allorigins.win/raw?url={url}';
 const ASSET = '__vtb__/asset';
 const SEG_CACHE = 'vtb-segments-v1';
 const SEG_LIMIT = 1600;
+// 页面通过 postMessage 同步「预缓冲开关 / 条目上限」；默认沿用旧行为，
+// 但 cacheMB=0 时页面会明确关掉 SW 的顺手缓存，不让设置形同虚设。
+let cacheEnabled = true, segLimit = SEG_LIMIT;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 // 首装时页面已在屏幕上，activate 的 claim 可能赶不上第一个清单请求；允许页面催一次。
 self.addEventListener('message', (e) => {
   if (e.data?.type === 'claim') e.waitUntil(self.clients.claim());
+  if (e.data?.type === 'cachePolicy') {
+    cacheEnabled = e.data.enabled !== false;
+    const n = Number(e.data.limit);
+    if (Number.isFinite(n) && n > 0) segLimit = Math.min(SEG_LIMIT, Math.floor(n));
+  }
 });
 
 self.addEventListener('fetch', (e) => {
@@ -61,8 +69,11 @@ async function handle(u, e) {
     return new Response('代理模板无效', { status: 400 });
   }
   const referer = u.searchParams.get('referer') || '';
+  const range = e.request.headers?.get?.('range') || '';
   // 分片命中本地缓存就直接回，播放与本集/下一集预缓冲共用同一份缓存。
-  const cache = typeof caches !== 'undefined' ? await caches.open(SEG_CACHE).catch(() => null) : null;
+  // 带 Range 的媒体请求只做直通：局部响应不能当完整分片存起来。
+  const cache = !range && typeof caches !== 'undefined'
+    ? await caches.open(SEG_CACHE).catch(() => null) : null;
   if (cache) {
     const hit = await cache.match(e.request).catch(() => null);
     if (hit) return hit;
@@ -72,7 +83,8 @@ async function handle(u, e) {
     .replace('{referer}', encodeURIComponent(referer || target.origin + '/'));
   let res;
   try {
-    res = await fetch(upstream, { redirect: 'follow', signal: AbortSignal.timeout(12000) });
+    const headers = range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : undefined;
+    res = await fetch(upstream, { redirect: 'follow', headers, signal: AbortSignal.timeout(12000) });
   } catch (err) {
     return new Response(`代理请求失败：${err.message}`, { status: 502, headers: { 'Access-Control-Allow-Origin': '*' } });
   }
@@ -100,11 +112,15 @@ async function handle(u, e) {
       'Access-Control-Allow-Origin': '*',
     },
   });
-  if (cache) {
+  // 代理返回 200 + 验证页/JSON 错误页时不能当视频分片缓存一小时。
+  const contentType = res.headers.get('content-type') || '';
+  const looksLikeMedia = !/text\/html|application\/json/i.test(contentType)
+    && !/^\s*(?:<html|<!doctype|just a moment|\{|\s*\{"error")/i.test(head);
+  if (cache && cacheEnabled && looksLikeMedia) {
     try {
       await cache.put(req, out.clone());
       const keys = await cache.keys();
-      for (let i = 0; i < keys.length - SEG_LIMIT; i++) await cache.delete(keys[i]);
+      for (let i = 0; i < keys.length - segLimit; i++) await cache.delete(keys[i]);
     } catch { /* 配额不足时不影响本次播放 */ }
   }
   return out;

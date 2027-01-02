@@ -191,13 +191,16 @@ export class Store {
   }
 
   blacklistAdd(title, siteId = '') {
-    const key = makeKey(title);
     let changed = false;
-    if (key && !this.data.blacklist.includes(key)) { this.data.blacklist.push(key); changed = true; }
-    if (/^\d{1,32}$/.test(String(siteId)) && !this.data.overlays.blacklist.some((x) => x.id === String(siteId))) {
+    // data.blacklist 由 v1 池操作日志（setBlocklist）整体覆写；没有 siteId 的手工词条
+    // 写进去只会在下一次 pull 时静默消失，所以只接受能落到物化名单里的站点编号。
+    if (!/^\d{1,32}$/.test(String(siteId))) return false;
+    if (!this.data.overlays.blacklist.some((x) => x.id === String(siteId))) {
       this.data.overlays.blacklist.push({ id: String(siteId), title, at: Date.now() });
       changed = true;
     }
+    const key = makeKey(title);
+    if (key && !this.data.blacklist.includes(key)) { this.data.blacklist.push(key); changed = true; }
     return changed;
   }
 
@@ -253,12 +256,8 @@ export class Store {
     if (Array.isArray(pulled.blacklist)) this.setBlocklist(pulled.blacklist);
     const prog = pulled.progress;
     if (prog && Array.isArray(prog.entries)) {
-      const entries = prog.entries.filter((x) => x && typeof x.key === 'string' && typeof x.title === 'string'
-        && Number.isFinite(x.updatedAt)).map((x) => ({
-        key: x.key, title: x.title, ep: Math.max(1, Math.round(x.ep || 1)), pos: Math.round(x.pos || 0),
-        dur: Math.round(x.dur || 0), site: x.site || 'gqc', siteId: String(x.siteId || ''),
-        updatedAt: Math.round(x.updatedAt),
-      }));
+      // 与本地/云端快照用同一套形状校验：非法 key、负数 pos/dur、越界集数一律不入库。
+      const entries = normalizeOverlays({ progress: prog.entries }).progress;
       this.data.overlays.progress = mergeProgress(this.data.overlays.progress, entries,
         Array.isArray(prog.cleared) ? prog.cleared : []);
     }

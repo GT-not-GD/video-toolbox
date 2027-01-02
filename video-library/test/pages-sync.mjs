@@ -254,3 +254,31 @@ assert.ok(progFile.id);
 assert.ok((await send({ action: 'progressList' })).some((f) => f.id === progFile.id));
 
 console.log('Pages 云端同步通过：整理库叠加层/双向合并、废弃 UI 清理、Drive 快照校验与动作白名单');
+
+
+// ── 第二十五轮 BUG-13 防回归：pull 回来的进度条目走统一形状校验 ────────────
+{
+  const store = new Store();
+  store.load();
+  const dirty = {
+    blacklist: [],
+    progress: { entries: [
+      { key: '../bad', title: '坏键', ep: 1, pos: -10, dur: -1, updatedAt: Date.now() },
+      { key: '负数位置', title: '负数位置', ep: -5, pos: -100, dur: -20, site: 'gqc', siteId: '9', updatedAt: Date.now() },
+      { key: '正常片', title: '正常片', ep: 3, pos: 44, dur: 1325, site: 'gqc', siteId: '7', updatedAt: Date.now() },
+    ], cleared: [] },
+  };
+  store.applySync(null, dirty);
+  assert.equal(store.data.overlays.progress.length, 2, '非法 key 必须被过滤');
+  assert.ok(!store.data.overlays.progress.some((x) => x.key === '../bad'));
+  const clamped = store.data.overlays.progress.find((x) => x.key === '负数位置');
+  assert.ok(clamped, '合法键的合法字段仍要入库');
+  assert.equal(clamped.pos, 0, '负数 pos 钳到 0');
+  assert.equal(clamped.dur, 0, '负数 dur 钳到 0');
+  assert.equal(clamped.ep, 1, '负数集数钳到 1');
+  // 没有站点编号的手工屏蔽词不要写进会被 v1 池整体覆写的黑名单字段。
+  assert.equal(store.blacklistAdd('手工屏蔽片'), false);
+  assert.ok(!store.data.blacklist.includes('手工屏蔽片'));
+  assert.equal(store.blacklistAdd('有编号片', '9003'), true);
+  assert.ok(store.hiddenIds().has('9003'));
+}

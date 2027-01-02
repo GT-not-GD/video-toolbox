@@ -103,7 +103,9 @@ async function streamHandler(req, res, u) {
 }
 
 async function staticHandler(req, res, u) {
-  let pathname = decodeURIComponent(u.pathname);
+  let pathname;
+  try { pathname = decodeURIComponent(u.pathname); }
+  catch { return json(res, 400, { error: '请求路径无效' }); }
   if (pathname === '/') pathname = '/index.html';
   if (pathname === '/vendor/hls.min.js') {
     const p = path.join(ROOT, 'node_modules', 'hls.js', 'dist', 'hls.min.js');
@@ -134,7 +136,9 @@ const ROUTES = [
     const body = await readBody(req);
     const parsed = String(body.url || '').trim();
     if (!parsed) return json(res, 400, { error: '缺少 url' });
-    const url = new URL(parsed.includes('://') ? parsed : `https://${parsed}`);
+    let url;
+    try { url = new URL(parsed.includes('://') ? parsed : `https://${parsed}`); }
+    catch { return json(res, 400, { error: 'URL 格式无效' }); }
     const p = parseSiteUrl(url.href);
     if (!p) return json(res, 400, { error: '链接不属于已适配的两个站点，或不是列表/详情页' });
     const out = p.kind === 'list'
@@ -209,7 +213,10 @@ const server = http.createServer(async (req, res) => {
   }
   if (u.pathname === '/api/stream') {
     try { return await streamHandler(req, res, u); }
-    catch (err) { return json(res, 502, { error: err.message }); }
+    catch (err) {
+      if (res.headersSent) { res.destroy(); return; }
+      return json(res, 502, { error: err.message });
+    }
   }
   for (const [method, re, handler] of ROUTES) {
     const m = re.exec(u.pathname);

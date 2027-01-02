@@ -41,8 +41,9 @@ export async function cacheUsage(cache) {
   for (const k of keys) {
     try {
       const hit = await cache.match(k);
-      const n = Number(hit?.headers?.get('content-length') || 0);
-      bytes += Number.isFinite(n) ? n : (await hit?.arrayBuffer?.())?.byteLength || 0;
+      const rawLen = hit?.headers?.get?.('content-length');
+      const n = rawLen !== null && rawLen !== undefined && rawLen !== '' ? Number(rawLen) : NaN;
+      bytes += Number.isFinite(n) && n > 0 ? n : ((await hit?.arrayBuffer?.())?.byteLength || 0);
     } catch { /* 单个条目读不动就跳过 */ }
   }
   return { entries: keys.length, bytes };
@@ -88,7 +89,7 @@ export async function cacheSegments(urls, opts = {}) {
           },
         }));
         done++;
-      } catch { bytes -= reserved; failed++; done++; }
+      } catch { bytes -= reserved; failed++; } // 失败只记 failed，不冒充成功数 done
       report();
     }
   });

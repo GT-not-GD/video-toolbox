@@ -30,6 +30,9 @@ test('播放/详情链接拼装', () => {
   assert.equal(buildPlayUrl('gqc', 'https://gqc2.top', '7', 3, '2'), 'https://gqc2.top/bofang/7-2-3.html');
   assert.equal(buildPlayUrl('ncat', 'https://ncat.com', '42', 5), 'https://ncat.com/play/42-1-5.html');
   assert.equal(buildDetailUrl('ncat', 'https://ncat.com', '9'), 'https://ncat.com/detail/9.html');
+  // BUG-03：共青春影院的详情路径是 /neirong/，不是 /detail/。
+  assert.equal(buildDetailUrl('gqc', 'https://gqc2.top', '9'), 'https://gqc2.top/neirong/9.html');
+  assert.equal(buildDetailUrl('gqc', null, '102611'), `${SITES.gqc.defaultOrigin}/neirong/102611.html`);
 });
 
 test('片名归一化与去重键', () => {

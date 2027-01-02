@@ -84,7 +84,7 @@ const ctx = {
   renderSkipList: () => {},
   enforceSkipRanges: () => {},
   renderSkipTime: () => {},
-  togglePlayerSkip: () => {},
+  togglePlayerSkip: (show) => { ctx.skipCalls = (ctx.skipCalls || 0) + 1; ctx.lastSkipShow = show; },
   holdPlayerPanels: () => {},
   wakeControls: () => {},
   renderActivity: () => {},
@@ -258,5 +258,8 @@ ctx.closePlayer();
 assert.equal(ctx.playCtx, null);
 assert.equal(ctx.state.nextPlan, null);
 assert.equal($('#modal-player').classList.contains('hidden'), true);
+// BUG-11：关闭播放器也要收起广告片段面板，不能留到下一次打开。
+assert.ok(ctx.skipCalls >= 1, 'closePlayer 应调用 togglePlayerSkip');
+assert.equal(ctx.lastSkipShow, false);
 
 console.log('Pages 播放器通过：不同集解析不同地址、下集自动解析/起播、片尾预取与无缝衔接、出错换线路、播放器内选集、进度条小 icon 全屏按钮');

@@ -59,6 +59,17 @@ assert.match(app, /async function probeStream/);
 assert.match(app, /function toggleCinema/);
 assert.match(app, /syncMessage\('block'/);
 assert.match(app, /syncMessage\('progress'/);
+// 第二十五轮 BUG 修复：真源码里必须保留这些防回归标记
+assert.match(bridgeCode, /JSON\.parse\(local\)/);
+assert.match(bridgeCode, /var runningJobs = Object\.create\(null\)/);
+assert.match(bridgeCode, /delete runningJobs\[id\]/);
+assert.match(bridgeCode, /var QUEUE_LIMIT = 50/);
+assert.match(bridgeCode, /if \(!Array\.isArray\(files\)\) return \{ id: created\.id/);
+assert.match(bridgeCode, /win\.postMessage\(out, origin \|\| '\*'\)/);
+assert.match(bridgeCode, /HTTP 200：返回了验证页或非 HTML 内容/);
+assert.match(bridgeCode, /已更新到 v' \+ VTB_VERSION/);
+assert.doesNotMatch(bridgeCode, /v3\.35\.50/);
+assert.match(bridgeCode, /slice\(1 - QUEUE_LIMIT\)/);
 
 const HTML = `<!doctype html><html><body>${'<a href="/neirong/102611.html">凡人修仙传</a>'.repeat(8)}</body></html>`;
 
@@ -528,6 +539,119 @@ class Harness {
   h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'k4', action: 'block', siteId: 'not-a-number', title: 'X' });
   await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'k4'));
   assert.equal(pages.posted.find((m) => m.id === 'k4').ok, false);
+}
+
+
+// 场景六（BUG-01）：本机进度键存的是 JSON 字符串，pull 必须解析后一起合并，不能静默丢掉
+{
+  const h = new Harness();
+  const local = { schema: 'vtb-progress-snapshot-v1', entries: [
+    { key: '本机片', title: '本机片', ep: 2, pos: 33, dur: 900, updatedAt: 9000 }], cleared: [] };
+  h.gmSet('vtb_progress_v1', JSON.stringify(local));
+  const send = async (cmd) => {
+    switch (cmd.action) {
+      case 'identity': return { account: 'a', folder: 'f' };
+      case 'list': return [];
+      case 'progressList': return [];
+      case 'libList': return [];
+      default: throw Error('未知命令 ' + cmd.action);
+    }
+  };
+  const sync = {
+    PRIVATE_SYNC: { ensureSession: async () => send },
+    CORE: { merge: (...logs) => logs.flat(), materialize: () => [] },
+    PROG: {
+      empty: () => ({ schema: 'vtb-progress-snapshot-v1', entries: [], cleared: [] }),
+      mergeSnapshot: (...docs) => ({ schema: 'vtb-progress-snapshot-v1',
+        entries: docs.flatMap((d) => (d && Array.isArray(d.entries)) ? d.entries : []), cleared: [] }),
+    },
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, sync });
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'p1', action: 'pull' });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'p1'));
+  const res = pages.posted.find((m) => m.id === 'p1');
+  assert.equal(res.ok, true, res.error);
+  assert.ok(res.data.progress.entries.some((x) => x.key === '本机片' && x.pos === 33),
+    '本地 JSON 字符串进度必须进合并结果');
+}
+
+// 场景七（BUG-14）：libList 返回非数组时，push 建好快照后仍要成功返回
+{
+  const h = new Harness();
+  const digest = 'b'.repeat(64);
+  const libDoc = { schema: 'vtb-library-snapshot-v1', version: 1, items: [], blacklist: [], overlays: { blacklist: [], progress: [] } };
+  const send = async (cmd) => {
+    switch (cmd.action) {
+      case 'identity': return {};
+      case 'list': return [];
+      case 'progressList': return [];
+      case 'libList': return { unexpected: true };
+      case 'libCreate': return { id: 'new1' };
+      default: throw Error('未知命令 ' + cmd.action);
+    }
+  };
+  const sync = {
+    PRIVATE_SYNC: { ensureSession: async () => send },
+    CORE: { merge: (...logs) => logs.flat(), materialize: () => [] },
+    PROG: { empty: () => ({ entries: [], cleared: [] }),
+      mergeSnapshot: () => ({ entries: [], cleared: [] }) },
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, sync });
+  h.send(pages, { __vtbBridge: 1, kind: 'sync', id: 'p2', action: 'push', snapshot: JSON.stringify(libDoc), digest });
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'syncres' && m.id === 'p2'));
+  const res = pages.posted.find((m) => m.id === 'p2');
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.data.id, 'new1');
+}
+
+// 场景八（BUG-02）：在途任务不能被反复 drainJobs 重发；结束后还能接新任务
+{
+  const h = new Harness();
+  let fetches = 0;
+  const slow = async () => {
+    fetches++;
+    await new Promise((r) => setTimeout(r, 350));
+    return { ok: true, status: 200, text: async () => HTML };
+  };
+  h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc', fetchImpl: slow });
+  h.gmSet('vtb_bridge_job_slow1', { url: 'https://gqc2.top/bofang/1-1-1.html', origin: 'https://gqc2.top' });
+  h.gmSet('vtb_bridge_jobs_v1', ['slow1']);
+  for (let i = 0; i < 6; i++) h.gmSet('vtb_bridge_jobs_v1', ['slow1']); // 队列变更监听反复触发 drainJobs
+  assert.equal(fetches, 1, '同一个在途任务只能发一次 fetch');
+  await h.waitFor(() => h.store.has('vtb_bridge_res_slow1'), 3000);
+  assert.equal(fetches, 1);
+  assert.equal(h.store.get('vtb_bridge_res_slow1').ok, true);
+  h.gmSet('vtb_bridge_job_slow2', { url: 'https://gqc2.top/bofang/1-1-2.html', origin: 'https://gqc2.top' });
+  h.gmSet('vtb_bridge_jobs_v1', ['slow1', 'slow2']);
+  await h.waitFor(() => h.store.has('vtb_bridge_res_slow2'), 3000);
+  assert.equal(fetches, 2, '旧任务结束后新任务仍可被接走');
+}
+
+// 场景九（BUG-14）：25 路并发接力，旧任务不会被固定上限挤出队列
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  let pending = 0;
+  const slow = async () => {
+    pending++;
+    await new Promise((r) => setTimeout(r, 300));
+    return { ok: true, status: 200, text: async () => HTML };
+  };
+  h.tab({ host: 'gqc2.top', pathname: '/', site: 'gqc', gmXhr, fetchImpl: slow });
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  for (let i = 0; i < 25; i++) {
+    h.send(pages, { __vtbBridge: 1, kind: 'req', id: `z${i}`,
+      url: `https://gqc2.top/bofang/102611-6-${i + 1}.html` });
+  }
+  await h.waitFor(() => {
+    const q = h.store.get('vtb_bridge_jobs_v1');
+    return Array.isArray(q) && q.length === 25;
+  }, 3000);
+  const q = h.store.get('vtb_bridge_jobs_v1');
+  assert.equal(q.length, 25, '25 个活跃任务都应留在队列里');
+  assert.equal(new Set(q).size, 25);
+  assert.ok(q.slice(0, 5).every((id) => h.store.has('vtb_bridge_job_' + id)), '前 5 个任务不能丢');
+  await h.waitFor(() => pages.posted.filter((m) => m.kind === 'res' && m.ok).length === 25, 8000);
 }
 
 console.log('用户脚本桥通过：协议契约、GM 成功、403 后同站接力与 DOM 回传、后台标签页、白名单与跨站拒绝、Drive 同步与动作白名单、同一份屏蔽日志/进度回写');
