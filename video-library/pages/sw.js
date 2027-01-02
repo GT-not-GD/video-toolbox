@@ -10,6 +10,10 @@ const SEG_LIMIT = 1600;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// 首装时页面已在屏幕上，activate 的 claim 可能赶不上第一个清单请求；允许页面催一次。
+self.addEventListener('message', (e) => {
+  if (e.data?.type === 'claim') e.waitUntil(self.clients.claim());
+});
 
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);

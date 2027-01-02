@@ -28,6 +28,7 @@ const assetUrl = (target, referer = '') =>
 let calls = [];
 let rules = [];
 const ctx = {
+  renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
   PROBE_TIMEOUT: 6000,
@@ -120,6 +121,9 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
     { match: 'moof.mp4', body: new Uint8Array([0, 0, 0, 24, 0x6d, 0x6f, 0x6f, 0x66, 0, 0, 0, 0]) },
     { match: 'm2ts.m3u8', body: list('https://cdn.example.net/m2ts.ts'), type: 'application/vnd.apple.mpegurl' },
     { match: 'm2ts.ts', body: (() => { const b = new Uint8Array(384); b[0] = 0x47; b[192] = 0x47; return b; })() },
+    { match: 'direct.m3u8', body: list('https://cdn.example.net/direct.ts'), type: 'application/vnd.apple.mpegurl' },
+    { match: 'direct.ts', body: ts },
+    { match: 'corsfail.m3u8', throw: 'Failed to fetch', name: 'TypeError' },
   ];
   rules = cases; calls = [];
   const good = await probeStream(stream('https://cdn.example.net/good.mp4'), href);
@@ -148,10 +152,14 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   ctx.settings.playProxy = false;
   assert.equal((await probeStream(stream('https://cdn.example.net/good.m3u8', 'm3u8'), href)).cls, 'untested');
   ctx.settings.playProxy = true;
-  // Service Worker 没接管时不能把 __vtb__/asset 的 404 记成线路坏了。
+  // SW 没接管时探的是播放器真正用的直连地址：能取到清单就照常实测画质/速度。
   ctx.ensureSW = async () => false;
-  assert.equal((await probeStream(stream('https://cdn.example.net/good.m3u8', 'm3u8'), href)).cls, 'unknown',
-    'SW 未接管时不要误报解析失败');
+  const direct = await probeStream(stream('https://cdn.example.net/direct.m3u8', 'm3u8'), href);
+  assert.equal(direct.cls, 'ok', 'SW 未接管时也要用直连地址实测出可播线路');
+  assert.equal(direct.label, '可用');
+  const cors = await probeStream(stream('https://cdn.example.net/corsfail.m3u8', 'm3u8'), href);
+  assert.equal(cors.cls, 'unknown', '直连 CORS 拦下 fetch 不算坏线，播放仍可能正常');
+  assert.match(cors.label, /播放不受影响/);
   ctx.ensureSW = async () => true;
   ctx.settings.playProxy = true;
 }

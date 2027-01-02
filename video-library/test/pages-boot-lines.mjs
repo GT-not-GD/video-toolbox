@@ -30,6 +30,7 @@ const bootCode = [
   const state = { view: 'catalog', cards: [], busy: false, episode: null, cat: { page: 1 },
     lineMeasureFor: '', lineMeasureAt: 0 };
   const ctx = {
+  renderActivity: () => {},
     logEvent: () => {}, console, Error, String, Number, Object, Array, Math, Promise, Date, Map, Set,
     window: {
       addEventListener: (t, fn) => { if (t === 'message') handler = fn; },

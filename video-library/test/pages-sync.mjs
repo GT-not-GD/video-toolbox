@@ -187,6 +187,7 @@ class FakeDriveTransport {
 }
 
 const ctx = {
+  renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   DRIVE: { DriveTransport: FakeDriveTransport },
   CORE: { merge: (...logs) => logs.flat() },

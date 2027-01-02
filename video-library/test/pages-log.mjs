@@ -68,6 +68,7 @@ const URL = { createObjectURL: (blob) => { URL.lastBlob = blob; return 'blob:log
 const ep = { ep: 1, source: 'GX', label: '第1集', href: 'https://gqc2.top/bofang/7-GX-1.html' };
 const item = { id: 'lib-7', siteId: '7', title: '测试片', episodes: [ep, { ...ep, source: 'FB' }] };
 const ctx = {
+  renderActivity: () => {},
   saveLinePrefs: () => {}, detailEpisodes: (it) => (it?.episodes || []), renderPlayerDiagnostics: () => {},
   pendingEpisodeRetry: null, settings: { cacheMB: 300, playProxy: true, autoLine: true }, measureLinesInBackground: () => {}, pickBestLine: async () => null,
   console, Error, String, Number, Object, Array, Set, Map, Promise, Math, Date, JSON, AbortSignal,
