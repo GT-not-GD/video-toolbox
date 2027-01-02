@@ -326,7 +326,7 @@ assert.match(app, /代理的 403\/404 是 WAF 拦截，不是地址失效/, '404
   const target = 'https://gqc2.top/bofang/102611-6-1.html';
   await assert.rejects(() => fetchViaProxy(target, 'https://gqc2.top/'), (err) => {
     assert.match(err.message, /影片站页面抓取失败/);
-    assert.match(err.message, /工具箱 v3\.35\.50\+/);
+    assert.match(err.message, /工具箱 v3\.35\.51\+/);
     assert.match(err.message, /代理的 403\/404 是 WAF 拦截，不是地址失效/);
     assert.match(err.message, /用户脚本桥:/);
     assert.doesNotMatch(err.message, /HTTP 404/, '桥在时不该再打必被 WAF 拦的公共代理');

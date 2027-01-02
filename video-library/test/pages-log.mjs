@@ -79,13 +79,14 @@ const ctx = {
   bridgeVersion: 1, bridgeWarm: false, bridgeVerifying: false, bridgeStatusShown: false,
   verifyFailed: null, bridgeGraceUntil: 0, BRIDGE_TAG: '__vtbBridge',
   BRIDGE_TIMEOUT: 45000, BRIDGE_FAST_TIMEOUT: 12000, BRIDGE_VERIFY_TIMEOUT: 90000,
+  CATALOG_RETRY_MS: 3000, CATALOG_RETRY_MAX: 20,
   bridgePending: new Map(), syncPending: new Map(), bridgeReadyResolve: () => {},
   window: { addEventListener: (t, f) => { if (t === 'message') bridge.handler = f; }, postMessage: () => {} },
   state: { view: 'library', cards: [], busy: false, detail: item, episode: ep, source: 'GX',
     lineChosenFor: 'lib-7', lineChosen: '7:GX', cacheTracks: new Map(), lineMeasureFor: '', lineMeasureAt: 0 },
   playCtx: null,
   toast: (m) => toasts.push(m), epStatus: (m) => statuses.push(m),
-  playerHint: () => {}, loadCatalog: () => { ctx.catalogCalls = (ctx.catalogCalls || 0) + 1; },
+  playerHint: () => {}, restartCatalog: () => {}, loadCatalog: () => { ctx.catalogCalls = (ctx.catalogCalls || 0) + 1; },
   loadEpisode: async () => {}, renderEpisodes: () => {}, renderPlayerEpisodes: () => {},
   syncLineBadge: () => {},
   findEpisode: () => ep, esc: (x) => String(x),
@@ -158,7 +159,7 @@ statusEl.textContent = '正在等待浏览器验证（完成后自动重试）�
 vm.runInContext('verifyStatusShown = true; verifyStatusPrev = "";', ctx);
 fire({ kind: 'status', phase: 'failed', origin: 'https://gqc2.top' });
 assert.equal(statuses.at(-1), '', '验证失败也要清掉这句提示');
-assert.match(toasts.at(-1), /稍后可再试/);
+assert.match(toasts.at(-1), /正在自动重试目录/);
 
 // 3. 日志：环形上限、视图只显示末尾、导出/复制内容含环境与事件，且是用户主动下载。
 vm.runInContext('logLines.length = 0;', ctx);
