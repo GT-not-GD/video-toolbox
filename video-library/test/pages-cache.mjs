@@ -119,6 +119,7 @@ const ctx = {
   assetUrl: (u) => `asset:${u}`,
   nextEpisode: () => ({ ep: 2, label: '第2集' }),
   resolveAndProbe: async () => nextPlan,
+  ensureSW: async () => true,
   warmNext: (p) => { ctx.warmed = p; },
   renderCacheMeter: () => { ctx.meters = (ctx.meters || 0) + 1; },
   fetchImpl: async (u) => fetchImpl(u),
@@ -145,7 +146,8 @@ assert.match($('#cache-usage').textContent, /第2集 2\/2 片/);
 assert.match(html, /id="set-cachemb"/);
 assert.match(html, /id="btn-cache-clear"/);
 assert.match(html, /id="cache-meter"/);
-assert.match(html, /id="btn-diagnostics"/);
+assert.match(html, /id="btn-player-diagnostics"/);
+assert.match(html, /id="player-diag-view"/);
 assert.match(html, /id="ep-status"/);
 assert.match(css, /\.cache-bar > i/);
 assert.match(css, /\.diagnostics/);

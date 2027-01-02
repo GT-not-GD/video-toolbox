@@ -31,6 +31,7 @@ const ctx = {
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
   PROBE_TIMEOUT: 6000,
+  ensureSW: async () => true,
   assetUrl,
   settings: { tpl: TPL, playProxy: true },
   fetch: async (url, opts) => {
@@ -147,6 +148,12 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   ctx.settings.playProxy = false;
   assert.equal((await probeStream(stream('https://cdn.example.net/good.m3u8', 'm3u8'), href)).cls, 'untested');
   ctx.settings.playProxy = true;
+  // Service Worker 没接管时不能把 __vtb__/asset 的 404 记成线路坏了。
+  ctx.ensureSW = async () => false;
+  assert.equal((await probeStream(stream('https://cdn.example.net/good.m3u8', 'm3u8'), href)).cls, 'unknown',
+    'SW 未接管时不要误报解析失败');
+  ctx.ensureSW = async () => true;
+  ctx.settings.playProxy = true;
 }
 
 // 6b. 选集对象化：不同线路的同集链接、相对地址与未知链接都不能悄悄落到第 1 集。
@@ -228,7 +235,8 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(css, /\.player-episodes \{[^}]*grid-auto-rows: 32px/);
   assert.match(css, /\.player-episodes button \{[^}]*min-height: 30px/);
   assert.match(css, /\.player-controls input\[type="range"\] \{[^}]*padding: 0/);
-  assert.match(html, /id="btn-line-test"/);
+  assert.doesNotMatch(html, /id="btn-line-test"/, '整合线路移到播放器内');
+  assert.match(html, /id="btn-player-line-test"/);
   assert.match(html, /id="btn-line-auto"/);
   assert.match(html, /id="line-ranking"/);
   assert.match(app, /function lineScore/);
@@ -257,7 +265,10 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.match(app, /\{ probe: false \}/, '起播关键路径不做严格分片探活');
   assert.match(app, /function fetchViaProxyRaw/);
   // 详情精简：诊断可折叠、集数短文案、地址只在 title 里；缓存进度与上限可见。
-  assert.match(html, /id="btn-diagnostics"/);
+  assert.doesNotMatch(html, /id="btn-diagnostics"/, '诊断移进播放器');
+  assert.match(html, /id="btn-player-diagnostics"/);
+  assert.match(html, /id="btn-player-fetch-ep"/);
+  assert.match(html, /id="btn-player-delete"/);
   assert.match(html, /id="ep-status"/);
   assert.match(html, /id="cache-meter"/);
   assert.match(html, /id="set-cachemb"/);

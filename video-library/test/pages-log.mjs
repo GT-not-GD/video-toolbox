@@ -68,7 +68,7 @@ const URL = { createObjectURL: (blob) => { URL.lastBlob = blob; return 'blob:log
 const ep = { ep: 1, source: 'GX', label: '第1集', href: 'https://gqc2.top/bofang/7-GX-1.html' };
 const item = { id: 'lib-7', siteId: '7', title: '测试片', episodes: [ep, { ...ep, source: 'FB' }] };
 const ctx = {
-  saveLinePrefs: () => {}, detailEpisodes: (it) => (it?.episodes || []),
+  saveLinePrefs: () => {}, detailEpisodes: (it) => (it?.episodes || []), renderPlayerDiagnostics: () => {},
   pendingEpisodeRetry: null, settings: { cacheMB: 300, playProxy: true, autoLine: true }, measureLinesInBackground: () => {}, pickBestLine: async () => null,
   console, Error, String, Number, Object, Array, Set, Map, Promise, Math, Date, JSON, AbortSignal,
   document, $, URL, Blob: FakeBlob,
@@ -118,7 +118,7 @@ const useOf = (i) => rowOf(i).children[0];
 assert.equal(useOf(0).children[0].textContent, 'GX · 当前');
 assert.equal(useOf(1).children[0].textContent, 'FB');
 assert.match(useOf(0).children[1].textContent, /1080p（8 Mbps） · 220 ms · 无广告标记 · 成功率 65%/);
-assert.match(useOf(1).children[1].textContent, /480p（1\.2 Mbps） · 1800 ms · 已标记有广告 · 仅手动选用 · 成功率 20%/);
+assert.match(useOf(1).children[1].textContent, /480p（1\.2 Mbps） · 1800 ms · 已标记有广告 · 仍可选用 · 成功率 20%/);
 assert.equal(rowOf(1).classes.has('ad-line'), true);
 assert.match(useOf(1).title, /480p（1\.2 Mbps）.+已标记有广告/);
 assert.equal(rowOf(1).children[1].textContent, '取消广告标记');

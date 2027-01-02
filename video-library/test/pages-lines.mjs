@@ -136,7 +136,8 @@ const fast = { cls: 'ok', ms: 200, height: 1080, bandwidth: 8000000 };
 const slow = { cls: 'ok', ms: 3000, height: 480, bandwidth: 1000000 };
 assert.ok(ctx.lineScore(fast) > ctx.lineScore(slow), '快且高清的线路评分更高');
 assert.equal(ctx.lineScore({ cls: 'bad', ms: 10, height: 2160 }), -1000);
-assert.equal(ctx.lineScore(fast, { ads: true }), -1000, '标记有广告是硬排除，不再靠 -80 软扣分');
+assert.ok(ctx.lineScore(fast, { ads: true }) > 0 && ctx.lineScore(fast, { ads: true }) < ctx.lineScore(fast),
+  '广告只软扣分，分数仍为正、依然是可选项');
 assert.ok(ctx.lineScore({ cls: 'untested' }) < ctx.lineScore(fast));
 
 // 1. 验证所有线路：各自只取一个地址，逐条探活、量测、写偏好并排名。
@@ -150,13 +151,14 @@ assert.equal(rows.find((r) => r.name === 'ZY').cls, 'unknown', '探活超时不�
 assert.ok(rows.find((r) => r.name === 'ZY').score > -1000, '一次探活抖动不把能播的线路写成解析失败');
 assert.match(rows.find((r) => r.name === 'ZY').label, /本次探活未通过/);
 assert.equal(rows[0].name, 'GX', '可播且快、未被标记广告的线路排第一');
-assert.ok(rows.find((r) => r.name === 'ZL').score < rows.find((r) => r.name === 'FB').score,
-  '被标记广告的线路即使更快更清晰也排到后面');
+assert.ok(rows.find((r) => r.name === 'ZL').score < rows.find((r) => r.name === 'GX').score,
+  '广告线路排在又快又清晰的无广告线路后面，但仍可被选');
 assert.equal(saved()['7:GX'].height, 1080);
 assert.equal(saved()['7:GX'].okRate, 0.65, '成功率按指数滑动平均更新');
 assert.equal(saved()['7:ZL'].ads, true, '手动广告标记要保留');
 assert.equal(saved()['7:ZY'].okRate, 0.9, '本次没测到时不改旧成功率');
-assert.equal(rows.find((r) => r.name === 'ZL').score, -1000, '有广告线路直接垫底');
+assert.ok(rows.find((r) => r.name === 'ZL').score > 0, '有广告线路不再是 -1000 硬排除');
+assert.ok(rows.find((r) => r.name === 'ZL').score < rows.find((r) => r.name === 'GX').score, '有广告线路排在可播线路后面');
 
 // 2. 自动整合：选最佳线路后把本片锁定为「一条路线」，不每集重测。
 const winner = await ctx.pickBestLine(item, eps[0]);
@@ -194,7 +196,7 @@ ctx.syncLineBadge();
 assert.equal($('#player-line').textContent, '');
 assert.match($('#btn-line-ads').title, /整条线路/);
 
-// 5. 源测试要合理：10 条线路全测到，更好的第 7 条胜出；有广告的线路硬排除；
+// 5. 源测试要合理：10 条线路全测到，更好的第 7 条胜出；有广告线路只降优先度仍是备选；
 //    桥超时/空解析只算「本次没测到」，不写成解析失败、不改旧成功率。
 {
   const names = Array.from({ length: 10 }, (_, i) => `L${i + 1}`);
@@ -233,11 +235,12 @@ assert.match($('#btn-line-ads').title, /整条线路/);
   assert.ok(failed.score > -1000, '一次桥抖动不把能播的线路判成坏线');
   assert.equal(vm.runInContext("linePrefs['8:L1'].okRate", ctx), 0.8, '旧成功率保留');
   assert.match(rows.find((r) => r.name === 'L2').label, /下次自动重测/);
-  assert.equal(rows.find((r) => r.name === 'L9').score, -1000, '有广告线路直接垫底');
+  assert.ok(rows.find((r) => r.name === 'L9').score > 0, '有广告线路依然是可选项');
+  assert.ok(rows.find((r) => r.name === 'L9').score < rows.find((r) => r.name === 'L7').score, '有广告线路排后面');
   const winner = await ctx.pickBestLine(item2, manyEps[0]);
   assert.equal(winner.name, 'L7', '自动最佳线路绝不选有广告的那条');
   assert.equal(ctx.state.source, 'L7');
-  assert.equal(ctx.guessLineEpisode(item2, manyEps[0]).source, 'L7', '起播猜测也避开广告线路');
+  assert.equal(ctx.guessLineEpisode(item2, manyEps[0]).source, 'L7', '起播猜测优先无广告线路');
 
   // 验证完成后允许重测全部线路；冷却内不重复打桥。
   ctx.state.lineBusy = false;
@@ -253,8 +256,41 @@ assert.match($('#btn-line-ads').title, /整条线路/);
   ctx.state.lineBusy = false;
 }
 
+// 6. 广告线路不是硬排除：没有能播的无广告线路时，它依然是自动可选项。
+{
+  const names = ['A', 'B', 'C'];
+  const eps3 = names.map((s) => ({ ep: 1, sid: s, source: s, label: '第1集',
+    href: `https://gqc2.top/bofang/9-${s}-1.html` }));
+  const item3 = { id: 'lib-9', title: '测试片3', siteId: '9', episodes: eps3, streams: {} };
+  ctx.resolveEpisode = async (_it, href) => {
+    const e = eps3.find((x) => x.href === href);
+    return { streams: [{ type: 'm3u8', url: `https://cdn.example/9/${e.source}/1.m3u8`,
+      referer: href, current: true }], next: '' };
+  };
+  ctx.probeStream = async (s) => {
+    const name = s.url.split('/')[4];
+    return name === 'A' ? { cls: 'ok', label: '可用', ms: 200, height: 1080, bandwidth: 8000000 }
+      : { cls: 'bad', label: '返回网页（不是视频）', ms: 0 };
+  };
+  vm.runInContext("linePrefs['9:A'] = { ads: true, okRate: 0.9 };", ctx);
+  ctx.state.lineBusy = false;
+  ctx.state.lineChosenFor = '';
+  const ranked = await ctx.measureLines(item3, eps3[0]);
+  const ad = ranked.find((r) => r.name === 'A');
+  assert.equal(ad.cls, 'ok');
+  assert.ok(ad.score > 0, '广告线路分数仍为正，不再是 -1000');
+  assert.ok(ranked.find((r) => r.name === 'B').score < 0, '无广告但确实坏掉的线路才会垫底');
+  const winner = await ctx.pickBestLine(item3, eps3[0]);
+  assert.equal(winner.name, 'A', '唯一能播的线路有广告，也要能被自动选来播');
+  assert.equal(ctx.state.source, 'A');
+  // 全是广告线路时 guessLineEpisode 也必须给出一条，不能没有线路。
+  vm.runInContext("linePrefs['9:B'] = { ads: true }; linePrefs['9:C'] = { ads: true };", ctx);
+  assert.ok(ctx.guessLineEpisode(item3, eps3[0]), '全是广告线路也要能选一条起播');
+}
+
 // 4. UI 结构：按钮、面板与布局修复都在。
-assert.match(html, /id="btn-line-test"/);
+assert.doesNotMatch(html, /id="btn-line-test"/);
+assert.match(html, /id="btn-player-line-test"/);
 assert.match(html, /id="btn-line-auto"/);
 assert.match(html, /id="line-ranking"/);
 assert.match(app, /async function measureLines/);

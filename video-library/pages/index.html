@@ -79,10 +79,7 @@
       <div class="ep-head">
         <h3>选集 <span id="ep-count"></span></h3>
         <div class="ep-actions">
-          <button id="btn-line-test" title="验证所有线路能否播放、比较速度与画质，自动选最佳">整合线路 · 测速选最佳</button>
           <button id="btn-line-auto" title="选集时自动验证线路并沿用最佳的一条">自动最佳线路：关</button>
-          <button id="btn-fetch-ep">重新解析选集</button>
-          <button id="btn-diagnostics" title="展开线路评分与地址诊断">诊断</button>
         </div>
       </div>
       <div id="ep-status" class="ep-status hidden"></div>
@@ -96,7 +93,6 @@
     <div class="panel-foot">
       <button id="btn-add-library" class="primary hidden">加入片库</button>
       <button id="btn-blacklist" class="lib-only">加入黑名单</button>
-      <button id="btn-delete" class="danger lib-only">删除</button>
       <button data-close>关闭</button>
     </div>
   </div>
@@ -117,6 +113,13 @@
         <div class="plp-head"><b id="plp-title">换源</b><button id="btn-player-line-test" class="plp-test" type="button" title="重新验证全部线路能否播放，并刷新画质、速度、成功率与广告标记">测试所有源信息</button><button id="plp-close" class="plp-close" type="button" title="关闭换源" aria-label="关闭换源">×</button></div>
         <div id="player-lines-info" class="pe-line-info">当前线路：等待线路信息</div>
         <div id="player-lines" class="plp-list"></div>
+        <pre id="player-diag-view" class="plp-diag hidden"></pre>
+        <div class="plp-actions">
+          <button id="btn-player-fetch-ep" title="从原站重新解析本片选集">重新解析选集</button>
+          <button id="btn-player-diagnostics" title="在视频里查看线路评分与诊断日志">诊断</button>
+          <button id="btn-player-log-export" title="导出诊断日志 txt">导出日志</button>
+          <button id="btn-player-delete" class="danger" title="从片库删除当前这部片">删除本片</button>
+        </div>
       </div>
       <!-- 控制条自绘：播放/进度/音量与选集、下一集、全屏都在同一行，不再浮在原生控件上 -->
       <div class="player-controls" id="player-controls" aria-label="播放控制">

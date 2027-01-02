@@ -191,6 +191,37 @@ assert.equal(ctx.playCtx.number, 3, '换线路不能掉回第 1 集');
 ctx.onPlaybackError('MEDIA_ERROR');
 assert.equal($('#player-episodes').classList.contains('hidden'), false, '线路用尽后打开播放器内选集');
 
+// 5b. plan.streams 只有一条线路时，出错要解析本集其它线路并起播（含广告线路作最后备选）。
+{
+  const eps2 = [1, 2, 3].flatMap((n) => ['1', '2', '3'].map((src) => ({
+    ep: n, sid: src, source: src, label: `第${n}集`, href: `https://gqc2.top/bofang/7-${src}-${n}.html`,
+  })));
+  const item2 = { ...item, episodes: eps2 };
+  const lineStream = (src, n) => ({ type: 'm3u8', source: '本集播放器', current: true,
+    url: `https://line${src}.example.net/ep${n}/index.m3u8`,
+    referer: eps2.find((e) => e.ep === n && e.source === src).href });
+  const oldResolve = ctx.resolveEpisode;
+  ctx.resolveEpisode = async (_it, href) => {
+    const m = /-(\d+)-(\d+)\.html/.exec(String(href));
+    return { streams: [lineStream(m?.[1] || '1', Number(m?.[2]) || 1)], next: '' };
+  };
+  vm.runInContext("linePrefs['7:2'] = { ads: true, okRate: 0.9 };", ctx);
+  const ep3 = eps2.find((e) => e.ep === 3 && e.source === '1');
+  const s3 = lineStream('1', 3);
+  ctx.play(item2, ep3, s3, { item: item2, ep: ep3, streams: [s3], results: [{ cls: 'untested' }], best: s3 });
+  await ctx.onPlaybackError('networkError / manifestLoadError');
+  const switched = ctx.playCtx;
+  assert.equal(switched.number, 3, '自动换线路不能掉回第 1 集');
+  assert.notEqual(switched.ep.source, '1', '要真的解析并切到别的线路');
+  assert.equal(switched.ep.source, '3', '广告线路只排后面，先试无广告的 3 线');
+  assert.match(switched.stream.url, /line3\.example\.net/);
+  // 再来一次错误：连广告线路也要试到，不会只剩黑屏。
+  await ctx.onPlaybackError('networkError');
+  assert.equal(ctx.playCtx.number, 3);
+  assert.equal(ctx.playCtx.ep.source, '2', '无广告线路都失败后，广告线路依然是可选项');
+  ctx.resolveEpisode = oldResolve;
+}
+
 // 6. 同一个按钮进入/退出网页内铺满，全程不申请浏览器真全屏；原生全屏按钮与 Esc 同步状态。
 ctx.toggleCinema();
 assert.equal(fsEl, null, '退出网页全屏不应触发浏览器全屏');
