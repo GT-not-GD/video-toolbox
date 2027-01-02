@@ -78,6 +78,14 @@ const streamOf = (e) => ({ type: 'm3u8', source: '本集播放器', current: tru
 let resolveCalls = 0;
 const resolvedHrefs = [];
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, URL, Uint8Array, TextDecoder, Date, Error, JSON, Math, Number, Object, String, Array, Set, Map, Promise,
@@ -175,7 +183,7 @@ assert.ok(resolvedHrefs.at(-1).includes('-GX-2.html'), '选集入口也强制走
 
 // 3. 手动「标记有广告」会写盘并让下次选集重新选路。
 const ranking = $('#line-ranking');
-const flag = ranking.children.flatMap((r) => r.children || []).find((b) => b.textContent === '标记有广告');
+const flag = ranking.children.flatMap((r) => r.children || []).find((b) => b.textContent === '标记画面广告');
 assert.ok(flag, '线路面板要有广告标记按钮');
 flag.fire('click');
 assert.equal(saved()['7:GX'].ads, true);

@@ -78,6 +78,14 @@ const state = {
   cache: null, cacheTracks: new Map(),
 };
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, URL, String, Number, Object, Array, Set, Map, Promise, Error, JSON, Math, Date,
@@ -110,8 +118,8 @@ assert.equal(nameOf(1), 'FB');
 assert.match(useOf(0).children[1].textContent, /无广告标记/);
 assert.match(useOf(0).title, /画质未验证.*整条线路/);
 assert.equal(rowOf(0).classList.contains('on'), true, '当前线路高亮');
-assert.match(rowOf(0).children[1].textContent, /标记有广告/);
-assert.match(rowOf(0).children[1].textContent, /标记有广告/, '标记广告只留在每行的按钮');
+assert.match(rowOf(0).children[1].textContent, /标记画面广告/);
+assert.match(rowOf(0).children[1].textContent, /标记画面广告/, '标记广告只留在每行的按钮');
 assert.match(rowOf(0).children[1].title, /整条线路/);
 assert.match($('#player-lines-info').textContent, /当前线路：GX 线/);
 assert.equal(drawer.children[3].dataset.cacheKey, 'lib-7:GX:1');
@@ -132,7 +140,7 @@ assert.ok(vm.runInContext('linePrefs', ctx), 'linePrefs 初始化');
 vm.runInContext("linePrefs['7:GX'] = { ads: false, name: 'GX' };", ctx);
 await ctx.toggleLineAds();
 assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), true, '标记的是整条线路，不是单一一集');
-assert.match(lines.children[0].children[1].textContent, /取消广告标记/, '逐行按钮同步广告状态');
+assert.match(lines.children[0].children[1].textContent, /取消画面广告标记/, '逐行按钮同步广告状态');
 assert.equal(state.lineChosenFor, '', '标记后下次选集重新选路');
 await ctx.toggleLineAds();
 assert.equal(vm.runInContext("linePrefs['7:GX'].ads", ctx), false, '再点一次可取消');

@@ -46,9 +46,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .activity-bar.done > i { background: rgba(78,161,255,.25); }
 .activity-bar.indeterminate > i { width: 32%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: act-slide 1.5s linear infinite; }
 .activity.warn .activity-bar > i { background: var(--accent); }
+/* 播放器内的状态条默认收起，只有鼠标靠近顶部才淡入 */
+.activity.in-player { z-index: 5; background: rgba(9,13,20,.92); opacity: 0; transform: translateY(-100%); transition: opacity .25s ease, transform .25s ease; }
+.activity.in-player.show { opacity: 1; transform: none; }
 #empty-hint { white-space: pre-line; }
 @keyframes act-slide { from { transform: translateX(-100%); } to { transform: translateX(410%); } }
-.activity.in-player { z-index: 5; background: rgba(9,13,20,.92); }
 
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
 .brand { display: flex; align-items: baseline; gap: 10px; }
@@ -250,7 +252,24 @@ code { background: #0b0f15; padding: 1px 4px; border-radius: 3px; }
 #modal-player.cinema .player-episodes { top: 64px; bottom: 58px; }
 #modal-player.cinema .player-controls { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.78); transition: opacity .25s ease; }
 #modal-player.cinema .panel-head { transition: opacity .25s ease; }
-#modal-player.cinema.controls-hidden .player-controls, #modal-player.cinema.controls-hidden .panel-head { opacity: 0; pointer-events: none; }
+#modal-player.cinema.controls-hidden .player-controls, #modal-player.cinema.controls-hidden .panel-head,
+#modal-player.cinema.controls-hidden .player-lines-panel, #modal-player.cinema.controls-hidden .player-episodes,
+#modal-player.cinema.controls-hidden .player-skip-panel { opacity: 0; pointer-events: none; }
+.player-lines-panel, .player-episodes, .player-skip-panel { transition: opacity .25s ease; }
+/* 屏蔽广告片段：与换源/选集互斥的播放器内小面板 */
+.player-skip-panel { position: absolute; top: 56px; left: 12px; z-index: 6; width: min(330px, 78%); display: flex; flex-direction: column; gap: 8px; padding: 10px; background: rgba(14,18,26,.96); border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
+#modal-player.cinema .player-skip-panel { top: 64px; }
+.psp-head { display: flex; align-items: center; gap: 8px; }
+.psp-head span { color: var(--dim); font-size: 11px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.psp-head button { padding: 2px 8px; font-size: 16px; line-height: 1.2; color: var(--dim); }
+.psp-note { margin: 0; color: var(--dim); font-size: 11px; line-height: 1.5; }
+.psp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.psp-actions button { flex: 1 1 auto; padding: 4px 6px; font-size: 11px; white-space: nowrap; }
+.psp-actions button.on { border-color: var(--accent); color: var(--accent); }
+.psp-list { display: flex; flex-direction: column; gap: 5px; max-height: 180px; overflow-y: auto; }
+.psp-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); }
+.psp-row span { flex: 1 1 auto; }
+.psp-row button { padding: 2px 7px; font-size: 11px; }
 #modal-player.cinema.controls-hidden #video { cursor: none; }
 #modal-player.cinema #video { flex: 1 1 0; height: 0; min-height: 0; }
 @media (max-width: 620px) {

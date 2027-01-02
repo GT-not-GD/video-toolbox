@@ -92,6 +92,14 @@ class Harness {
     win.top = win;
     const h = this;
     const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
       win, host, VTB_SITE: site,
       document: { documentElement: { outerHTML: html } },

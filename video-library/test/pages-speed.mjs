@@ -31,6 +31,14 @@ const item = { id: 'lib-7', title: '测试片', episodes: lines };
 const ADS_PENALTY = 35;
 const linePrefs = { '7:GX': { ads: true }, '7:FB': { okRate: 0.9, ms: 120 } };
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   isTransientLineError: (e) => /超时|无响应|验证/.test(String(e?.message || e)), pendingEpisodeRetry: null,

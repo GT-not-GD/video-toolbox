@@ -28,6 +28,14 @@ const assetUrl = (target, referer = '') =>
 let calls = [];
 let rules = [];
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []),
   console, URL, Uint8Array, TextDecoder, Response, AbortSignal, Date, Error, JSON, String, Number, Set, Map,
@@ -258,7 +266,7 @@ const nextEpisode = vm.runInContext('nextEpisode', ctx);
   assert.doesNotMatch(html, /id="btn-player-ads"/, '换源面板顶部重复的广告按钮已删除');
   assert.match(html, /id="btn-player-line-test"/, '换源面板内可直接测试所有源信息');
   assert.match(app, /function syncLineBadge/);
-  assert.match(app, /整条线路降为低优先度，不是单一一集/);
+  assert.match(app, /无法快进屏蔽的画面广告/);
   assert.match(app, /controls-hidden/);
   assert.match(app, /function bindScrollbarHints/);
   assert.match(css, /controls-hidden \.player-controls/);

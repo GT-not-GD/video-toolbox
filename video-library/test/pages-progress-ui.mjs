@@ -46,6 +46,14 @@ const $ = (sel) => dom.window.document.querySelector(sel);
 const calls = [], timers = [], toasts = [];
 const state = { detail: item, episode: null, source: '', lineChosenFor: '', lineBusy: false };
 const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
   console, URL, String, Number, Math, Date, Object, Array, Set, Map, Promise, JSON,
   document: dom.window.document, $, store, makeKey, state,

@@ -53,7 +53,7 @@ assert.match(app, /Service Worker 未接管，跳过预缓冲/);
 assert.match(app, /播放出错自动换 \$\{e\.source/);
 assert.match(app, /const lines = detailEpisodes\(ctx\.item\)\.filter\(\(e\) => e\.ep === ctx\.number/);
 assert.match(app, /playbackFailoverGen === gen/);
-assert.match(app, /已标记有广告 · 仍可选用/);
+assert.match(app, /画面广告 · 仍可选用（快进不了）/);
 assert.doesNotMatch(app, /仅手动选用/);
 assert.doesNotMatch(app, /没有可自动选用的无广告线路/, '广告线路已是备选，别再显示旧文案');
 
@@ -77,6 +77,14 @@ assert.doesNotMatch(app, /没有可自动选用的无广告线路/, '广告线�
     { name: '2', label: '本次没测到', height: 0, score: 55 },
   ] };
   const ctx = {
+  togglePlayerLines: () => {},
+  togglePlayerEpisodes: () => {},
+  renderSkipList: () => {},
+  enforceSkipRanges: () => {},
+  renderSkipTime: () => {},
+  togglePlayerSkip: () => {},
+  holdPlayerPanels: () => {},
+  wakeControls: () => {},
   renderActivity: () => {},
     console, Date, String, Number, Object, Array, Math, JSON,
     $, state, logLines,
