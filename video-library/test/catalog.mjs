@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { buildListUrl, parseListPath, parseCatalog, DEFAULT_CATALOG, SEG } from '../pages/catalog.js';
+import { buildListUrl, parseListPath, parseCatalog, parseCards, parsePager, parseFilters, DEFAULT_CATALOG, SEG } from '../pages/catalog.js';
 
 const DOMParser = new JSDOM().window.DOMParser;
 const parser = new DOMParser();
@@ -113,3 +113,59 @@ const empty = parseCatalog('<html><body><p>没有内容</p></body></html>', BASE
 assert.equal(empty.cards.length, 0);
 assert.equal(empty.pager.current, 1);
 console.log('内置目录通过：12 段 URL 拼装、卡片/封面/角标识别、懒加载封面、CDN 资源域识别、分页与筛选链接解析');
+
+
+// ── 第二十五轮 BUG-05 / 06 / 15 防回归 ────────────────────────────────────
+// 片名自带年份 / HD / 第N次… 不应被角标正则误过滤（宽松正则只用于 pickBadge）。
+{
+  const html = `<!doctype html><html><body><ul>
+  ${CARD('777001', '2024 HD 第100次告白', '更新至12集', '主演甲')}
+  ${CARD('777002', 'HD重制版', 'HD', '主演乙')}
+  </ul></body></html>`;
+  const cards = parseCards(parser.parseFromString(html, 'text/html'), BASE);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].title, '2024 HD 第100次告白');
+  assert.equal(cards[1].title, 'HD重制版');
+  assert.ok(cards[0].title.includes('2024'), '片名里的年份不能导致整卡被丢弃');
+}
+
+// 混合筛选链接：一条 /vodshow/ 链接带五个字段，标签只能登记到真正变化的那个字段。
+{
+  const base = buildListUrl({ ...DEFAULT_CATALOG, page: 3 });
+  const html = `<!doctype html><html><body><nav>
+  <a href="/vodshow/dongman-%E6%97%A5%E6%9C%AC-hits---------.html">日本</a>
+  <a href="/vodshow/dongman--time---------.html">按时间</a>
+  <a href="/vodshow/dianying-----------.html">电影</a>
+  <a href="/vodshow/dongman---%E7%A7%91%E5%B9%BB--------.html">科幻</a>
+  <a href="/vodshow/dongman--hits---------2026.html">2026</a>
+  </nav></body></html>`;
+  const doc = parser.parseFromString(html, 'text/html');
+  const f = parseFilters(doc, base);
+  const label = (k, v) => f[k].find((x) => x.value === v)?.label;
+  assert.equal(label('region', '日本'), '日本');
+  assert.equal(label('type', '科幻'), '科幻');
+  assert.equal(label('year', '2026'), '2026');
+  assert.equal(label('sort', 'time'), '按时间');
+  assert.equal(label('channel', 'dianying'), '电影');
+  for (const key of ['channel', 'sort', 'type', 'year']) {
+    assert.ok(f[key].every((x) => x.label !== '日本') || key === 'region',
+      `地区标签「日本」不该串到 ${key}`);
+  }
+  assert.ok(!f.sort.some((x) => x.label === '科幻'), '类型标签不该串到 sort');
+  assert.ok(!f.year.some((x) => x.label === '电影'), '频道标签不该串到 year');
+}
+
+// 正文里的「评分 9/10」「更新 2026/12」不能污染分页容器里的「第 2 页 / 共 15 页」。
+{
+  const html = `<!doctype html><html><body>
+  <p>评分 9/10 · 更新 2026/12 · 第 12 集 / 24 集</p>
+  <div class="stui-page"><a href="/vodshow/dongman--hits------3---.html">下页</a><span>第 2 页 / 共 15 页</span></div>
+  </body></html>`;
+  const page = parsePager(parser.parseFromString(html, 'text/html'), BASE);
+  assert.equal(page.current, 2);
+  assert.equal(page.totalPages, 15);
+  const noPager = parsePager(parser.parseFromString(
+    '<!doctype html><html><body><p>评分 9/10 · 更新 2026/12</p></body></html>', 'text/html'), BASE);
+  assert.equal(noPager.current, 1, '正文数字不能冒充当前页');
+  assert.equal(noPager.totalPages, 0);
+}

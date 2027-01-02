@@ -103,5 +103,6 @@ export function buildPlayUrl(site, origin, id, ep, sid = '') {
 
 export function buildDetailUrl(site, origin, id) {
   const base = origin || SITES[site].defaultOrigin;
+  if (site === 'gqc') return `${base}/neirong/${id}.html`;
   return `${base}/detail/${id}.html`;
 }

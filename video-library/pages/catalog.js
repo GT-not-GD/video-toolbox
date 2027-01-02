@@ -81,6 +81,8 @@ function climbCard(a, base) {
 const CARD_SEL = 'li, .stui-vodlist__box, .myui-vodlist__box, .module-item, .public-list-box, .vodlist__box';
 const BAD_IMG = /(?:logo|icon|loading|blank|placeholder|qrcode|avatar|1x1)/i;
 const BADGE_RE = /更新至|完结|共\d+集|全\d+集|HD|第\d+集|20\d{2}|连载|集全|已完结/i;
+// 片名里可能自带年份/HD/第N次…，排除角标要精确匹配整串，不能用宽松的 BADGE_RE。
+const BADGE_EXACT = /^(?:更新至.*|.*?已?完结|共\d+集|全\d+集|集全|HD|连载中?|第\d+集|20\d{2})$/i;
 const BADGE_CLASS = /(?:remark|tag|note|score|hint|badge|status|pic-text|pic-tag|text-muted|jidi)/i;
 
 // 共青春把列表封面做成懒加载：地址常挂在 <a>/<div> 的 data-original 或
@@ -135,7 +137,7 @@ function pickTitle(el, base) {
   const anchors = [...el.querySelectorAll('a[href]')].filter((a) => detailId(a.getAttribute('href'), base));
   const named = anchors.find((a) => {
     const t = (a.getAttribute('title') || '').trim();
-    return t && !BADGE_RE.test(t);
+    return t && !BADGE_EXACT.test(t);
   });
   if (named) return named.getAttribute('title').trim();
   const img = el.querySelector('img[alt]');
@@ -144,7 +146,7 @@ function pickTitle(el, base) {
   if (titled && titled.textContent.trim()) return titled.textContent.trim().slice(0, 80);
   const plain = anchors.find((a) => {
     const t = (a.textContent || '').replace(/\s+/g, ' ').trim();
-    return t && !BADGE_RE.test(t) && t.length <= 80;
+    return t && !BADGE_EXACT.test(t) && t.length <= 80;
   });
   return plain ? plain.textContent.replace(/\s+/g, ' ').trim() : '';
 }
@@ -205,13 +207,28 @@ export function parsePager(doc, base) {
   };
   const body = (doc.body?.textContent || '').replace(/\s+/g, ' ');
   const counted = /当前第\s*(\d+)\s*页[，,]\s*共\s*(\d+)\s*个影片/.exec(body);
-  const ratio = /(\d+)\s*\/\s*(\d+)/.exec(body);
+  // 页码优先从分页容器里读；整页文本里的「评分 9/10」「更新 2026/12」不能污染 current/totalPages。
+  const BAD_RATIO_CTX = /(?:评分|得分|更新|日期|[集话]\s*\d+\s*\/)/i;
+  const ratioFrom = (text) => {
+    for (const m of String(text || '').matchAll(/(\d+)\s*\/\s*(\d+)/g)) {
+      const cur = Number(m[1]), total = Number(m[2]);
+      if (!(cur >= 1 && cur <= total && total <= 100000)) continue;
+      if (BAD_RATIO_CTX.test(String(text).slice(Math.max(0, m.index - 12), m.index))) continue;
+      return { current: cur, totalPages: total };
+    }
+    return null;
+  };
+  const pagerText = [...doc.querySelectorAll('[class*="page"], [id*="page"], .pagination')]
+    .map((n) => (n.textContent || '').replace(/\s+/g, ' ')).join(' ');
+  const cnPage = /第\s*(\d+)\s*页\s*[\/,，]*\s*共\s*(\d+)\s*页/.exec(pagerText) || /第\s*(\d+)\s*页\s*[\/,，]*\s*共\s*(\d+)\s*页/.exec(body);
+  const ratio = (cnPage ? { current: Number(cnPage[1]), totalPages: Number(cnPage[2]) } : null)
+    || (pagerText ? ratioFrom(pagerText) : null) || ratioFrom(body);
   const fromUrl = parseListPath(base);
   return {
     next: find('下页') || find('下一页'),
     prev: find('上页') || find('上一页'),
-    current: (counted && Number(counted[1])) || (ratio && Number(ratio[1])) || fromUrl?.page || 1,
-    totalPages: (ratio && Number(ratio[2])) || 0,
+    current: (counted && Number(counted[1])) || (ratio && ratio.current) || fromUrl?.page || 1,
+    totalPages: (ratio && ratio.totalPages) || 0,
     totalItems: (counted && Number(counted[2])) || 0,
   };
 }
@@ -219,6 +236,8 @@ export function parsePager(doc, base) {
 export function parseFilters(doc, base) {
   const out = { channel: [], region: [], sort: [], type: [], year: [] };
   const seen = Object.fromEntries(Object.keys(out).map((k) => [k, new Set()]));
+  const keys = Object.keys(out);
+  const baseParsed = parseListPath(base);
   for (const a of doc.querySelectorAll('a[href]')) {
     const href = absolute(a.getAttribute('href'), base);
     if (!href || !/\/vodshow\//.test(href)) continue;
@@ -226,11 +245,19 @@ export function parseFilters(doc, base) {
     if (!parsed) continue;
     const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
     if (!label || label.length > 20) continue;
-    for (const key of Object.keys(out)) {
+    // 一条 /vodshow/ 链接同时带五个字段；只给「相对当前页真的变了的字段」登记标签，
+    // 否则「日本」这类地区文字会被写进 channel/sort/type/year 的标签，下拉选项全串台。
+    if (!baseParsed) continue;
+    const changed = keys.filter((k) => String(parsed[k] || '') !== String(baseParsed[k] || ''));
+    if (!changed.length) continue;
+    for (const key of changed) {
       const value = parsed[key];
-      if (!value || seen[key].has(value) || key === 'page') continue;
+      if (!value || seen[key].has(value)) continue;
+      const canon = (CANONICAL[key] || []).find((x) => x.value === value);
+      const sortLabel = key === 'sort' && { hits: '按人气', time: '按时间', score: '按评分' }[value];
       seen[key].add(value);
-      out[key].push({ value, label: key === 'sort' && { hits: '按人气', time: '按时间', score: '按评分' }[value] || label });
+      // 多字段一起变的链接文字只属于其中一个字段，用规范名或值本身兜底，绝不借来当别的字段标签。
+      out[key].push({ value, label: canon?.label || sortLabel || (changed.length === 1 ? label : value) });
     }
   }
   for (const key of Object.keys(out)) {

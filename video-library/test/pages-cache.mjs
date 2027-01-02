@@ -167,3 +167,56 @@ assert.match(app, /\$\('#ep-count'\)\.textContent = `\$\{eps\.length\} 集`/);
 assert.match(app, /b\.title = `\[\$\{s\.type\.toUpperCase\(\)\}\] \$\{s\.url\}`/);
 
 console.log('Pages 分片预缓冲通过：预算可调、顺序缓存、进度可见、本集完自动接下一集、详情精简');
+
+
+// ── 第二十五轮 BUG-08 / 09 防回归 ─────────────────────────────────────────
+// 缺少 Content-Length 的缓存条目仍要按真实字节统计，不能记成 0。
+{
+  const c = new FakeCache();
+  await c.put('https://cdn/no-length.ts', new Response(new Uint8Array(37),
+    { status: 200, headers: { 'Content-Type': 'video/mp2t' } }));
+  assert.equal((await cacheUsage(c)).bytes, 37, '无 Content-Length 时按 arrayBuffer 实际长度算');
+  const c2 = new FakeCache();
+  await c2.put('https://cdn/zero-length.ts', new Response(new Uint8Array(12),
+    { status: 200, headers: { 'Content-Length': '0' } }));
+  // 假缓存复用同一个 Response 对象，重复读会耗尽 body；真实 Cache Storage 每次 match 给新对象。
+  assert.equal((await cacheUsage(c2)).bytes, 12, 'Content-Length: 0 也要回退读实际长度');
+}
+
+// 失败分片只计入 failed，不能冒充已成功缓存的 done。
+{
+  const c = new FakeCache();
+  const urls = ['https://cdn/ok1.ts', 'https://cdn/bad.ts', 'https://cdn/ok2.ts'];
+  const out = await cacheSegments(urls, {
+    cache: c, budget: 10000, concurrency: 1,
+    fetchImpl: async (u) => u.includes('bad') ? new Response('', { status: 500 }) : fetchImpl(u),
+  });
+  assert.equal(out.done, 2, '两片成功，done 只数成功');
+  assert.equal(out.failed, 1);
+  assert.equal(out.bytes, 200);
+  assert.equal((await cacheUsage(c)).bytes, 200);
+}
+
+// BUG-08：从 50% 位置起播，跳过的片头不算已缓冲完。
+{
+  const seen = [];
+  const realMeter = ctx.renderCacheMeter;
+  ctx.renderCacheMeter = () => { seen.push(ctx.state.cache && { ...ctx.state.cache }); return realMeter(); };
+  $('#video').duration = 100;
+  $('#video').currentTime = 50;
+  ctx.segmentUrls = async (u) => u.includes('ep1.m3u8')
+    ? Array.from({ length: 6 }, (_, i) => `https://cdn/ep1-${i}.ts`) : (segmentOf[u] || []);
+  ctx.state.cache = null;
+  ctx.state.nextPlan = nextPlan;
+  await ctx.runSegmentCache({ item: {}, ep: { ep: 1, label: '第1集' },
+    best: { type: 'm3u8', url: 'https://cdn/ep1.m3u8' } }, 1, 1);
+  const first = seen.filter((c) => c && c.key && c.label === '第1集' && c.done >= c.total).at(-1);
+  assert.ok(first, '应看到第一集缓存收尾状态');
+  assert.equal(first.complete, false, '中途续播不能标 complete=true');
+  assert.match(first.note, /片头未缓存/);
+  assert.equal($('#video').duration, 100);
+  delete $('#video').duration;
+  delete $('#video').currentTime;
+  ctx.segmentUrls = async (u) => segmentOf[u] || [];
+  ctx.renderCacheMeter = realMeter;
+}

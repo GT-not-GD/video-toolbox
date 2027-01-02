@@ -626,7 +626,16 @@ function assetUrl(target, referer = '') {
   return new URL('__vtb__/asset', SCOPE).href + '?' + q;
 }
 
-async function ensureSW() {
+async function notifyCachePolicy() {
+  try {
+    navigator.serviceWorker?.controller?.postMessage?.({
+      type: 'cachePolicy', enabled: !!settings.cacheMB,
+      limit: Math.min(1600, Math.max(1, Math.floor(cacheBudgetBytes(settings.cacheMB) / (256 * 1024)) || 1)),
+    });
+  } catch { /* 老版 SW 不认，也不影响播放 */ }
+}
+
+function ensureSW() {
   if (!('serviceWorker' in navigator)) return false;
   if (swReady) return swReady;
   const sw = navigator.serviceWorker;
@@ -648,6 +657,7 @@ async function ensureSW() {
         }
       } finally { sw.removeEventListener?.('controllerchange', onChange); }
       state.swWaiting = false; renderActivity();
+      notifyCachePolicy();
       const ok = !!sw.controller;
       if (!ok) logEvent('bridge', 'Service Worker 已就绪但还没接管本页，播放/探活改用直连实测', 'warn');
       return ok;
@@ -830,10 +840,12 @@ async function runSegmentCache(plan, gen, token) {
     concurrency: 2, fetchImpl: (u) => segmentResponse(u, plan.best.referer || plan.ep.href),
     onProgress: progress, shouldStop: () => !alive() });
   if (!alive()) return;
-  const firstDone = !out.stopped && !out.failed && out.done >= out.total;
+  // out.done 从 start 起算；start > 0 时片头并未下载/验证，不能算整集已缓冲完。
+  const firstDone = start === 0 && !out.stopped && !out.failed && out.done >= out.total;
   state.cache = { key: epKey, urls, src, complete: firstDone, label: label(), done: out.done, total: out.total,
     bytes: out.bytes, budget,
-    note: out.stopped ? '已达上限' : out.failed ? `本集完（${out.failed} 片失败）` : '本集已缓冲完' };
+    note: out.stopped ? '已达上限' : out.failed ? `本集完（${out.failed} 片失败）`
+      : start > 0 ? '本集后半段已缓冲（片头未缓存）' : '本集已缓冲完' };
   logEvent('cache', `${label()} ${state.cache.note} · ${out.done}/${out.total} 片 · ${Math.round(out.bytes / 1024 / 1024)} MB`,
     out.failed || out.stopped ? 'warn' : 'info');
   renderCacheMeter();
@@ -2663,6 +2675,7 @@ function closePlayer() {
   modal('#modal-player', false);
   $('#player-episodes').classList.add('hidden');
   $('#player-lines-panel').classList.add('hidden');
+  togglePlayerSkip(false);
   state.cache = null; renderCacheMeter();
   renderEpisodes();
   renderActivity();
@@ -2830,6 +2843,7 @@ $('#set-save').addEventListener('click', () => {
     cacheMB: cacheBudgetMB($('#set-cachemb').value),
   };
   saveSettings();
+  notifyCachePolicy();
   if (playCtx) startSegmentCache(playCtx.plan); // 改上限立即按新预算继续缓存
   renderCacheMeter();
   render();

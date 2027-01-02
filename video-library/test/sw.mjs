@@ -18,9 +18,10 @@ const self = {
   clients: { claim: () => Promise.resolve() },
   addEventListener: (name, fn) => { handlers[name] = fn; },
 };
-const calls = [];
-const fakeFetch = async (url) => {
+const calls = [], fetchOptions = [];
+const fakeFetch = async (url, opts) => {
   calls.push(url);
+  fetchOptions.push(opts);
   if (url.includes('index.m3u8')) {
     return new Response('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.key"\n#EXTINF:10,\nseg1.ts\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nsub/index.m3u8\n#EXT-X-ENDLIST\n',
       { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
@@ -30,9 +31,10 @@ const fakeFetch = async (url) => {
 const ctx = vm.createContext({ self, console, URL, URLSearchParams, TextDecoder, Response, AbortSignal, fetch: fakeFetch });
 vm.runInContext(code, ctx, { filename: 'sw.js' });
 
-async function dispatch(url) {
+async function dispatch(url, reqHeaders = {}) {
   let pending;
-  handlers.fetch({ request: { url, headers: { get: () => null } }, respondWith: (p) => { pending = p; } });
+  handlers.fetch({ request: { url, headers: { get: (k) => reqHeaders[k.toLowerCase()] || null } },
+    respondWith: (p) => { pending = p; } });
   return pending ? await pending : null;
 }
 
@@ -82,3 +84,45 @@ assert.equal(calls.length, before + 1, '命中缓存不能再打上游');
 assert.deepEqual([...new Uint8Array(await cached.arrayBuffer())], [1, 2, 3, 4]);
 
 console.log('Service Worker 通过：m3u8 改写、URI 属性、自定义模板与 referer、二进制透传、参数校验、跨域忽略、分片缓存命中');
+
+
+// ── 第二十五轮 BUG-10 防回归 ──────────────────────────────────────────────
+// 代理返回 HTTP 200 的 HTML 验证页时，不能把错误页当视频分片写进缓存。
+{
+  const htmlUrl = 'https://cdn.example.com/hls/challenge.ts';
+  const before = store.size;
+  const originFetch = ctx.fetch;
+  ctx.fetch = async (url) => {
+    calls.push(url);
+    return new Response('<!doctype html><html><head><title>Just a moment...</title></head><body>'
+      + 'checking your browser '.repeat(20) + '</body></html>',
+      { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  };
+  const res = await dispatch(`${ASSET}?url=${encodeURIComponent(htmlUrl)}`);
+  assert.equal(res.status, 200);
+  assert.equal(store.size, before, 'text/html 验证页不写入分片缓存');
+  ctx.fetch = originFetch;
+}
+
+// Range 请求透传给代理，且局部响应不写完整分片缓存。
+{
+  const rangeUrl = 'https://cdn.example.com/hls/range.ts';
+  const before = store.size, n = calls.length;
+  const res = await dispatch(`${ASSET}?url=${encodeURIComponent(rangeUrl)}`, { range: 'bytes=100-199' });
+  assert.equal(res.status, 200);
+  assert.equal(calls.length, n + 1);
+  assert.equal(fetchOptions.at(-1).headers.Range, 'bytes=100-199', 'Range 头要透传');
+  assert.equal(store.size, before, 'Range 响应不能当完整分片缓存');
+}
+
+// 页面把 cacheMB=0 同步给 SW 后，连正常分片也不再顺手缓存。
+{
+  handlers.message({ data: { type: 'cachePolicy', enabled: false, limit: 100 }, waitUntil: () => {} });
+  const offUrl = 'https://cdn.example.com/hls/off.ts';
+  const before = store.size;
+  await dispatch(`${ASSET}?url=${encodeURIComponent(offUrl)}`);
+  assert.equal(store.size, before, '预缓冲关闭时 SW 不写缓存');
+  handlers.message({ data: { type: 'cachePolicy', enabled: true, limit: 100 }, waitUntil: () => {} });
+  await dispatch(`${ASSET}?url=${encodeURIComponent(offUrl)}`);
+  assert.ok(store.size > before, '重新开启后恢复分片缓存');
+}

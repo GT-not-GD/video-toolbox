@@ -107,6 +107,14 @@ try {
   assert.equal(list.body.merged, 1);
   assert.equal(list.body.failed.length, 0);
 
+  // BUG-12：畸形路径与非法 URL 都要返回 400，而不是 502 或未捕获异常崩掉服务。
+  const badPath = await api('/%E0%A4%A');
+  assert.equal(badPath.status, 400, JSON.stringify(badPath.body));
+  assert.match(JSON.stringify(badPath.body), /请求路径无效/);
+  const badUrl = await api('/api/import', { method: 'POST', body: JSON.stringify({ url: 'http://[invalid' }) });
+  assert.equal(badUrl.status, 400, JSON.stringify(badUrl.body));
+  assert.match(JSON.stringify(badUrl.body), /URL 格式无效/);
+  assert.equal((await api('/api/items')).status, 200, '畸形请求后服务仍存活');
   const restored = await api('/api/restore', { method: 'POST', body: JSON.stringify({ doc: exported }) });
   assert.equal(restored.body.items, 1);
   console.log('端到端通过：详情导入 → 选集解析 → m3u8 改写 → 分片转发 → 封面 → 进度 → 列表翻页 → 导出恢复');
