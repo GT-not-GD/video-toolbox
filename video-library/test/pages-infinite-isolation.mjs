@@ -70,6 +70,7 @@ const ctx = {
   },
   parseListPath: (url) => ({ page: pageOf(url) }),
   populateFilters: () => {}, saveFilter: () => {}, render: () => {}, logEvent: () => {},
+  scheduleCatalogRetry: () => {}, htmlPending: new Map(),
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx, { filename: 'pages-infinite-isolation.js' });

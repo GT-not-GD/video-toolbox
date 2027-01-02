@@ -30,14 +30,15 @@ const ctx = {
   setTimeout: (fn, ms) => { timers.push({ id: ++tid, fn, ms, cleared: false }); return tid; },
   clearTimeout: (id) => { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
   BRIDGE_TAG: '__vtbBridge', BRIDGE_TIMEOUT: 45000, BRIDGE_FAST_TIMEOUT: 12000,
-  BRIDGE_VERIFY_TIMEOUT: 90000,
+  BRIDGE_VERIFY_TIMEOUT: 90000, CATALOG_RETRY_MS: 3000, CATALOG_RETRY_MAX: 20,
   bridgeVersion: 1, bridgeReadyResolve: () => {}, bridgePending: new Map(), syncPending: new Map(),
   bridgeWarm: false, bridgeVerifying: false, verifyFailed: null, bridgeStatusShown: false, bridgeGraceUntil: 0,
   pendingEpisodeRetry: null, settings: { autoLine: false }, measureLinesInBackground: () => {},
   state: { view: 'catalog', cards: [], busy: false, episode: null, lineMeasureFor: '', lineMeasureAt: 0 },
   $, playCtx: null,
   toast: (m) => toasts.push(m), playerHint: (m) => hints.push(m), epStatus: (m) => statuses.push(m),
-  loadCatalog: () => { catalogCalls++; }, loadEpisode: () => { episodeCalls++; },
+  loadCatalog: () => { catalogCalls++; }, restartCatalog: () => { catalogCalls++; },
+  loadEpisode: () => { episodeCalls++; },
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx, { filename: 'pages-verify.js' });
@@ -52,7 +53,7 @@ assert.equal(req.kind, 'req');
 assert.equal(timers.at(-1).ms, 12000);
 fire({ kind: 'status', phase: 'verifying', origin: 'https://gqc2.top' });
 assert.equal(ctx.bridgeVerifying, true);
-assert.equal(timers.at(-1).ms, 90000, '验证期间延长在途请求超时');
+assert.ok(timers.some((t) => t.ms === 90000), '验证期间延长在途请求超时');
 assert.match(toasts.at(-1), /验证/);
 assert.match(statuses.at(-1), /自动重试/);
 

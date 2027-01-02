@@ -91,7 +91,7 @@ const ctx = {
   esc: (x) => String(x),
   playerHint: () => {},
   renderEpisodes: () => {},
-  renderPlayerEpisodes: () => {},
+  renderPlayerEpisodes: () => {}, syncLineTestButton: () => {},
   findEpisode: (it, ref) => {
     if (ref && typeof ref === 'object') {
       return (it?.episodes || []).find((e) => e.ep === ref.ep && (!ref.source || e.source === ref.source)) || null;
@@ -143,6 +143,7 @@ assert.ok(ctx.lineScore({ cls: 'untested' }) < ctx.lineScore(fast));
 const saved = () => JSON.parse(storage.get('vtb_line_prefs_v1') || '{}');
 const rows = await ctx.measureLines(item, eps[0]);
 assert.equal(rows.length, 4, '每条线路各一条候选');
+assert.equal(ctx.state.lineTestDone, 4, '每条线路都要真的测完，进度不提前收工');
 assert.equal(resolveCalls, 4, '每条线路只解析自己那一集的一个播放页');
 assert.equal(rows.find((r) => r.name === 'GX').stream.url, streamOf(eps[0]).url);
 assert.equal(rows.find((r) => r.name === 'ZY').cls, 'unknown', '探活超时不算坏线');

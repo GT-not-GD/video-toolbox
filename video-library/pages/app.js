@@ -24,7 +24,10 @@ const SYNC_KEY = 'vtb_sync_v1';
 const SYNC_INTERVAL = 60000;
 const SYNC_DEBOUNCE = 4000;
 const SYNC_MIN_GAP = 30000;
-const PROBE_TIMEOUT = 3500, PROBE_CONCURRENCY = 3, PROGRESS_SYNC_GAP = 30000;
+// 探活走 Service Worker → 代理模板，代理本身给 8 秒；以前 3.5 秒就把还在传的清单/分片掐断，
+// 线路测试会整批「超时/连接失败」。跟代理超时对齐，别把能播的线路测成失败。
+const PROBE_TIMEOUT = 8000, PROBE_CONCURRENCY = 3, PROGRESS_SYNC_GAP = 30000;
+const CATALOG_RETRY_MS = 3000, CATALOG_RETRY_MAX = 20; // 首屏目录自动重试（验证期间不用点刷新）
 const NEXT_LEAD = 60; // 距片尾 60 秒就开始在后台解析并预缓冲下一集
 const BRIDGE_HOSTS = [
   /^(?:www\.)?gqc2\.top$/i,
@@ -58,7 +61,7 @@ const bridgePending = new Map(), syncPending = new Map();
 let bridgeReadyResolve;
 const bridgeReady = new Promise((r) => { bridgeReadyResolve = r; });
 
-// 用户脚本桥：工具箱 v3.35.50+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
+// 用户脚本桥：工具箱 v3.35.51+ 在本页注入的 GM_xmlhttpRequest / 同站标签页接力与 Drive 同步。
 window.addEventListener('message', (ev) => {
   const d = ev && ev.data;
   if (!d || d[BRIDGE_TAG] !== 1 || ev.source !== window) return;
@@ -109,6 +112,29 @@ function bridgeFetch(target, referer = '', timeout = BRIDGE_TIMEOUT) {
     window.postMessage({ [BRIDGE_TAG]: 1, kind: 'req', id, url: target, referer }, '*');
   });
 }
+/* 首屏目录在浏览器验证期间可能一次都拿不到：脚本开【共青春】标签页后，旧请求
+   会一直等验证或直接超时，页面就停在空白。这里不靠用户点「刷新」，自己按间隔重拉，
+   直到卡片出现（安静下来自动停），并且每次都绕开上一次还在等待的旧请求。 */
+let catalogBootTimer = null, catalogBootTries = 0;
+function scheduleCatalogRetry(delay = 0) {
+  if (state.view !== 'catalog' || state.cards.length) return;
+  if (catalogBootTries >= CATALOG_RETRY_MAX) return;
+  // ready 一到就立刻跑，别让验证期间排的那个 3 秒后定时器挡住这一轮。
+  if (delay <= 0 && catalogBootTimer) { clearTimeout(catalogBootTimer); catalogBootTimer = null; }
+  if (catalogBootTimer) return;
+  const run = () => {
+    catalogBootTimer = null;
+    if (state.view !== 'catalog' || state.cards.length) return;
+    if (state.busy) { scheduleCatalogRetry(CATALOG_RETRY_MS); return; }
+    catalogBootTries++;
+    logEvent('retry', `首屏目录第 ${catalogBootTries} 次自动重试（不用点刷新）`);
+    restartCatalog();
+    scheduleCatalogRetry(CATALOG_RETRY_MS);
+  };
+  if (delay <= 0) run();
+  else catalogBootTimer = setTimeout(run, delay);
+}
+
 // 脚本通知「正在开真实标签页过验证 / 已通过」：不再让页面在验证完成时还卡在超时错误上。
 const VERIFY_STATUS_TEXT = '正在等待浏览器验证（完成后自动重试）…';
 let verifyStatusShown = false, verifyStatusPrev = '';
@@ -125,6 +151,8 @@ function onBridgeStatus(d) {
     bridgeWarm = false;
     extendBridgeTimers(BRIDGE_VERIFY_TIMEOUT);
     logEvent('bridge', `开始等浏览器验证（origin ${d.origin || '未知'}）`);
+    // 就算 ready 状态丢了，目录也会在验证期间自己继续重试，不会「打开共青春就没然后」。
+    scheduleCatalogRetry(CATALOG_RETRY_MS);
     // 已经在看片时，这次验证多半是目录/下一集预取的后台任务，不要在详情里报「卡住」。
     if (playCtx) return;
     if (!bridgeStatusShown) { bridgeStatusShown = true; toast('正在等待浏览器验证，完成后会自动重试'); }
@@ -143,7 +171,8 @@ function onBridgeStatus(d) {
     phase === 'failed' ? 'warn' : 'info');
   if (phase === 'failed') {
     extendBridgeTimers(BRIDGE_FAST_TIMEOUT);
-    toast('浏览器验证未完成，稍后可再试');
+    toast('浏览器验证未完成，正在自动重试目录');
+    scheduleCatalogRetry(CATALOG_RETRY_MS);
     return;
   }
   bridgeWarm = true;
@@ -153,6 +182,8 @@ function onBridgeStatus(d) {
   state.lineMeasureAt = 0;
   const f = verifyFailed;
   verifyFailed = null;
+  // ready 一到就立刻重拉一次目录，哪怕之前没有登记过「验证失败的操作」。
+  scheduleCatalogRetry(0);
   if ((f && Date.now() - f.at < 180000) || pendingEpisodeRetry) retryAfterVerification(f || {});
 }
 function retryAfterVerification(f) {
@@ -160,12 +191,6 @@ function retryAfterVerification(f) {
   toast(playCtx ? '浏览器验证完成，后台请求已恢复' : '浏览器验证完成，正在自动重试');
   const retry = pendingEpisodeRetry;
   pendingEpisodeRetry = null;
-  if (state.view === 'catalog' && !state.cards.length) {
-    if (!state.busy) loadCatalog();
-    else setTimeout(() => {
-      if (state.view === 'catalog' && !state.cards.length && !state.busy) loadCatalog();
-    }, 2500);
-  }
   if (f.epHref && state.detail && !playCtx && state.episode?.href === f.epHref) {
     loadEpisode(state.episode);
   } else if (retry && Date.now() - retry.at < 180000 && state.detail && !playCtx
@@ -242,8 +267,8 @@ function scheduleSync() {
 async function cloudSync(manual = false) {
   if (syncing || (!manual && Date.now() - lastSyncAt < SYNC_MIN_GAP)) return;
   if (!bridgeVersion) {
-    setSyncStatus('失败', '未检测到视频工具箱 v3.35.50+ 的同步桥');
-    if (manual) toast('未检测到视频工具箱 v3.35.50+，更新脚本后刷新本页');
+    setSyncStatus('失败', '未检测到视频工具箱 v3.35.51+ 的同步桥');
+    if (manual) toast('未检测到视频工具箱 v3.35.51+，更新脚本后刷新本页');
     return;
   }
   syncing = true;
@@ -342,7 +367,7 @@ function logExportText() {
     '视频工具箱 · Pages 版诊断日志',
     `导出时间：${new Date().toISOString()}`,
     `页面：${location.href}`,
-    `脚本桥：${bridgeVersion ? `已连接 v${bridgeVersion}` : '未检测到'}（需要工具箱 v3.35.50+）`,
+    `脚本桥：${bridgeVersion ? `已连接 v${bridgeVersion}` : '未检测到'}（需要工具箱 v3.35.51+）`,
     `浏览器：${navigator.userAgent}`,
     `设置：缓存上限 ${settings.cacheMB} MB · 播放代理 ${settings.playProxy ? '开' : '关'} · 自动最佳线路 ${settings.autoLine ? '开' : '关'}`,
     `环境：${navigator.serviceWorker ? 'Service Worker 可用' : 'Service Worker 不可用'} · ${typeof caches !== 'undefined' ? 'Cache Storage 可用' : 'Cache Storage 不可用'}`,
@@ -451,7 +476,9 @@ async function fetchViaProxyRaw(target, referer = '') {
   try { bridgeHost = BRIDGE_HOSTS.some((re) => re.test(new URL(target).hostname)); } catch { /* 非白名单域名直接走代理模板 */ }
   if (bridgeVersion && bridgeHost) {
     try {
-      const ms = bridgeVerifying ? BRIDGE_VERIFY_TIMEOUT
+      // 线路测试是一串连续请求（最多 16 条、并发 2），任何一条被 12 秒快超时掐掉
+      // 都会被记成「本次没测到」，看起来就是「源测试没测完就关了」。整轮测试期间一律给足超时。
+      const ms = bridgeVerifying || state.lineBusy ? BRIDGE_VERIFY_TIMEOUT
         : (bridgeWarm && Date.now() >= bridgeGraceUntil ? BRIDGE_FAST_TIMEOUT : BRIDGE_TIMEOUT);
       const text = await bridgeFetch(target, referer, ms);
       bridgeWarm = true; bridgeVerifying = false; verifyFailed = null;
@@ -465,7 +492,7 @@ async function fetchViaProxyRaw(target, referer = '') {
         verifyFailed = { target, referer, at: Date.now(), epHref: state.episode?.href || '' };
       }
       const wait = bridgeVerifying ? '正在等浏览器验证，通过后会自动重试' : '等浏览器验证完成再重试';
-      throw new Error(`影片站页面抓取失败：工具箱 v3.35.50+ 已启用的话，${wait}（公共代理的 403/404 是 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
+      throw new Error(`影片站页面抓取失败：工具箱 v3.35.51+ 已启用的话，${wait}（公共代理的 403/404 是 WAF 拦截，不是地址失效） → ${errors.join(' | ')}`);
     }
   }
   for (const tpl of templates()) {
@@ -484,7 +511,7 @@ async function fetchViaProxyRaw(target, referer = '') {
     }
   }
   const hint = bridgeHost
-    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.50+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
+    ? '影片站页面抓取失败：请打开一个该站标签页、确认工具箱 v3.35.51+ 已启用后刷新本页；若正在浏览器验证，等验证标签页通过后再重试（代理的 403/404 是 WAF 拦截，不是地址失效）'
     : '抓取通道全部失败';
   throw new Error(`${hint} → ${errors.join(' | ')}`);
 }
@@ -753,6 +780,16 @@ function setSentinelHint(text) {
   const el = $('#scroll-sentinel');
   if (el) el.textContent = text;
 }
+// 自动重试/手动刷新都要重新发一次桥请求：旧请求可能还挂在验证标签页上，
+// 直接复用 htmlPending 里的旧 Promise 只会再等一轮超时。
+function restartCatalog() {
+  if (state.view !== 'catalog' || state.cards.length || state.busy) return false;
+  const url = buildListUrl({ ...state.cat, page: state.cat.page });
+  htmlPending.delete(`${url}|${GQC_ORIGIN}/`);
+  loadCatalog();
+  return true;
+}
+
 async function loadCatalog(append = false, forcedPage = 0) {
   const next = catalogNextPage();
   if (state.busy || (append && (state.catEnd || !next))) return;
@@ -815,7 +852,7 @@ async function loadCatalog(append = false, forcedPage = 0) {
         }, 3200);
       }
       console.warn('追加下一页失败：', err.message);
-    } else { state.cards = []; state.error = err.message; }
+    } else { state.cards = []; state.error = err.message; scheduleCatalogRetry(CATALOG_RETRY_MS); }
   } finally {
     state.busy = false;
     render();
@@ -847,7 +884,10 @@ function renderCatalog() {
   $('#page-next').disabled = state.catEnd;
   $('#scroll-sentinel').classList.toggle('hidden', state.view !== 'catalog');
   if (state.error) {
-    setEmpty('频道没加载出来', `${state.error}。检查「代理设置」里测通的模板，或点「刷新」重试。`);
+    const retryHint = catalogBootTries
+      ? '正在等浏览器验证并自动重试目录，不用点「刷新」；确认视频工具箱 v3.35.51+ 已启用。'
+      : '检查「代理设置」里测通的模板，或点「刷新」重试。';
+    setEmpty('频道没加载出来', `${state.error}。${retryHint}`);
     return;
   }
   if (!cards.length) { setEmpty('这一页没有卡片', '换个频道或筛选条件，或检查同步过来的屏蔽名单。'); return; }
@@ -1695,6 +1735,7 @@ async function measureLines(item, ep) {
     return (p.ads === true ? -1000 : 0) + (Number(p.okRate) || 0) * 40 + (Number(p.height) || 0) / 200;
   };
   const lines = all.slice().sort((a, b) => known(b) - known(a)).slice(0, LINE_LIMIT);
+  state.lineTestTotal = lines.length; state.lineTestDone = 0; syncLineTestButton();
   const rows = await mapLimit(lines, 2, async (e) => {
     const key = lineKey(item, e);
     const row = { key, name: String(e.source || e.sid || '默认'), ep: e,
@@ -1720,6 +1761,7 @@ async function measureLines(item, ep) {
       row.label = row.transient ? '本次没测到（桥/验证），稍后自动重测' : `解析未成功：${msg}`;
       row.cls = 'unknown';
     }
+    state.lineTestDone++; syncLineTestButton();
     return row;
   });
   for (const r of rows) {
@@ -2308,6 +2350,14 @@ $('#btn-line-test').addEventListener('click', async () => {
   try { await pickBestLine(item, ep); } finally { btn.disabled = false; }
 });
 
+// 测速进行中把「已测几条/共几条」写在按钮上，确认不是中途关掉了测试。
+function syncLineTestButton() {
+  const btn = $('#btn-player-line-test');
+  if (!btn || !state.lineBusy) return;
+  const total = state.lineTestTotal || 0, done = state.lineTestDone || 0;
+  if (total) btn.textContent = `测试中… ${done}/${total}`;
+}
+
 // 换源面板里直接测全部线路：画质/速度/成功率/广告标记写回每行简介，不用退回详情页。
 $('#btn-player-line-test').addEventListener('click', async () => {
   const item = playCtx?.item || state.detail;
@@ -2385,7 +2435,7 @@ $('#set-test').addEventListener('click', async () => {
       lines.push(`✗ 用户脚本桥 → ${err.message}`);
     }
   } else {
-    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.50+ 后刷新本页）');
+    lines.push('✗ 用户脚本桥：未检测到（安装/更新视频工具箱到 v3.35.51+ 后刷新本页）');
   }
   for (const tpl of tpls) {
     if (!/^https:\/\/[^/]+\//i.test(tpl) || !tpl.includes('{url}')) { lines.push(`✗ 模板无效 ${tpl}`); continue; }

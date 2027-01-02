@@ -2,7 +2,7 @@
 // @name         视频工具箱
 // @name:en      Video Toolbox
 // @namespace    arena/video-toolbox
-// @version      3.35.50
+// @version      3.35.51
 
 // @updateURL    https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
 // @downloadURL  https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js
@@ -1408,7 +1408,7 @@ const PRIVATE_SYNC={workerId:null,session:null,send:null,onReady:null};
   // 兜底字面量由测试断言必须与 @version 一致，防止再出现两处版本各自为政。
   var VTB_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
-    : '3.35.50';
+    : '3.35.51';
 
   var win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (!win || win.__VTB_BOOTED__) return;
@@ -11348,6 +11348,11 @@ return IndexedLedger;
     var PEER_TTL = 90000;
     var AUTOTAB_GAP = 5000;
     var AUTOTAB_VERIFY_MS = 45000; // 后台标签页完成 Cloudflare 验证的总预算（背景标签页会被限速）
+    // 验证通过后别立刻关标签页：线路测试/目录会自动连发多个请求，接力队列还没清空时
+    // 关掉标签页，后面的请求就全部超时，页面会把能播的线路都写成「解析失败」。
+    var KEEPALIVE_IDLE_MS = 4000;  // 连续 4 秒没有在途请求/待接任务才关
+    var KEEPALIVE_MAX_MS = 180000; // 最多再留 3 分钟，避免标签页永远不关
+    var inFlight = 0;              // Pages 页发出去、还没回包的 req 数
     var OP_SCHEMA = 'vtb-sync-snapshot-v1';
     var PROG_SCHEMA = 'vtb-progress-snapshot-v1';
     var MAX_SNAPSHOTS = 20;
@@ -11478,6 +11483,30 @@ return IndexedLedger;
         })();
       });
     }
+    // 队列里还没被站点标签页接走的任务（relayFetch  settling 时会删掉 job 键）。
+    function jobsPending() {
+      var ids = gmGet(QUEUE, []);
+      if (!Array.isArray(ids)) return 0;
+      var n = 0;
+      for (var i = 0; i < ids.length; i++) {
+        var id = ids[i];
+        if (typeof id !== 'string') continue;
+        if (gmGet('vtb_bridge_job_' + id, null) && !gmGet('vtb_bridge_res_' + id, null)) n++;
+      }
+      return n;
+    }
+    /* 验证成功后把关闭标签页推迟到「全部在途请求都回包 + 接力队列清空 + 安静一阵」：
+       以前拿到第一个接力结果就 closeTab()，此时其它线路还在 gmFetch/relayFetch 链上，
+       队列再也无人接，页面 12/45 秒后全部超时，看起来就是「源测试没测完就关了」。 */
+    function holdTabUntilQuiet(closeTab) {
+      var calm = 0, until = Date.now() + KEEPALIVE_MAX_MS;
+      (function tick() {
+        if (inFlight > 0 || jobsPending() > 0) calm = 0;
+        else calm += 500;
+        if (calm >= KEEPALIVE_IDLE_MS || Date.now() >= until) { closeTab(); return; }
+        setTimeout(tick, 500);
+      })();
+    }
     function autoTab(u) {
       if (typeof GM_openInTab !== 'function') return Promise.reject(Error('脚本不支持后台标签页'));
       var key = 'vtb_bridge_autotab_' + u.origin, last = Number(gmGet(key, 0)) || 0;
@@ -11504,7 +11533,8 @@ return IndexedLedger;
       }
       return attempt().then(
         function (out) {
-          closeTab();
+          // ready 立刻通知页面（好延长超时/自动重试目录），但标签页要等全部请求测完才关。
+          holdTabUntilQuiet(closeTab);
           post({ kind: 'status', phase: 'ready', origin: u.origin });
           return { href: u.href, out: out };
         },
@@ -11788,9 +11818,11 @@ return IndexedLedger;
         var u = allowed(String(d.url || ''));
         if (!u) return post({ kind: 'res', id: id, ok: false, error: '目标域名不在影片站白名单内' });
         var referer = typeof d.referer === 'string' ? d.referer.slice(0, 2048) : '';
+        inFlight++;
+        var done = function () { inFlight = Math.max(0, inFlight - 1); };
         fetchWithFallbacks(u, referer)
-          .then(function (out) { post({ kind: 'res', id: id, ok: true, status: out.status, text: out.text }); })
-          .catch(function (e) { post({ kind: 'res', id: id, ok: false, error: String(e && e.message || e) }); });
+          .then(function (out) { post({ kind: 'res', id: id, ok: true, status: out.status, text: out.text }); done(); },
+            function (e) { post({ kind: 'res', id: id, ok: false, error: String(e && e.message || e) }); done(); });
       });
       post({ kind: 'pong', version: 1, sync: 1 });
     }

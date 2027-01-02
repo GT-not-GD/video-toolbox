@@ -16,9 +16,9 @@ const end = source.indexOf("try { console.log('[视频工具箱] 已加载", sta
 assert.ok(start > 0 && end > start, '未找到模块 Q');
 const bridgeCode = source.slice(start, end);
 
-assert.match(source, /^\/\/ @version\s+3\.35\.50$/m);
+assert.match(source, /^\/\/ @version\s+3\.35\.51$/m);
 assert.match(source, /^\/\/ @connect\s+\*$/m);
-assert.match(source, /: '3\.35\.50';/);
+assert.match(source, /: '3\.35\.51';/);
 assert.match(source, /function closeNow\(/);
 assert.doesNotMatch(source, /countdownClose/);
 assert.match(bridgeCode, /var TAG = '__vtbBridge'/);
@@ -41,6 +41,12 @@ assert.match(bridgeCode, /function drainJobs\(\)/);
 assert.match(bridgeCode, /function attempt\(\)/);
 assert.match(bridgeCode, /var AUTOTAB_GAP = 5000;/);
 assert.match(bridgeCode, /function closeTab\(\)/);
+assert.match(bridgeCode, /var KEEPALIVE_IDLE_MS = 4000;/);
+assert.match(bridgeCode, /var KEEPALIVE_MAX_MS = 180000;/);
+assert.match(bridgeCode, /function jobsPending\(\)/);
+assert.match(bridgeCode, /function holdTabUntilQuiet\(/);
+assert.match(bridgeCode, /holdTabUntilQuiet\(closeTab\)/);
+assert.match(bridgeCode, /inFlight\+\+/);
 assert.match(bridgeCode, /phase: 'verifying'/);
 assert.match(bridgeCode, /phase: 'ready'/);
 assert.match(bridgeCode, /phase: 'failed'/);
@@ -213,7 +219,8 @@ class Harness {
   assert.equal(res.ok, true, res.error);
   assert.match(res.text, /neirong/);
   assert.equal(h.opened.length, 1);
-  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证通过后要自动关掉自己开的后台标签页');
+  await h.waitFor(() => h.closed.length === 1, 9000);
+  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证通过后（安静下来）自动关掉自己开的后台标签页');
   const phases = pages.posted.filter((m) => m.kind === 'status').map((m) => m.phase);
   assert.deepEqual(phases, ['verifying', 'ready'], '验证开始与完成都要通知页面，好自动重试');
 }
@@ -247,8 +254,45 @@ class Harness {
   const res = pages.posted.find((m) => m.kind === 'res' && m.id === 'b5');
   assert.equal(res.ok, true, res.error);
   assert.match(res.text, /neirong/);
-  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证成功拿到内容后才关标签页');
+  await h.waitFor(() => h.closed.length === 1, 9000);
+  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '验证成功且请求都测完才关标签页');
   assert.deepEqual(pages.posted.filter((m) => m.kind === 'status').map((m) => m.phase), ['verifying', 'ready']);
+}
+
+// 场景二之六：验证标签页不能在「第一个请求刚回包」时就关掉；线路测试会连续发多个请求，
+// 要等全部请求都拿到结果、队列清空且安静一阵才关，否则后面全部写成解析失败。
+{
+  const h = new Harness();
+  const gmXhr = (o) => o.onload({ status: 403, responseText: 'blocked' });
+  const listPath = '/vodshow/dongman--hits---------.html';
+  const challenge = '<!doctype html><html><head><title>Just a moment...</title></head><body>'
+    + 'checking your browser cdn-cgi/challenge ' + 'x'.repeat(200) + '</body></html>';
+  let verifyTab = null;
+  h.onOpen = (url) => {
+    verifyTab = h.tab({ host: 'gqc2.top', pathname: listPath, site: 'gqc', gmXhr,
+      html: challenge, fetchImpl: async (u) => ({ ok: true, status: 200, text: async () =>
+        `<!doctype html><html><body>${'<a href="/neirong/102611.html">x</a>'.repeat(8)}<b>${u}</b></body></html>` }) });
+  };
+  const pages = h.tab({ host: 'gt-not-gd.github.io', pathname: '/video-toolbox/video-library/pages/', site: null, gmXhr });
+  h.send(pages, { __vtbBridge: 1, kind: 'req', id: 'q1', url: `https://gqc2.top${listPath}` });
+  await new Promise((r) => setTimeout(r, 100));
+  const urls = ['/bofang/102611-2-1.html', '/bofang/102611-6-1.html', '/bofang/102611-7-1.html'];
+  urls.forEach((p, i) => h.send(pages, { __vtbBridge: 1, kind: 'req', id: `q${i + 2}`, url: `https://gqc2.top${p}` }));
+  verifyTab.document.documentElement.outerHTML = HTML;
+  for (const fn of verifyTab.handlers.load || []) fn();
+  await h.waitFor(() => pages.posted.some((m) => m.kind === 'res' && m.id === 'q1'), 4000);
+  assert.deepEqual(h.closed, [], '还有线路没测完，验证标签页不能关');
+  const ids = ['q1', 'q2', 'q3', 'q4'];
+  await h.waitFor(() => ids.every((id) => pages.posted.some((m) => m.kind === 'res' && m.id === id)), 12000);
+  for (const id of ids) {
+    const res = pages.posted.find((m) => m.kind === 'res' && m.id === id);
+    assert.equal(res.ok, true, `${id} 不该因为没有标签页接力而失败：${res.error}`);
+    assert.match(res.text, /neirong/);
+    if (id !== 'q1') assert.match(res.text, new RegExp(urls[Number(id.slice(1)) - 2]), '每个请求只拿自己 URL 的内容');
+  }
+  assert.deepEqual(pages.posted.filter((m) => m.kind === 'status').map((m) => m.phase), ['verifying', 'ready']);
+  await h.waitFor(() => h.closed.length === 1, 9000);
+  assert.deepEqual(h.closed, [`https://gqc2.top${listPath}`], '全部请求安静下来后才关验证标签页');
 }
 
 // 场景二之五：同域名已有验证标签页在跑时，后续请求等它就绪后用自己 URL 接力，不串页、不掉代理
@@ -301,6 +345,7 @@ class Harness {
     assert.match(res.text, /neirong/);
     if (i > 0) assert.match(res.text, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), '每个请求只能拿到自己 URL 的内容');
   });
+  await h.waitFor(() => h.closed.length === 1, 9000);
   assert.equal(h.closed.length, 1, '验证结束后只关自己开的那一页');
 }
 
