@@ -8,6 +8,12 @@
 2. 点击 **[安装视频工具箱](https://raw.githubusercontent.com/GT-not-GD/video-toolbox/refs/heads/main/video-toolbox.user.js)**（也可先[查看源码](./video-toolbox.user.js)）。
 3. 已安装过请覆盖更新，不要同时启用两个版本。脚本会按 `@version` 自动检查更新；是否生效看设置抽屉「诊断」里的脚本版本。
 
+## 桌面版影片整理库（当前主入口）
+
+不再需要开浏览器网页版：下载仓库根目录的 **`video-library-desktop-v1.1.zip`**，解压后 Windows 双击 `启动桌面版.bat`、macOS/Linux 运行 `启动桌面版.command`（需 Node.js ≥ 20，首次运行自动装 Electron 依赖）。桌面端把 `video-library/pages/` 前端装进 Electron 壳，用单一隐藏窗口完成站点验证与抓取，片库/进度/设置/分片缓存都保存在本机固定 origin（`127.0.0.1:8791`），关窗即退出、不留后台进程；详细修复与运行说明见 [video-library/desktop/README.md](./video-library/desktop/README.md)。
+
+`video-library/pages/` 与 GitHub Pages 网页版**保留为桌面版的界面资源与备用入口**（桌面版本质就是它的本地壳，删掉就跑不起来），`video-toolbox.user.js` 的抓取桥只在继续用网页版时才需要。桌面端 v1.1 未接入 Google Drive OAuth，数据存本地。
+
 ## 使用
 
 页面右侧边缘的小圆球是入口：鼠标靠近时滑出（可上下拖动，位置按站点记住），点击打开设置抽屉。默认只显示当前网页可用的功能图标，顶部「显示全部功能」可查看全部。

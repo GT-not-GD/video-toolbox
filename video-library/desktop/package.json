@@ -1,0 +1,56 @@
+{
+  "name": "video-library-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "我的影片整理库桌面端（Electron 隐藏单窗口抓取桥 + 复用 video-library/pages）",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/core.test.js && node test/bridge.test.js",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:mac": "electron-builder --mac dmg zip",
+    "dist:linux": "electron-builder --linux AppImage"
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "build": {
+    "appId": "local.vtb.desktop",
+    "productName": "VideoLibrary",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../pages",
+        "to": "pages"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ]
+    }
+  }
+}
