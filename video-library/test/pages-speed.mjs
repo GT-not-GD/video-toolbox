@@ -28,6 +28,7 @@ const lines = [
   { ep: 1, source: 'FB', href: 'https://gqc2.top/bofang/7-FB-1.html', label: '第1集' },
 ];
 const item = { id: 'lib-7', title: '测试片', episodes: lines };
+const ADS_PENALTY = 35;
 const linePrefs = { '7:GX': { ads: true }, '7:FB': { okRate: 0.9, ms: 120 } };
 const ctx = {
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
@@ -37,6 +38,7 @@ const ctx = {
   settings: { autoLine: true },
   state: { detail: item, episode: null, source: 'GX', lineBusy: false, lineMeasureFor: '', lineChosenFor: '' },
   linePrefs, lineKey: (_it, ep) => `7:${ep?.source || '默认'}`,
+  ADS_PENALTY,
   toast: () => {}, playerHint: () => {}, renderEpisodes: () => {}, renderPlayerEpisodes: () => {},
   syncLineBadge: () => {}, syncDiagnostics: () => {}, epStatus: () => {}, renderStreamList: () => {},
   esc: (x) => String(x), stopPlayback: () => {}, probeRun: 0, playCtx: null,
@@ -77,11 +79,11 @@ assert.ok(ctx.pendingEpisodeRetry, '点一次失败后登记自动重试');
 assert.equal(ctx.pendingEpisodeRetry.ep, lines[1]);
 
 // 3. 手动「整合线路」仍走完整的 pickBestLine，但不在起播关键路径上。
-assert.match(app, /btn-line-test'\)\.addEventListener\('click', async \(\) =>/);
+assert.match(app, /btn-player-line-test'\)\.addEventListener\('click', async \(\) =>/);
 assert.match(app, /await pickBestLine\(item, ep\)/);
 assert.match(app, /\{ probe: false \}/);
 assert.match(app, /BRIDGE_FAST_TIMEOUT = 12000/);
 assert.match(app, /setTimeout\(\(\) => cloudSync\(\), 4000\)/);
-assert.match(html, /id="btn-line-test"/);
+assert.match(html, /id="btn-player-line-test"/);
 
 console.log('Pages 快起播通过：不等全量测速、跳过关键路径探活、同域名验证单飞、云端同步让路');
