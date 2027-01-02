@@ -41,10 +41,14 @@ assert.match(app, /if \(pref\.ads === true\) score = Math\.max\(1, score - ADS_P
 assert.match(app, /p\.ads === true \? -ADS_PENALTY : 0/);
 assert.match(app, /viable\.find\(\(r\) => r\.cls === 'ok'\)\s*\|\| viable\.find\(\(r\) => linePrefs\[r\.key\]\?\.ads !== true\)/);
 assert.match(app, /async function onPlaybackError\(/);
-assert.match(app, /for \(let i = 0; i < 30 && !navigator\.serviceWorker\.controller/,
+assert.match(app, /for \(let i = 0; i < 100 && !sw\.controller/,
   '要等 SW 真正接管本页，首个清单请求才不会撞 404');
+assert.match(app, /controllerchange/, '接管发生时要立刻醒过来，不必等满 10 秒');
+assert.match(app, /postMessage\?\.\(\{ type: 'claim' \}\)/);
+assert.match(app, /if \(swReady === pending\) swReady = null/, '没接管不能钉死一整场');
 assert.match(app, /Service Worker 未接管，改用直连地址起播/);
-assert.match(app, /Service Worker 未接管，本次未探活/);
+assert.match(app, /直连抓取被浏览器拦下（播放不受影响），仍可选用/);
+assert.match(app, /const viaSW = await ensureSW\(\)/, 'SW 没接管要探播放器真正用的直连地址');
 assert.match(app, /Service Worker 未接管，跳过预缓冲/);
 assert.match(app, /播放出错自动换 \$\{e\.source/);
 assert.match(app, /const lines = detailEpisodes\(ctx\.item\)\.filter\(\(e\) => e\.ep === ctx\.number/);
@@ -73,6 +77,7 @@ assert.doesNotMatch(app, /没有可自动选用的无广告线路/, '广告线�
     { name: '2', label: '本次没测到', height: 0, score: 55 },
   ] };
   const ctx = {
+  renderActivity: () => {},
     console, Date, String, Number, Object, Array, Math, JSON,
     $, state, logLines,
     logText: (e) => `${new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })} [${e.level}] ${e.kind} · ${e.detail}`,

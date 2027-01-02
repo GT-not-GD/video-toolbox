@@ -92,6 +92,7 @@ class Harness {
     win.top = win;
     const h = this;
     const ctx = {
+  renderActivity: () => {},
       win, host, VTB_SITE: site,
       document: { documentElement: { outerHTML: html } },
       URL, console, setTimeout, clearTimeout, setInterval: () => 0,

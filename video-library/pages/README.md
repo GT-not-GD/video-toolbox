@@ -167,19 +167,32 @@ GitHub Pages 只发静态文件，跑不了 `server.mjs`，所以这一版把后
 
 另外 `ensureSW()` 现在会等 `navigator.serviceWorker.controller` 真正出现（最多 3 秒），因为 `clients.claim()` 晚一拍时首个 `__vtb__/asset` 请求会拿到 GitHub Pages 的 404，表现为整批 `networkError / manifestLoadError`。等不到时 `attachMedia()` 直接退回原始 m3u8 起播，`probeStream()` 记 `unknown`（不写「解析失败」），`runSegmentCache()` 跳过预缓冲。
 
+## 状态条：页面在做什么一目了然
+
+顶部（与播放器内各镜像一条）`#activity` / `#player-activity` 直接由真实状态推导：**当前阶段文字 + `n/N` 进度条 + 已进行秒数**，每秒自己跳动一次，没有新日志也能看出没卡住。阶段依次为 Service Worker 接管、浏览器验证（显示目录自动重试 `n/20`）、测线路（`n/N` 条）、抓目录、后台缓冲分片（`n/N` 片）、正在播放、就绪（最近一条日志与多久之前）；空白目录页的提示也会写成「现在：…」，不再只留一句「这一页没有卡片」。验证完自动继续、测完自动选最佳线路都写在状态文字里，不用用户猜或点刷新。
+
+## 播放成功就是最硬的验证
+
+日志里出现过「Service Worker 已就绪但还没接管本页」，此时 `probeStream()` 旧版一律返回 `unknown`，于是六条线路全显示「画质未验证 · 未测速」，而画面其实已经用直连地址播起来了。现在：
+
+- `ensureSW()` 等 `controllerchange` 并主动让 SW `claim()`（最多 10 秒），失败结论 15 秒后可重试，不把「没接管」钉死一整场；`sw.js` 增加 `message` → `clients.claim()`。
+- SW 没接管时 `probeStream()` 改探**播放器真正用的直连地址**，照常量测画质/速度；只有浏览器 CORS 拦下这次 `fetch` 才记 `unknown`（`<video>`/hls.js 仍可能播得了），绝不误报坏线。
+- `notePlaybackVerified()` 在 `loadedmetadata` / `timeupdate` / hls.js `LEVEL_LOADED` 时把**真实 `videoHeight`、起播耗时、hls.js 带宽估计、已实测可播**写回 `linePrefs`，`lineIntro()` 就显示 `608p（2.4 Mbps） · 起播 1.2 s（实测） · 已实测可播 · 成功率 …`，不再说「画质未验证 · 未测速」。
+- `syncLineTestButton()` 在测速结束时还原按钮文字，不再留着「测试中… 6/6」。
+
 ## 本地开发与测试
 
 ```bash
 cd video-library
 npm install                    # 含 devDependency jsdom，供目录解析测试用
 node tools/build-pages.mjs     # 重新生成 pages/lib 与 vendor/hls.min.js
-npm test                      # 22 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选
+npm test                      # 23 组单测 + Node 版端到端 + SW 改写 + 内置目录 + Pages 链路 + DOM + 桥 + 云端同步 + 新功能 + 控制条 + 播放器逻辑 + 选集身份 + 线路整合 + 分片预缓冲 + 快起播 + 验证状态 + 播放器换源/广告与按集缓存 + 线路简介/验证状态/诊断日志 + 无限翻页/跨剧隔离 + 进度对齐/换源面板测试 + 进场自动恢复/完整源测试 + 播放器内操作/广告备选 + 状态条/实测验证
 python3 -m http.server 8792 -d /tmp/pages-root   # /tmp/pages-root/video-toolbox 指向仓库根目录
 ```
 
 `test/catalog.mjs` 用 jsdom 夹具验证 12 段 URL、卡片/封面/角标、懒加载封面、分页与筛选解析；`test/pages-flow.mjs` 用本地假上游跑通 频道列表 → 卡片 → 详情预览 → 选集 → 播放地址 → m3u8 改写；`test/sw.mjs` 验证 Pages 专有的 Service Worker 改写与参数校验；`test/bridge.mjs` 把 `video-toolbox.user.js` 模块 Q 的**实际源码**抽出来放进 vm 里，用两个模拟标签页验证协议契约、GM 成功、403 后同站接力、白名单与跨站拒绝、Drive 同步与动作白名单；`test/pages-sync.mjs` 验证 `store.js` 的叠加层/双向合并、废弃 UI 清理，并把 WORKER 的真实源码放进 vm 验证 Drive 快照的形状/摘要/规范顺序校验与命令白名单；`test/pages-player.mjs` 把 `app.js` 播放段的真源码放进 vm，用假 DOM 跑通进场铺满、片尾预取、无缝衔接、自动下集、出错换线路与全屏按钮合并（每集用不同地址）；`test/pages-controls.mjs` 把 `bindPlayerControls()` 真源码放进 vm，用假 DOM 验证播放/进度/音量/全屏同行且真全屏只由按钮申请；`test/pages-lines.mjs` 把选路真源码放进 vm，用 4 条与 10 条线路的假上游验证可播/速度/画质评分、广告软扣分、更好的第 7 条线路胜出、桥超时不写成解析失败、验证完成后重测全部线路与「整合成一条路线」；`test/pages-verify.mjs` 用真源码验证延长在途超时、`ready` 自动重试目录/同集、回包不丢，并核对缓存进度确实收进选集；`test/pages-speed.mjs` 把起播段真源码放进 vm，验证自动线路开启时后台测速挂着也能立刻起播、关键路径不探活；`test/pages-cache.mjs` 用真的 `pages/cache.js` 与 `app.js` 预缓冲段验证预算钳制、顺序缓存、并发不超预算、进度刷新、本集完接下一集并备好无缝衔接计划，还核对 `sw.js` 分片缓存命中；`test/pages-player-lines-cache.mjs` 用真源码 + 假 DOM 验证抽屉内换源播同一集、整线广告标记可切换、缓存账本按 Cache Storage 真实条目给出「已缓冲完哪几集」并在淘汰后撤销标记；`test/pages-log.mjs` 把日志模块、桥状态段与换源简介段的**真源码**放进 vm，验证分辨率/广告简介、看片时不写「正在等待浏览器验证」、验证完成/失败恢复集状态，以及日志环形上限、视图、导出/复制的环境头与内容；`test/pages-progress-ui.mjs` 用真的 `Store`/`continueEntries()`、jsdom 的 `index.html` 与 `effectiveProgress`/`progressEpisode`/`renderEpisodes`/`resumeEntry` 真源码，验证卡片第12集与详情/续播/各线路高亮一致、重复广告按钮与蓝色徽标已删，并把换源面板「测试所有源信息」的绑定放进 vm 跑一遍；`test/pages-infinite-isolation.mjs` 把目录追加/哨兵/归属函数的真源码放进 vm，验证无「下页」链接时按 URL 规则继续翻、桥超时不永久判死、已知总页数/200 页硬上限，以及别部剧的播放链接不会成为选集/线路/地址归属；`test/pages-boot-lines.mjs` 用桥状态段、首屏重试链、`restartCatalog()` 与 `fetchViaProxyRaw` 的真源码配合可控定时器，验证 verifying/failed/ready 下目录自动重拉到出现卡片、不复用旧请求、线路测试与验证期间给 90 秒、探活 8 秒，并核对脚本 3.35.51 的标签页保持常量；`test/bridge.mjs` 新增「多个线路请求连续发出时标签页不能先关」场景；`test/pages-episodes.mjs` 用站方形状的播放页夹具（整剧 `play_list` + 本集 iframe 的 `url=` + `jump=`）把 `resolvePlayPage`→`resolveEpisode`→`resolveAndProbe` 真源码跑一遍，验证每集解析出自己的地址、错页与旧缓存不串集、空解析结果不会被永久缓存。
 
-`test/pages-player-actions.mjs` 验证「整合线路/重新解析选集/诊断/删除」都搬进播放器换源面板、广告线路只软扣分仍可选、播放出错真的解析本集其它线路，以及播放器内诊断区显示线路评分与日志；`index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
+`test/pages-activity.mjs` 验证状态条各阶段（验证/测线路 n/N/抓目录/缓冲/播放/空闲）、空白页提示、测速按钮还原与「实测起播写回分辨率/耗时/带宽」；`test/pages-player-actions.mjs` 验证「整合线路/重新解析选集/诊断/删除」都搬进播放器换源面板、广告线路只软扣分仍可选、播放出错真的解析本集其它线路，以及播放器内诊断区显示线路评分与日志；`index.html` 全用相对路径，放在任意子目录都能工作；Service Worker 的 scope 是脚本所在目录。
 
 ## 播放地址探活与集数口径
 

@@ -35,6 +35,21 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent2); }
 .hidden { display: none !important; }
 .dim { color: var(--dim); }
 
+/* 全站状态条：文字 + 时间 + 进度条；播放时也有同一条，不靠猜是不是卡住 */
+.activity { flex: 0 0 auto; position: relative; height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: #10151e; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--dim); pointer-events: none; }
+.activity.busy { color: var(--text); background: #131b28; }
+.activity.warn { color: var(--accent); }
+.activity-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-time { flex: 0 0 auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+.activity-bar { position: absolute; inset: auto 0 0 0; height: 3px; background: rgba(255,255,255,.05); overflow: hidden; }
+.activity-bar > i { display: block; height: 100%; width: 0; background: var(--accent2); transition: width .3s ease; }
+.activity-bar.done > i { background: rgba(78,161,255,.25); }
+.activity-bar.indeterminate > i { width: 32%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: act-slide 1.5s linear infinite; }
+.activity.warn .activity-bar > i { background: var(--accent); }
+#empty-hint { white-space: pre-line; }
+@keyframes act-slide { from { transform: translateX(-100%); } to { transform: translateX(410%); } }
+.activity.in-player { z-index: 5; background: rgba(9,13,20,.92); }
+
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
 .brand { display: flex; align-items: baseline; gap: 10px; }
 .brand h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }

@@ -16,6 +16,13 @@
   </div>
 </header>
 
+<!-- 全站状态条：现在在做什么、做到第几步、已进行多久，避免看起来「卡住了」 -->
+<div id="activity" class="activity" role="status" aria-live="polite">
+  <span id="activity-text" class="activity-text">就绪 · 正在准备目录</span>
+  <span id="activity-time" class="activity-time"></span>
+  <div id="activity-bar" class="activity-bar"><i id="activity-fill"></i></div>
+</div>
+
 <div id="catalog-bar" class="catalog-bar">
   <select id="cat-channel" title="频道"></select>
   <select id="cat-sort" title="排序"></select>
@@ -102,6 +109,10 @@
   <div class="panel player-panel">
     <div class="panel-head"><h2 id="player-title">播放</h2><button class="close" data-close>×</button></div>
     <div class="panel-body player-body">
+      <div id="player-activity" class="activity in-player" role="status" aria-live="polite">
+        <span class="activity-text"></span><span class="activity-time"></span>
+        <div class="activity-bar"><i></i></div>
+      </div>
       <video id="video" playsinline></video>
       <div id="player-hint" class="player-hint hidden"></div>
       <div id="player-episodes" class="player-episodes hidden">

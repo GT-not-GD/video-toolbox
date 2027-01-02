@@ -70,6 +70,7 @@ const document = {
 };
 const timers = [];
 const ctx = {
+  renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   $: (sel) => els.get(String(sel).replace('#', '')),
   document,

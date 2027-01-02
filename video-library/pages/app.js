@@ -44,7 +44,8 @@ const state = {
   detail: null, detailIsLib: false, source: '', episode: null, limit: 120,
   catEnd: false, catSeen: new Set(), catMisses: 0, catFailAt: 0, catRetryTimer: null, blockPreview: false, moreTimer: null,
   nextPlan: null, prefetching: false, nextFailed: 0,
- lineBusy: false, lineMeasureAt: 0, lineChosenFor: '', lineChosen: '',
+ lineBusy: false, lineMeasureAt: 0, lineTestAt: 0, lineTestTotal: 0, lineTestDone: 0,
+ lineChosenFor: '', lineChosen: '', swWaiting: false, swAt: 0, busyAt: 0, cacheAt: 0,
   showDiagnostics: false, cache: null, cacheTracks: new Map(), lineMeasureFor: '',
 };
 let cacheToken = 0;
@@ -148,6 +149,7 @@ function onBridgeStatus(d) {
   const phase = String(d.phase || '');
   if (phase === 'verifying') {
     bridgeVerifying = true;
+    bridgeVerifyAt = Date.now();
     bridgeWarm = false;
     extendBridgeTimers(BRIDGE_VERIFY_TIMEOUT);
     logEvent('bridge', `开始等浏览器验证（origin ${d.origin || '未知'}）`);
@@ -352,7 +354,84 @@ function logEvent(kind, detail = '', level = 'info') {
   logLines.push({ at, level, kind, detail: text });
   if (logLines.length > LOG_LIMIT) logLines.splice(0, logLines.length - LOG_LIMIT);
   renderLogView();
+  renderActivity();
 }
+/* ── 全站状态条 ──
+   用户不该靠猜「页面是不是卡了」：把当前阶段的文字、n/N 进度条、已进行秒数
+   直接从真实状态推导出来，长任务每有进展就刷新；播放器里也镜像同一条。 */
+let bridgeVerifyAt = 0;
+let activityPhase = '', activityPhaseAt = 0;
+function activityStatus() {
+  const now = Date.now();
+  const last = logLines[logLines.length - 1];
+  let phase = 'idle', text = '', detail = '', done = 0, total = 0, level = 'info', at = 0, busy = false;
+  if (state.swWaiting) {
+    phase = 'sw'; busy = true; at = state.swAt || now;
+    text = '正在等 Service Worker 接管本页（播放代理准备中）';
+    detail = '最多等 10 秒；等不到会改用直连地址起播并实测线路';
+  } else if (bridgeVerifying) {
+    phase = 'bridge'; busy = true; at = bridgeVerifyAt || now;
+    text = '正在等浏览器验证（工具箱打开【共青春】验证页）';
+    detail = catalogBootTries
+      ? `目录已自动重试 ${catalogBootTries}/${CATALOG_RETRY_MAX} 次，验证完成会自动继续`
+      : '验证完成会自动继续，不用刷新';
+    if (catalogBootTries) { done = catalogBootTries; total = CATALOG_RETRY_MAX; }
+  } else if (state.lineBusy) {
+    phase = 'lines'; busy = true; at = state.lineTestAt || state.lineMeasureAt || now;
+    done = Number(state.lineTestDone) || 0; total = Number(state.lineTestTotal) || 0;
+    text = total ? `正在测 ${total} 条线路的可播 / 速度 / 画质` : '正在测全部线路的可播 / 速度 / 画质';
+    detail = '测完自动选最佳线路，广告线路仍是备选';
+  } else if (state.busy) {
+    phase = 'catalog'; busy = true; at = state.busyAt || now;
+    text = `正在抓取频道目录第 ${state.cat?.page || 1} 页…`;
+    detail = catalogBootTries ? `已自动重试 ${catalogBootTries}/${CATALOG_RETRY_MAX} 次，不用点刷新` : '通过工具箱桥读取原站，验证期会自动重试';
+  } else if (state.cache && Number(state.cache.total) > Number(state.cache.done || 0)) {
+    phase = 'cache'; busy = true; at = state.cacheAt || now;
+    done = Number(state.cache.done) || 0; total = Number(state.cache.total) || 0;
+    text = `正在后台缓冲${state.cache.label || '本集'}分片`;
+    detail = `${done}/${total} 片 · ${Math.round((Number(state.cache.bytes) || 0) / 1024 / 1024)} MB`;
+  } else if (playCtx) {
+    phase = 'playing'; at = playCtx.startedAt || now;
+    text = `正在播放 ${playCtx.item?.title || ''} · 第${playCtx.number}集 · ${playCtx.ep?.source || playCtx.ep?.sid || '默认'}线`;
+    detail = '换源 / 诊断 / 重新解析选集都在视频内';
+  } else {
+    phase = 'idle'; at = last?.at || now;
+    text = last ? `就绪 · 最近：${last.kind} · ${String(last.detail || '').slice(0, 64)}` : '就绪 · 正在准备目录';
+    level = last?.level === 'warn' ? 'warn' : 'info';
+  }
+  if (phase !== activityPhase) { activityPhase = phase; activityPhaseAt = now; }
+  const since = Math.max(0, Math.round((now - (at || activityPhaseAt)) / 1000));
+  const progress = total ? `${done}/${total} · ` : '';
+  const time = busy ? `${progress}已进行 ${since}s`
+    : phase === 'playing' ? `已播放 ${since}s` : (last ? `${since}s 前` : '');
+  return { phase, text, detail, done, total, level, busy, time };
+}
+function renderActivity() {
+  if (typeof $ !== 'function') return;
+  const st = activityStatus();
+  for (const root of [$('#activity'), $('#player-activity')]) {
+    if (!root) continue;
+    const textEl = root.querySelector?.('.activity-text'), timeEl = root.querySelector?.('.activity-time');
+    const bar = root.querySelector?.('.activity-bar'), fill = bar?.querySelector?.('i');
+    if (textEl) textEl.textContent = st.text + (st.detail ? ` · ${st.detail}` : '');
+    if (timeEl) timeEl.textContent = st.time;
+    root.classList?.toggle?.('busy', st.busy);
+    root.classList?.toggle?.('warn', st.busy && st.level === 'warn');
+    bar?.classList?.toggle?.('indeterminate', st.busy && !st.total);
+    bar?.classList?.toggle?.('done', !st.busy);
+    if (fill?.style) fill.style.width = st.total
+      ? `${Math.min(100, Math.round(st.done / st.total * 100))}%` : (!st.busy ? '100%' : '');
+  }
+  // 空目录页也要说清「现在在做什么」，别只留一句「这一页没有卡片」。
+  const empty = $('#empty'), hint = $('#empty-hint');
+  if (hint && empty && !empty.classList?.contains?.('hidden')) {
+    hint.textContent = `现在：${st.text}${st.detail ? ` · ${st.detail}` : ''}${st.time ? `（${st.time}）` : ''}。`
+      + `\n${typeof emptyHintBase === 'undefined' ? '换个频道或筛选条件，或检查同步过来的屏蔽名单。' : emptyHintBase}`;
+  }
+}
+// 已进行秒数每秒跳动一次，即使没有新日志也能看出页面活着、没卡住。
+if (typeof setInterval === 'function') setInterval(renderActivity, 1000);
+
 function logText(e) {
   return `${new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })} [${e.level}] ${e.kind} · ${e.detail}`;
 }
@@ -528,20 +607,39 @@ function assetUrl(target, referer = '') {
 async function ensureSW() {
   if (!('serviceWorker' in navigator)) return false;
   if (swReady) return swReady;
-  swReady = navigator.serviceWorker.register(new URL('sw.js', import.meta.url))
-    .then(() => navigator.serviceWorker.ready)
-    // clients.claim() 接管当前页可能晚一拍：首个 __vtb__/asset 请求若在这之前发出，
-    // 会拿到 GitHub Pages 的 404，hls.js 就报 networkError/manifestLoadError 整批播不了。
-    .then(async () => {
-      for (let i = 0; i < 30 && !navigator.serviceWorker.controller; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      const ok = !!navigator.serviceWorker.controller;
-      if (!ok) logEvent('bridge', 'Service Worker 已就绪但还没接管本页，播放与探活改用直连', 'warn');
+  const sw = navigator.serviceWorker;
+  // clients.claim() 接管当前页可能晚一拍：首个 __vtb__/asset 请求若在这之前发出，
+  // 会拿到 GitHub Pages 的 404，hls.js 就报 networkError/manifestLoadError 整批播不了。
+  const pending = sw.register(new URL('sw.js', import.meta.url))
+    .then(() => sw.ready)
+    .then(async (reg) => {
+      if (sw.controller) return true;
+      state.swWaiting = true; state.swAt = Date.now(); renderActivity();
+      // 激活完再补一次 claim：首次安装时页面可能还没被 clients.claim() 覆盖。
+      try { reg.active?.postMessage?.({ type: 'claim' }); } catch { /* 老版 SW 不认，也不影响 */ }
+      let changed = false;
+      const onChange = () => { changed = true; };
+      sw.addEventListener?.('controllerchange', onChange, { once: true });
+      try {
+        for (let i = 0; i < 100 && !sw.controller && !changed; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      } finally { sw.removeEventListener?.('controllerchange', onChange); }
+      state.swWaiting = false; renderActivity();
+      const ok = !!sw.controller;
+      if (!ok) logEvent('bridge', 'Service Worker 已就绪但还没接管本页，播放/探活改用直连实测', 'warn');
       return ok;
     })
-    .catch((err) => { console.warn('SW 注册失败：', err); return false; });
-  return swReady;
+    .catch((err) => {
+      state.swWaiting = false; renderActivity();
+      console.warn('SW 注册失败：', err); return false;
+    });
+  swReady = pending;
+  // 只在本次判定里缓存，不把「没接管」钉死一整场：15 秒后可以重新尝试接管。
+  pending.then((ok) => {
+    if (!ok) setTimeout(() => { if (swReady === pending) swReady = null; }, 15000);
+  });
+  return pending;
 }
 
 /* ── 分片预缓冲：按集顺序缓存 m3u8 分片，本集缓存完自动接下一集 ── */
@@ -639,7 +737,7 @@ async function refreshCachedBadges() {
 // 每次起播重置进度并开一条新的缓存任务；换集/关播放器会由 token 与 gen 作废旧任务。
 function startSegmentCache(plan) {
   const gen = playCtx?.gen;
-  state.cache = null;
+  state.cache = null; state.cacheAt = 0;
   renderCacheMeter();
   if (!settings.cacheMB || !settings.playProxy || !plan?.best || plan.best.type !== 'm3u8'
       || typeof caches === 'undefined') return;
@@ -684,7 +782,8 @@ async function runSegmentCache(plan, gen, token) {
   const progress = (p) => {
     if (!alive()) return;
     state.cache = withKey({ ...state.cache, ...p, label: label(), budget, note: '本集' });
-    renderCacheMeter();
+    if (!state.cacheAt) state.cacheAt = Date.now();
+    renderCacheMeter(); renderActivity();
   };
   const out = await cacheSegments(urls, { cache, budget, startIndex: start, usedBytes: usage.bytes,
     concurrency: 2, onProgress: progress, shouldStop: () => !alive() });
@@ -773,7 +872,9 @@ function inLibrary(card) {
   return store.data.items.some((x) => x.site === card.site && x.siteId === card.siteId);
 }
 
+let emptyHintBase = '换个频道或筛选条件，或检查同步过来的屏蔽名单。';
 function setEmpty(title, hint) {
+  emptyHintBase = hint;
   $('#empty-text').textContent = title;
   $('#empty-hint').textContent = hint;
   $('#empty').classList.remove('hidden');
@@ -820,7 +921,7 @@ function restartCatalog() {
 async function loadCatalog(append = false, forcedPage = 0) {
   const next = catalogNextPage();
   if (state.busy || (append && (state.catEnd || !next))) return;
-  state.busy = true;
+  state.busy = true; state.busyAt = Date.now(); renderActivity();
   const page = forcedPage || (append ? next : state.cat.page);
   if (append) setSentinelHint(`正在加载第 ${page} 页…`);
   const url = buildListUrl({ ...state.cat, page });
@@ -883,6 +984,7 @@ async function loadCatalog(append = false, forcedPage = 0) {
   } finally {
     state.busy = false;
     render();
+    renderActivity();
     if (state.view === 'catalog') setSentinelHint(state.catEnd ? '已经到底啦' : '继续向下滚动，自动加载更多…');
   }
 }
@@ -1118,6 +1220,7 @@ async function openContinue(x) {
 function render() {
   if (state.view === 'catalog') renderCatalog();
   else renderLibrary();
+  renderActivity();
 }
 
 // 无限翻页：发现视图到底追加下一页，我的片库到底多渲染一批卡片。
@@ -1356,9 +1459,10 @@ function renderPlayerEpisodes() {
 // 所以分片必须返回真视频字节（TS 同步字节 / fMP4 ftyp / 嵌套清单），否则不算可用。
 async function probeStream(stream, href) {
   if (!settings.playProxy) return { cls: 'untested', label: '直连（不探活）' };
-  // SW 没接管时 __vtb__/asset 会落到 GitHub Pages 的 404；那不是线路坏了，别记成解析失败。
-  if (!await ensureSW()) return { cls: 'unknown', label: 'Service Worker 未接管，本次未探活（仍可选用）' };
-  const target = assetUrl(stream.url, stream.referer || href);
+  // SW 没接管时 __vtb__/asset 会落到 GitHub Pages 的 404；播放器本来就用直连地址起播，
+  // 那就探同一条直连地址，实测画质/速度，而不是把六条线路全写成「画质未验证 · 未测速」。
+  const viaSW = await ensureSW();
+  const target = viaSW ? assetUrl(stream.url, stream.referer || href) : stream.url;
   const started = Date.now();
   const opts = { headers: { Range: 'bytes=0-8191' }, signal: AbortSignal.timeout(PROBE_TIMEOUT) };
   let res, bytes;
@@ -1366,6 +1470,10 @@ async function probeStream(stream, href) {
     res = await fetch(target, opts);
     bytes = await readHead(res);
   } catch (err) {
+    // 直连 CDN 不给页面 fetch 的 CORS 时，<video>/hls.js 仍可能播得了：不是坏线。
+    if (!viaSW && /failed to fetch|networkerror|typeerror|load failed|意外的探活地址/i.test(`${err.name} ${err.message}`)) {
+      return { cls: 'unknown', label: '直连抓取被浏览器拦下（播放不受影响），仍可选用' };
+    }
     const timeout = /timeout|abort/i.test(`${err.name} ${err.message}`);
     return { cls: 'bad', label: timeout ? '超时' : '连接失败', detail: err.message };
   }
@@ -1599,16 +1707,22 @@ function syncLineBadge() {
 // 每条线路给一行简短介绍：有没有被标记广告、验证到的分辨率/带宽、测速与成功率。
 function lineIntro(name, item, ep) {
   const p = linePrefs[lineKey(item, { ...ep, source: name })] || {};
-  const height = Number(p.height) || 0, bw = Number(p.bandwidth) || 0, ms = Number(p.ms) || 0;
+  const played = p.played === true; // 这一条线路已经在真实 <video> 里起播过
+  const height = Number(p.height) || 0, bw = Number(p.bandwidth) || 0;
+  const ms = Number(p.ms) || 0, startMs = Number(p.startMs) || 0;
   const quality = height ? `${height}p${bw ? `（${Math.round(bw / 100000) / 10} Mbps）` : ''}`
-    : bw ? `${Math.round(bw / 100000) / 10} Mbps` : '画质未验证';
-  const speed = ms ? `${ms} ms` : '未测速';
+    : bw ? `${Math.round(bw / 100000) / 10} Mbps`
+      : played ? '画质未读到（已实测可播）' : '画质未验证';
+  const speed = ms ? `${ms} ms` : startMs ? `起播 ${startMs} ms（实测）`
+    : played ? '已实测起播' : '未测速';
   const ads = p.ads === true ? '已标记有广告' : '无广告标记';
-  const rate = Number.isFinite(Number(p.okRate)) ? `成功率 ${Math.round(Number(p.okRate) * 100)}%` : '未验证可播';
+  const rate = Number.isFinite(Number(p.okRate))
+    ? `${played ? '已实测可播 · ' : ''}成功率 ${Math.round(Number(p.okRate) * 100)}%`
+    : played ? '已实测可播' : '未验证可播';
   return {
     short: `${quality.replace(/（.*?）/, '')} · ${p.ads === true ? '有广告' : '无广告'}`,
     full: `${name} 线 · ${quality} · ${speed} · ${ads} · ${rate}`,
-    ads: p.ads === true, quality, speed, rate,
+    ads: p.ads === true, quality, speed, rate, played,
   };
 }
 function syncPlayerLineInfo(name = '') {
@@ -1765,7 +1879,8 @@ async function measureLines(item, ep) {
     return (p.ads === true ? -ADS_PENALTY : 0) + (Number(p.okRate) || 0) * 40 + (Number(p.height) || 0) / 200;
   };
   const lines = all.slice().sort((a, b) => known(b) - known(a)).slice(0, LINE_LIMIT);
-  state.lineTestTotal = lines.length; state.lineTestDone = 0; syncLineTestButton();
+  state.lineTestTotal = lines.length; state.lineTestDone = 0; state.lineTestAt = Date.now();
+  syncLineTestButton(); renderActivity();
   const rows = await mapLimit(lines, 2, async (e) => {
     const key = lineKey(item, e);
     const row = { key, name: String(e.source || e.sid || '默认'), ep: e,
@@ -1886,7 +2001,7 @@ async function pickBestLine(item, ep) {
     }
     if (!winner) logEvent('line', '本轮没有可自动选用的线路，保留手动换源', 'warn');
     return winner || null;
-  } finally { state.lineBusy = false; }
+  } finally { state.lineBusy = false; syncLineTestButton(); renderActivity(); }
 }
 
 async function resolveAndProbe(ep, item = state.detail, { probe = true } = {}) {
@@ -1984,7 +2099,7 @@ function measureLinesInBackground(item, ep) {
     }
     logEvent('line', `后台测速完成，最佳 ${winner?.name || '无'} · ${lineIntro(winner?.name || '', item, ep).quality}`);
   }).catch((err) => { logEvent('line', `后台线路测速失败：${err.message}`, 'warn'); console.warn('后台线路测速失败：', err.message); })
-    .finally(() => { state.lineBusy = false; });
+    .finally(() => { state.lineBusy = false; syncLineTestButton(); renderActivity(); });
 }
 
 async function loadEpisode(ref, { autoPlay = true } = {}) {
@@ -2115,6 +2230,10 @@ async function attachMedia(video, src, type, gen) {
     inst.on(window.Hls.Events.ERROR, (_e, data) => {
       if (data.fatal && playCtx?.gen === gen) onPlaybackError(`${data.type} / ${data.details}`);
     });
+    // 拿到真实 level 后再补一次带宽/分辨率（loadSource 阶段还读不到）。
+    if (window.Hls.Events.LEVEL_LOADED) {
+      inst.on(window.Hls.Events.LEVEL_LOADED, () => { if (playCtx?.gen === gen) notePlaybackVerified(true); });
+    }
     inst.loadSource(src);
     inst.attachMedia(video);
   } else if (type === 'm3u8' && video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -2142,7 +2261,8 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   tried = new Set(tried); tried.add(stream.url);
   const prog = effectiveProgress(item);
   const saved = prog?.ep === number && prog?.dur > 0 ? prog.pos : 0;
-  playCtx = { item, ep, number, href: ep.href, stream, plan, tried, saved, gen: ++playGen };
+  playCtx = { item, ep, number, href: ep.href, stream, plan, tried, saved, gen: ++playGen,
+    startedAt: Date.now(), verified: false };
   state.episode = ep;
   state.source = ep.source || state.source;
   $('#player-title').textContent = `${item.title} · ${ep.label || `第${number}集`} · ${ep.source || ep.sid || '默认'}线`;
@@ -2165,10 +2285,44 @@ function play(item, ep, stream, plan = null, tried = new Set()) {
   progressTimer = setInterval(saveProgress, 10000);
   renderEpisodes(); renderPlayerEpisodes();
   startSegmentCache(plan);
+  renderActivity();
+}
+
+/* 画面真的出来了就是最硬的验证：把真实分辨率、起播耗时和 hls.js 估算带宽写回线路偏好。
+   以前 Service Worker 没接管 → 全部探活记 unknown → 明明在播，面板却写「画质未验证 · 未测速」。 */
+function notePlaybackVerified(force = false) {
+  const ctx = playCtx;
+  if (!ctx || (ctx.verified && !force)) return;
+  const video = $('#video');
+  if (!video || (Number(video.readyState) || 0) < 2) return;
+  const key = lineKey(ctx.item, ctx.ep);
+  const pref = linePrefs[key] || {};
+  const name = String(ctx.ep?.source || ctx.ep?.sid || '默认');
+  const level = hls?.levels?.[hls.currentLevel];
+  const height = Number(video.videoHeight) || Number(level?.height) || 0;
+  const bw = Number(hls?.bandwidthEstimate) || Number(level?.bitrate) || 0; // bits/s
+  const startMs = ctx.verified ? (Number(pref.startMs) || 0)
+    : Math.max(0, Date.now() - (ctx.startedAt || Date.now()));
+  const rate = Number.isFinite(Number(pref.okRate)) ? Number(pref.okRate) : 0.5;
+  linePrefs[key] = {
+    ...pref, name, ads: pref.ads === true, played: true, playAt: Date.now(),
+    height: height || Number(pref.height) || 0,
+    bandwidth: bw || Number(pref.bandwidth) || 0,
+    startMs,
+    okRate: ctx.verified ? rate : Math.min(1, Math.round((rate * 0.7 + 0.3) * 1000) / 1000),
+    at: Date.now(),
+  };
+  saveLinePrefs();
+  ctx.verified = true;
+  logEvent('line', `实测起播 ${name} 线 · 第${ctx.number}集 · ${height ? `${height}p` : '画质未读到'}`
+    + `${bw ? ` · ${Math.round(bw / 100000) / 10} Mbps` : ''} · 起播 ${startMs} ms`);
+  if (!$('#player-lines-panel').classList.contains('hidden')) renderPlayerSources();
+  syncLineBadge(); renderPlayerDiagnostics(); renderActivity();
 }
 
 function onLoadedMetadata() {
   if (!playCtx) return;
+  notePlaybackVerified();
   const video = $('#video');
   if (playCtx.saved > 5 && Number.isFinite(video.duration)) video.currentTime = Math.min(playCtx.saved, video.duration - 2);
   const p = video.play();
@@ -2233,7 +2387,9 @@ async function onPlaybackError(msg) {
 
 function onTimeUpdate() {
   const v = $('#video');
-  if (!playCtx || !Number.isFinite(v.duration) || v.duration <= 0) return;
+  if (!playCtx) return;
+  notePlaybackVerified();
+  if (!Number.isFinite(v.duration) || v.duration <= 0) return;
   const left = v.duration - v.currentTime;
   if (left > 0 && left <= NEXT_LEAD) prefetchNext();
 }
@@ -2381,6 +2537,7 @@ function closePlayer() {
   $('#player-lines-panel').classList.add('hidden');
   state.cache = null; renderCacheMeter();
   renderEpisodes();
+  renderActivity();
 }
 
 // ── 事件绑定 ────────────────────────────────────────────────────────────────
@@ -2424,11 +2581,18 @@ $('#btn-line-auto').addEventListener('click', () => {
     : '已关闭自动最佳线路');
 });
 // 测速进行中把「已测几条/共几条」写在按钮上，确认不是中途关掉了测试。
+const LINE_TEST_LABEL = '测试所有源信息';
 function syncLineTestButton() {
   const btn = $('#btn-player-line-test');
-  if (!btn || !state.lineBusy) return;
+  if (!btn) return;
+  if (!state.lineBusy) {
+    // 后台测速结束时也要还原，别把「测试中… 6/6」一直留在按钮上。
+    if (!btn.disabled) btn.textContent = LINE_TEST_LABEL;
+    return;
+  }
   const total = state.lineTestTotal || 0, done = state.lineTestDone || 0;
   if (total) btn.textContent = `测试中… ${done}/${total}`;
+  renderActivity();
 }
 
 // 换源面板里直接测全部线路：画质/速度/成功率/广告标记写回每行简介，不用退回详情页。

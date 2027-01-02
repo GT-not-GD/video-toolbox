@@ -78,6 +78,7 @@ const state = {
   cache: null, cacheTracks: new Map(),
 };
 const ctx = {
+  renderActivity: () => {},
   logEvent: () => {}, episodeBelongs: () => true, detailEpisodes: (it) => (it?.episodes || []), streamOwnerKey: (it, url) => `${it?.id || it?.siteId || ''}|${String(url || '')}`,
   console, URL, String, Number, Object, Array, Set, Map, Promise, Error, JSON, Math, Date,
   document: { createElement: () => new El('div') }, $,
